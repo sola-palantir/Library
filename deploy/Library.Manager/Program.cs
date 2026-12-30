@@ -11,7 +11,7 @@ public static class Program
         {
             if (args.SequenceEqual(new[] { "--version" })) { Console.WriteLine(JsonSerializer.Serialize(ReleaseInfo.Describe())); return 0; }
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Operator management runs on Windows; Linux uses contract tests only.");
-            if (args.Length < 2) throw new ArgumentException("Usage: install <new-home> <bundle> <manifest-sha256> [port] | update <home> <bundle> <manifest-sha256> | start|stop|status|recover|rollback <home> | restore <old-home> <new-home> <backup-id> [port] | approve-restore <home> <report-sha256>");
+            if (args.Length < 2) throw new ArgumentException("Usage: install <new-home> <bundle> <manifest-sha256> [port] | update <home> <bundle> <manifest-sha256> | check-updates <home> [preview|stable] | update-from-github <home> preview <version> <approved-zip-sha256> | start|stop|status|recover|rollback <home> | restore <old-home> <new-home> <backup-id> [port] | approve-restore <home> <report-sha256>");
             var action = args[0];
             if (action == "restore")
             {
@@ -19,6 +19,22 @@ public static class Program
                 using var source = new StateStore(args[1]); using var destination = new StateStore(args[2], true, args.Length == 5 ? int.Parse(args[4]) : 5080);
                 new Coordinator(destination, new DockerRuntime(destination.Installation)).Restore(source, args[3]);
                 Console.WriteLine($"Restored offline. Review {Path.Combine(destination.Home, "restore-review.json")} and restored-state before approve-restore. Nothing was started."); return 0;
+            }
+            if (action is "check-updates" or "update-from-github")
+            {
+                if ((action == "check-updates" && args.Length is not (2 or 3)) || (action == "update-from-github" && args.Length != 5))
+                    throw new ArgumentException("Use check-updates <home> [preview|stable] or update-from-github <home> preview <version> <approved-zip-sha256>.");
+                using var onlineStore = new StateStore(args[1]);
+                var installed = onlineStore.Read() ?? throw new IOException("No managed installation.");
+                using var http = GitHubReleases.CreateClient();
+                var online = new GitHubReleases(http);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(action == "check-updates" ? 2 : 30));
+                if (action == "check-updates")
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(online.Check(installed.Candidate.Version, args.Length == 3 ? args[2] : "preview", deadline.Token).GetAwaiter().GetResult(), Bundle.Json)); return 0;
+                }
+                OnlineUpdate.Apply(onlineStore, new DockerRuntime(onlineStore.Installation), online, args[2], args[3], args[4], deadline.Token).GetAwaiter().GetResult();
+                return 0;
             }
             if (action is not ("install" or "update" or "start" or "stop" or "status" or "recover" or "rollback" or "backup" or "approve-restore")) throw new ArgumentException("Unknown action.");
             if (action is "install" or "update" && args.Length < 4) throw new ArgumentException("Bundle directory and trusted manifest hash required.");

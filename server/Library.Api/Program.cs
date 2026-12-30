@@ -19,6 +19,7 @@ if (Environment.GetEnvironmentVariable("LIBRARY_MANAGED_START_PAUSED") == "1")
 var databasePath = Path.Combine(options.DataPath, "catalog.db");
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<Storage>();
+builder.Services.AddSingleton<UpdateDiscovery>();
 builder.Services.AddSingleton<MediaInspectionService>();
 builder.Services.AddSingleton<ReadOnlyReview>();
 builder.Services.AddSingleton<ReadOnlyConnection>();
@@ -73,6 +74,7 @@ app.Use(async (context, next) =>
 app.UseDefaultFiles(); app.UseStaticFiles();
 app.MapGet("/api/health", () => new { status = "ok", version = Library.Execution.ReleaseInfo.Version });
 app.MapDeployment();
+app.MapGet("/api/updates", (string? channel, UpdateDiscovery discovery) => discovery.Check(channel ?? "preview"));
 app.MapReadOnlyReview();
 app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
 app.MapGet("/api/settings", async (Catalog db) => new { preferences = await db.Settings.SingleAsync(), roots = storage.Roots.Select(r => new { r.Id, r.Label, r.ContainerPath, r.WindowsPath, r.Role, online = ExecutionMode.IsLocal(options) && Directory.Exists(r.ContainerPath) }) });

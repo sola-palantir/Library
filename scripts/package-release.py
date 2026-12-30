@@ -47,20 +47,26 @@ def main():
         package = Path(os.environ.get('NUGET_PACKAGES', str(Path.home() / '.nuget/packages'))) / 'microsoft.netcore.app.runtime.win-x64/10.0.13'
         for notice in ['LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT']:
             shutil.copy2(package / notice, output / target / notice)
-    docs_url = 'https://github.com/sola-palantir/Library/blob/feat/library-foundation/docs/'
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    source_url = 'https://github.com/sola-palantir/Library/blob/' + commit + '/'
+    docs_url = source_url + 'docs/'
     readme = (ROOT / 'README.md').read_text(encoding='utf-8-sig').replace('](docs/deployment.md)', '](deployment.md)').replace('](docs/', '](' + docs_url)
+    for file in ['CONTRIBUTING.md', 'CHANGELOG.md']:
+        readme = readme.replace('](' + file + ')', '](' + source_url + file + ')')
     (output / 'README.md').write_text(readme, encoding='utf-8')
-    guide = (ROOT / 'docs/deployment.md').read_text(encoding='utf-8-sig').replace('](development.md)', '](' + docs_url + 'development.md)').replace('](end-to-end-qualification.md)', '](' + docs_url + 'end-to-end-qualification.md)')
+    guide = (ROOT / 'docs/deployment.md').read_text(encoding='utf-8-sig')
+    for file in ['development.md', 'end-to-end-qualification.md', 'online-updates.md']:
+        guide = guide.replace('](' + file + ')', '](' + docs_url + file + ')')
     (output / 'deployment.md').write_text(guide, encoding='utf-8')
     (output / 'NOTICE.txt').write_text(
-        'Unsigned Library preview. No signing identity or public redistribution approval is implied.\n'
+        'Unsigned Library preview. No Windows Authenticode signing identity or public redistribution approval is implied.\n'
         'The companion/manager include .NET 10.0.13; retain their LICENSE.TXT and THIRD-PARTY-NOTICES.TXT.\n'
         'The Linux API image includes distro FFmpeg and system package licensing metadata.\n'
         'Windows FFmpeg is not bundled or needed for catalog mode; production processing stays off.\n'
         'No open-source license for Library has been selected. Public release publication remains gated.\n', encoding='utf-8')
     files = [{'path': p.relative_to(output).as_posix(), 'bytes': p.stat().st_size, 'sha256': sha(p)}
              for p in sorted(output.rglob('*')) if p.is_file()]
-    manifest = dict(format=1, version=args.version, protocol=1, deploymentProtocol=1, catalogSchema=6,
+    manifest = dict(format=1, version=args.version, sourceCommit=commit, protocol=1, deploymentProtocol=1, catalogSchema=6,
                     mode='catalog-only', windowsRuntimeVersion='10.0.13', imageId=image_id, imageFile='api-image.tar', signed=False, files=files)
     (output / 'release.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     manifest_hash = sha(output / 'release.json')

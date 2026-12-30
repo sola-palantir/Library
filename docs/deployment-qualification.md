@@ -59,3 +59,41 @@ On Windows, with Docker Desktop already running and the two built directories lo
 ```
 
 The qualification script stops only its labeled test containers in `finally`, retains volumes/evidence and uses invented metadata. These are developer checks, not operator installation prerequisites. See the [operator guide](deployment.md) for normal use.
+
+## Hosted candidate qualification (release infrastructure)
+
+The new hosted gate is designed to qualify **the exact build artifact** before release promotion, rather than rebuilding the candidate after testing. It comprises these independent checks:
+
+1. **Archive integrity.** `scripts/qualify-release-archive.py` verifies the archive against the ZIP sidecar, independently checks the release manifest against its sidecar, and checks all declared file sizes and SHA-256 hashes while expanding into a new directory. Unexpected files, unsafe/nonregular paths, case collisions, and an existing destination are rejected. The sidecars must come from the trusted build or authenticated release channel; matching hashes alone are not release authentication. The archive gate has a synthetic Python regression suite:
+   ```sh
+   python3 -m unittest discover -s scripts -p test_qualify_release_archive.py -v
+   ```
+2. **Windows payload launch.** On hosted Windows, verify both extracted bundles with `scripts/qualify-release-components.ps1`. It executes the real self-contained companion and manager with `--version`, and checks the manifest identity, version/protocol/schema, and disabled production/pairing. This does not install Docker Desktop, adopt an installation, discover devices, or enable pairing. Hosted Windows also runs the manager's synthetic lifecycle/NTFS contract tests.
+3. **Packaged API lifecycle.** On hosted Linux with Docker, `tests/Library.DeploymentQualification` runs the actual packaged images through the production `Coordinator`, `StateStore`, bundle staging/hash checks, and real Docker calls for volume creation, start, stop, readiness, quiescence, snapshots, and restore. A Linux-only test adapter handles image loading/version checks because the operator executable is intentionally Windows-only; the adapter does not enter distributed binaries. It also injects one incompatible candidate readiness observation to exercise failure/recovery without modifying the tested image.
+
+Run against two distinct ZIPs, each accompanied by the corresponding `.zip.sha256` and `.manifest.sha256` files. Use disposable synthetic evidence directories on a Linux development or hosted runner:
+
+```sh
+base_zip=/path/to/library-baseline.zip
+candidate_zip=/path/to/library-candidate.zip
+python3 scripts/qualify-release-archive.py "$base_zip" .local/qualification/base
+python3 scripts/qualify-release-archive.py "$candidate_zip" .local/qualification/candidate
+base_hash=$(cut -d' ' -f1 "${base_zip%.zip}.manifest.sha256")
+candidate_hash=$(cut -d' ' -f1 "${candidate_zip%.zip}.manifest.sha256")
+dotnet run --project tests/Library.DeploymentQualification -c Release -- \
+  .local/qualification/base "$base_hash" \
+  .local/qualification/candidate "$candidate_hash" .local/qualification/evidence
+```
+
+The Linux lifecycle harness exercises real baseline installation, frontend serving, API identity/readiness, maintenance mutation blocking, backup, stop/start, pre-resume rejected candidate health and recovery, separate candidate volume activation, catalog data/settings/audit retention, post-resume rollback refusal, and independently reviewed offline restore with newer live mutations left intact. Its invented title is inserted into a generated baseline backup and copied only into the freshly created test-owned, paused volume. No real media, existing catalog, credentials or host shares are used. It records results, versions, manifest hashes, schema numbers, and failure/cleanup evidence; it stops only its randomly labeled containers and does not delete volumes. Upload selected logs/reports if desired, not the copied release payloads or raw installation directories.
+
+On hosted Windows, in PowerShell 7+, for **each** archive:
+
+```powershell
+python scripts/qualify-release-archive.py $zip $expanded
+$manifestSidecar = [IO.Path]::ChangeExtension($zip, '.manifest.sha256')
+$hash = ((Get-Content -LiteralPath $manifestSidecar -Raw).Trim() -split ' ')[0]
+./scripts/qualify-release-components.ps1 -Bundle $expanded -ManifestSha256 $hash
+```
+
+A baseline from a prior published and authenticated release is preferable to rebuilding source. When no published release exists, a specifically pinned historical commit may be packaged as a bootstrap baseline; label that evidence explicitly as a bootstrap, not a previously published release. The hosted harness exercises one real pre-resume failure; the separate contract suite injects interruption at all critical journal boundaries. A same-schema upgrade proves version-to-version preservation and startup migration ordering, not a schema change; qualify an actual older schema and candidate when schema increases. These gates complement, but do not replace, the existing `qualify-deployment.ps1` full Windows/Docker Desktop installation test. Hosted execution must succeed before claiming the gate passed, and local optical hardware, physical power-loss, and real-media production qualification remain separate.
