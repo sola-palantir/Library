@@ -6,7 +6,7 @@ COPY client/ ./
 RUN npm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0.401 AS build
-ARG LIBRARY_VERSION=0.2.0-preview.1
+ARG LIBRARY_VERSION=0.3.0-preview.1
 WORKDIR /src
 COPY Directory.Build.props ./
 COPY server/Library.Api/Library.Api.csproj server/Library.Api/

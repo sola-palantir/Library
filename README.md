@@ -93,3 +93,7 @@ playback quality. Do not regenerate it merely to run deployment tests.
 - [Archive audit and offline catalog restore](docs/audits-restore.md)
 
 No open-source license has been selected. Public release publication is gated.
+
+## Release engineering
+
+See [contributing](CONTRIBUTING.md), [release operations](docs/release-process.md), and [changelog](CHANGELOG.md). The GitHub release pipeline builds catalog-only previews, verifies synthetic installation/upgrade, and stages drafts without public publication.

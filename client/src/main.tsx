@@ -43,6 +43,8 @@ import type {
 } from "./types";
 import "./style.css";
 import { JobProgress } from "./JobProgress";
+import { SoftwareUpdates, useUpdates } from "./Updates";
+import type { UpdateState } from "./Updates";
 import { MediaReview } from "./MediaReview";
 import {
   BackupWorkspace,
@@ -111,6 +113,7 @@ function Artwork({ row, large = false }: { row: Row; large?: boolean }) {
   );
 }
 function App() {
+  const updates = useUpdates();
   const [executionBackend, setExecutionBackend] = useState("");
   const [area, setArea] = useState<Area>("Library"),
     [settings, setSettings] = useState<Settings | null>(null),
@@ -492,6 +495,10 @@ function App() {
               {name === "Inbox" && summary.sourceCopies > 0 && (
                 <b>{summary.sourceCopies}</b>
               )}
+              {name === "Settings" &&
+                updates.version?.available?.canInstall && (
+                  <b aria-label="Software update available">!</b>
+                )}
               {name === "Jobs" && summary.activeJobs > 0 && (
                 <b>{summary.activeJobs}</b>
               )}
@@ -1277,6 +1284,7 @@ function App() {
           )}
           {area === "Settings" && settings && (
             <SettingsPanel
+              updates={updates}
               settings={settings}
               busy={busy}
               save={(preferences) =>
@@ -1300,7 +1308,8 @@ function App() {
               <ShieldCheck size={13} /> Original files protected
             </span>
             <span>
-              Library <span className="muted">/</span> v0.1 · Local-first
+              Library <span className="muted">/</span>{" "}
+              {updates.version?.currentVersion ?? "Local"} · Local-first
             </span>
           </footer>
         </div>
@@ -1616,11 +1625,13 @@ function App() {
   );
 }
 function SettingsPanel({
+  updates,
   settings,
   busy,
   save,
   scan,
 }: {
+  updates: UpdateState;
   settings: Settings;
   busy: boolean;
   save: (p: Preferences) => void;
@@ -1676,6 +1687,7 @@ function SettingsPanel({
         )}
       </section>
       <div>
+        <SoftwareUpdates updates={updates} />
         <section className="settings-card">
           <h2>
             <ShieldCheck size={19} /> Preservation preferences

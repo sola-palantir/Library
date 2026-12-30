@@ -69,6 +69,8 @@ companion is installed. Never start managed containers manually around the manag
 
 ## Update
 
+For GitHub immutable preview releases, the application now offers automatic release discovery and an explicit local Windows Manager download/install handoff. See [Online updates](online-updates.md) for channel selection, verification, approval and recovery. Older Managers must be upgraded via the offline bundle procedure first.
+
 Download and verify the next approved bundle as in installation. Run its manager:
 
 ```powershell

@@ -1,34 +1,205 @@
-name: Package unsigned preview (no publication)
+name: Qualify preview bundle
 on:
+  pull_request:
+    branches: [main, feat/library-foundation]
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
-        description: 'Explicit preview version, e.g. 0.2.0-preview.1'
+        description: 'Unique preview SemVer (e.g. 0.3.0-preview.1)'
         type: string
         required: true
+      create_draft:
+        description: 'After checks pass, stage a draft GitHub prerelease (never publish)'
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: library-package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
-  package:
+  package-and-qualify:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.policy.outputs.version }}
+      baseline_version: ${{ steps.policy.outputs.baseline_version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
-      - name: Test contracts
-        run: dotnet test tests/Library.Tests -c Release
-      - name: Test companion
-        run: dotnet test companion/Library.Companion.Tests -c Release
-      - name: Package locally
+      - name: Resolve release and upgrade baseline
+        id: policy
         env:
-          PREVIEW_VERSION: ${{ inputs.version }}
-        run: python3 scripts/package-release.py --version "$PREVIEW_VERSION" --output ".local/release/library-$PREVIEW_VERSION"
-      - uses: actions/upload-artifact@v4
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+          CREATE_DRAFT: ${{ inputs.create_draft }}
+        run: |
+          set -euo pipefail
+          if [[ "$CREATE_DRAFT" == true && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Draft staging requires a main branch dispatch" >&2; exit 1
+          fi
+          python3 scripts/test_release_policy.py
+          gh api -H "X-GitHub-Api-Version: 2026-03-10" --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 scripts/release-policy.py --requested "$REQUESTED" --run-number "$GITHUB_RUN_NUMBER" --releases "$RUNNER_TEMP/releases.json" >> "$GITHUB_OUTPUT"
+      - name: Check out original synthetic bootstrap (only before first release)
+        if: steps.policy.outputs.baseline_tag == ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          name: unsigned-library-preview
+          ref: ${{ steps.policy.outputs.baseline_commit }}
+          path: .local/bootstrap-source
+          persist-credentials: false
+      - name: Build or retrieve immutable prior bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_TAG: ${{ steps.policy.outputs.baseline_tag }}
+          BASELINE_VERSION: ${{ steps.policy.outputs.baseline_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/baseline"
+          if [[ -z "$BASELINE_TAG" ]]; then
+            python3 .local/bootstrap-source/scripts/package-release.py --version "$BASELINE_VERSION" --output "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION"
+          else
+            for suffix in zip zip.sha256 manifest.sha256; do
+              asset="library-$BASELINE_VERSION.$suffix"
+              gh release download "$BASELINE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP/baseline"
+              gh release verify-asset "$BASELINE_TAG" "$RUNNER_TEMP/baseline/$asset" --repo "$GITHUB_REPOSITORY"
+            done
+          fi
+          python3 scripts/qualify-release-archive.py "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION.zip" "$RUNNER_TEMP/verified-baseline"
+          # Only remove the redundant expansion built within this disposable runner.
+          if [[ -z "$BASELINE_TAG" ]]; then rm -rf -- "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION"; fi
+      - name: Build candidate once
+        env:
+          VERSION: ${{ steps.policy.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate"
+          python3 scripts/package-release.py --version "$VERSION" --output "$RUNNER_TEMP/candidate/library-$VERSION"
+          python3 scripts/qualify-release-archive.py "$RUNNER_TEMP/candidate/library-$VERSION.zip" "$RUNNER_TEMP/verified-candidate"
+          rm -rf -- "$RUNNER_TEMP/candidate/library-$VERSION"
+      - name: Qualify installation, migration, and recovery with exact bundle images
+        env:
+          VERSION: ${{ steps.policy.outputs.version }}
+          BASELINE_VERSION: ${{ steps.policy.outputs.baseline_version }}
+        run: |
+          set -euo pipefail
+          old_hash="$(cut -d' ' -f1 "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION.manifest.sha256")"
+          new_hash="$(cut -d' ' -f1 "$RUNNER_TEMP/candidate/library-$VERSION.manifest.sha256")"
+          dotnet run --project tests/Library.DeploymentQualification -c Release -- "$RUNNER_TEMP/verified-baseline" "$old_hash" "$RUNNER_TEMP/verified-candidate" "$new_hash" "$RUNNER_TEMP/deployment-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: deployment-evidence
           path: |
-            .local/release/*.zip
-            .local/release/*.sha256
-          retention-days: 7
-      # Deliberately no registry push, release creation, signing, deployment or credentials.
+            ${{ runner.temp }}/deployment-evidence/*.log
+            ${{ runner.temp }}/deployment-evidence/*.txt
+            ${{ runner.temp }}/deployment-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: library-candidate
+          path: |
+            ${{ runner.temp }}/candidate/*.zip
+            ${{ runner.temp }}/candidate/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: library-baseline
+          path: |
+            ${{ runner.temp }}/baseline/*.zip
+            ${{ runner.temp }}/baseline/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-components:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    needs: package-and-qualify
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: library-candidate
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: library-baseline
+          path: ${{ runner.temp }}/baseline
+      - name: Verify and execute synthetic Windows component checks
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.package-and-qualify.outputs.version }}
+          BASELINE_VERSION: ${{ needs.package-and-qualify.outputs.baseline_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($entry in @(@{ Folder='baseline'; Version=$env:BASELINE_VERSION }, @{ Folder='candidate'; Version=$env:VERSION })) {
+            $archive = Join-Path $env:RUNNER_TEMP "$($entry.Folder)/library-$($entry.Version).zip"
+            $expanded = Join-Path $env:RUNNER_TEMP "verified-$($entry.Folder)"
+            python scripts/qualify-release-archive.py $archive $expanded
+            if ($LASTEXITCODE -ne 0) { throw 'Bundle verification failed' }
+            $manifest = Join-Path $env:RUNNER_TEMP "$($entry.Folder)/library-$($entry.Version).manifest.sha256"
+            $manifestHash = (Get-Content -LiteralPath $manifest -Raw).Split(' ')[0]
+            pwsh -NoProfile -File scripts/qualify-release-components.ps1 -Bundle $expanded -ManifestSha256 $manifestHash
+            if ($LASTEXITCODE -ne 0) { throw 'Component qualification failed' }
+          }
+
+  draft-prerelease:
+    # Manual main-only dispatch: never a pull request, push, or automatic publish.
+    if: github.event_name == 'workflow_dispatch' && inputs.create_draft && github.ref == 'refs/heads/main'
+    needs: [package-and-qualify, windows-components]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: library-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Verify exact candidate, require passing source validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package-and-qualify.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum -c "library-$VERSION.zip.sha256"
+          # Validate workflow must have succeeded for this exact main commit.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            --jq '.workflow_runs | map(select(.head_branch == "main" and .conclusion == "success")) | length' | grep -Eq '^[1-9][0-9]*$'
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/candidate/*.zip
+      - name: Create immutable-ready draft (manual publication remains required)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package-and-qualify.outputs.version }}
+          BASELINE_VERSION: ${{ needs.package-and-qualify.outputs.baseline_version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          # Reject a pre-existing tag rather than implicitly publishing another commit.
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '[.[] | .ref] | join(" ")')"
+          for ref in $existing; do
+            if [[ "$ref" == "refs/tags/v$VERSION" ]]; then
+              echo "Release tag already exists; select another version." >&2; exit 1
+            fi
+          done
+          gh release create "v$VERSION" "library-$VERSION.zip" "library-$VERSION.zip.sha256" "library-$VERSION.manifest.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Library $VERSION" \
+            --notes "Qualified synthetic catalog-only preview from $GITHUB_SHA; upgrade from $BASELINE_VERSION. Review licensing, immutable releases and Windows/Docker Desktop operator qualification before publishing. Windows executables are not Authenticode-signed. No production media processing."

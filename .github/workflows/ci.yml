@@ -1,24 +1,34 @@
 name: Validate
 on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: library-validate-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: client/package-lock.json
+      - run: python3 scripts/test_release_policy.py
+      - run: python3 -m unittest discover -s scripts -p test_qualify_release_archive.py
       - run: dotnet test tests/Library.Tests -c Release
         env:
           DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
       - run: dotnet test companion/Library.Companion.Tests -c Release
       - run: dotnet build tests/Library.Qualification -c Release
       - run: dotnet build tests/Library.ConnectionQualification -c Release
+      - run: dotnet build tests/Library.DeploymentQualification -c Release
       - run: dotnet publish companion/Library.Companion -c Release -r win-x64 --self-contained false
       - run: npm ci && npm run test:media && npm run build
         working-directory: client
@@ -30,7 +40,7 @@ jobs:
           npm --prefix client run dev > /tmp/library-client.log 2>&1 &
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5080/api/health && curl -fsS http://127.0.0.1:5173/ && break; sleep 1; done
           npm --prefix client run test:e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: browser-evidence
@@ -41,13 +51,15 @@ jobs:
   windows-compile:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
       - run: dotnet publish companion/Library.Companion -c Release -r win-x64 --self-contained false
       # Compilation only: no pairing, COM calls, device discovery or optical writes.
-      - run: dotnet test tests/Library.Tests -c Release --filter FullyQualifiedName~DeploymentTests
+      - run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~DeploymentTests|FullyQualifiedName~OnlineUpdateTests"
       - run: dotnet test companion/Library.Companion.Tests -c Release --filter FullyQualifiedName~ReviewAccessTests
       # DPAPI tests use public synthetic bytes in memory; no credentials are persisted.
       - run: dotnet publish deploy/Library.Manager -c Release -r win-x64 --self-contained true

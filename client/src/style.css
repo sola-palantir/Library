@@ -1841,3 +1841,64 @@ dialog::backdrop {
   width: 100%;
   max-width: 100%;
 }
+
+/* Release metadata stays plain text: no remote script, image or HTML rendering. */
+.software-updates .updates-version {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  margin: 0 0 18px;
+}
+.updates-version dt {
+  color: #8b9aab;
+  font-size: 12px;
+}
+.updates-version dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.updates-version select {
+  max-width: 100%;
+}
+.update-release {
+  margin-bottom: 16px;
+}
+.update-release h3 {
+  margin-top: 0;
+}
+.update-release p {
+  font-size: 12px;
+  line-height: 1.55;
+}
+.update-notes,
+.update-command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+  background: #111820;
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.update-command {
+  user-select: all;
+}
+.update-release .update-approval {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 15px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+.update-release .update-approval input {
+  width: auto;
+  margin: 2px 0;
+}
+.updates-status {
+  margin-top: 10px;
+}
