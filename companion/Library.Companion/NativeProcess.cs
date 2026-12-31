@@ -92,7 +92,7 @@ internal static class NativeProcess
     }
     public static Task<NativeProcessEvidence> Run(string executable, string[] arguments, FileStream? input, Stream output,
         NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started = null) =>
-        RunCore(executable, arguments, input, output, limits, outputLimit, caller, started, false, null, null, null);
+        RunCore(executable, arguments, input, output, limits, outputLimit, caller, started, false, null, null, null, false);
 
     // Separate, opt-in envelope. Direct seekable stdout is used only for a
     // worker-owned, exclusively created partial; no pathname is passed to the tool.
@@ -100,11 +100,29 @@ internal static class NativeProcess
         FileStream input, Stream output, long outputLimit, CancellationToken caller,
         FileStream? seekablePartial = null, Action<long>? progress = null, Action<EncoderTelemetry>? encodingProgress = null) =>
         RunCore(executable, arguments, input, output, NativeProcessLimits.FullTitle, outputLimit,
-            caller, null, true, seekablePartial, progress, encodingProgress);
+            caller, null, true, seekablePartial, progress, encodingProgress, false);
+
+    // Offline AVC proof only: bounded streaming extraction, not encoding or a
+    // user-supplied command. No output path, no generic expanded text budget.
+    // Annex-B extraction may insert parameter sets; if the exact source-size
+    // budget is exceeded, this conservative milestone refuses the proof.
+    internal static Task<NativeProcessEvidence> RunAvcUnspecifiedProof(string pinnedFfmpeg, FileStream source,
+        AvcUnspecifiedColourScanner scanner, long exactSourceBytes, CancellationToken caller)
+    {
+        if (!source.CanSeek || exactSourceBytes <= 0 || exactSourceBytes > Rf20CandidatePolicy.MaximumSourceBytes ||
+            source.Length != exactSourceBytes)
+            throw new ArgumentException("Exact bounded pinned AVC source required.");
+        string[] args = ["-nostdin", "-v", "error", "-xerror", "-max_alloc", "67108864",
+            "-protocol_whitelist", "fd", "-format_whitelist", "matroska,webm", "-i", "fd:",
+            "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264",
+            "-protocol_whitelist", "pipe", "pipe:1"];
+        return RunCore(pinnedFfmpeg, args, source, scanner, NativeProcessLimits.FullTitle,
+            exactSourceBytes, caller, null, true, null, null, null, true);
+    }
 
     static async Task<NativeProcessEvidence> RunCore(string executable, string[] arguments, FileStream? input, Stream output,
         NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started,
-        bool fullTitle, FileStream? seekablePartial, Action<long>? progress, Action<EncoderTelemetry>? encodingProgress)
+        bool fullTitle, FileStream? seekablePartial, Action<long>? progress, Action<EncoderTelemetry>? encodingProgress, bool avcProof)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Native Windows process controls required.");
         if (fullTitle)
@@ -114,7 +132,10 @@ internal static class NativeProcess
         }
         else limits.Validate();
         caller.ThrowIfCancellationRequested();
-        var maxOutput = fullTitle ? seekablePartial == null ? 1L << 30 : 100L << 30 : 268435456L;
+        if (avcProof && (!fullTitle || input == null || seekablePartial != null ||
+            encodingProgress != null || output is not AvcUnspecifiedColourScanner))
+            throw new ArgumentException("Expanded streaming bound belongs only to the offline AVC proof parser.");
+        var maxOutput = fullTitle ? seekablePartial == null && !avcProof ? 1L << 30 : 100L << 30 : 268435456L;
         if (!Path.IsPathFullyQualified(executable) || outputLimit <= 0 || outputLimit > maxOutput || arguments.Length > 512) throw new ArgumentException("Explicit executable and bounded output required.");
         if (encodingProgress != null && (!fullTitle || seekablePartial == null)) throw new ArgumentException("Encoder telemetry requires protected seekable output.");
         SafeFileHandle? seekableOutputHandle = null;
