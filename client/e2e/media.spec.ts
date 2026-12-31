@@ -33,9 +33,9 @@ test("media review distinguishes synthetic evidence and resolves tracks without 
   ).toBeVisible();
   await page.getByRole("button", { name: "Load synthetic example" }).click();
   await expect(
-    page.getByText(
-      "Synthetic demonstration — invented metadata, not a real file.",
-    ),
+    page.locator("p.media-evidence").filter({
+      hasText: "Synthetic demonstration — invented metadata, not a real file.",
+    }),
   ).toBeVisible();
   await page
     .getByLabel("Original language override", { exact: false })
@@ -106,9 +106,9 @@ test("local probe import preserves technical metadata and rejects invalid invent
     buffer: Buffer.from(JSON.stringify(syntheticProbe)),
   });
   await expect(
-    page.getByText(
-      "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
-    ),
+    page.locator("p.media-evidence").filter({
+      hasText: "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
+    }),
   ).toBeVisible();
   await page.locator("summary").filter({ hasText: "Video 0:" }).click();
   await expect(
@@ -131,9 +131,9 @@ test("local probe import preserves technical metadata and rejects invalid invent
       .filter({ hasText: /Probe must contain 1.256 streams\./ }),
   ).toBeVisible();
   await expect(
-    page.getByText(
-      "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
-    ),
+    page.locator("p.media-evidence").filter({
+      hasText: "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
+    }),
   ).toBeVisible();
   await page.setViewportSize({ width: 430, height: 932 });
   await expect(
