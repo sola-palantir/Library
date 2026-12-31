@@ -1,6 +1,6 @@
 # Synthetic protected native candidate qualification
 
-This is a **test-only** qualification harness. It creates one invented 4-second 1080p/24fps BT.709 limited-range source including silent PCM, a commentary track, English forced SRT and two invented chapters. It does not accept media paths; no user media, native binaries, credentials, production catalog or Plex data are included. Passing is evidence for this fixture and exact native worker only, not authorization to encode or archive real media, preserve HDR/Dolby Vision on GPU, or activate production.
+This is a **test-only** qualification harness. It creates one invented 4-second (default) or 20-second (optional live-telemetry mode) 1080p/24fps BT.709 limited-range source including silent PCM, a commentary track, English forced SRT and two invented chapters. It does not accept media paths; no user media, native binaries, credentials, production catalog or Plex data are included. Passing is evidence for this fixture and exact native worker only, not authorization to encode or archive real media, preserve HDR/Dolby Vision on GPU, or activate production.
 
 ## Build package from exact Git revision
 
@@ -23,6 +23,8 @@ On Windows x64, verify the ZIP SHA-256 against its companion `.sha256` file and 
 pwsh -NoProfile -File ./run.ps1 -TestParent C:/isolated/qualifications -ToolsRoot C:/path/to/9.0.2-essentials
 ```
 
+For the longer fixture that must exhibit positive measured FPS and ETA on both profiles, add `-DurationSeconds 20`. Only 4 or 20 is accepted (96 or 480 expected frames). The original four-second mode retains its existing 64 MiB invented-source cap; the twenty-second fixture has a separate 128 MiB cap. The generator still has a 90-second deadline and the full isolated run a 10-minute deadline.
+
 Tool SHA-256 values, checked by the harness and worker before use:
 
 - `ffmpeg.exe`: `3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec`
@@ -33,3 +35,5 @@ The harness tests wrong approvals/source digest, no-overwrite collision, cancell
 It creates a fresh uniquely named test directory under the approved test parent. Review `evidence.json` for a pass or `failure.json` for a failed closed gate; both bind the actual source commit/tree and record source hash, phase checks, receipts or failure detail. No originals or production are touched. Retain evidence/manifests and clean up only the generated invented media after reviewing results. A failed or interrupted test must not trigger automatic retries or overwrite retained candidates.
 
 This source is part of Library and distributed under its project license. An extracted package can rebuild its harness with `dotnet build source/Rf20Harness.csproj -c Release` using the packaged worker assemblies; to reproduce those assemblies from source use the Git checkout packager above.
+
+The telemetry qualification verifies the exact preflight frame denominator, monotonically increasing measured frame counts within an invocation, phase/milestone sequence, no FPS/ETA outside encoding, ETA equal to remaining frames divided by measured positive FPS, and 11/11 only for the journal-ready candidate. The CPU's deliberate interrupted validation/publication and recovery calls are separately measured (no false continuous progress, no second encode). The optional twenty-second mode must exhibit a positive mid-encode FPS and ETA for **both** CPU and GPU; the four-second mode may report null rates for a sub-second encoder. Missing rate is not a fabricated ETA. Both modes retain all ten original safety checks. Evidence JSON contains `telemetryChecks`, exact duration, expectedFrames and per-profile snapshots. A telemetry assertion failure retains all candidates and is not success.

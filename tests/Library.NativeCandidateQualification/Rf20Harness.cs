@@ -38,20 +38,22 @@ public static class Rf20Harness
         readonly Action<Rf20Progress>? callback;
         readonly List<Rf20Progress> values = [];
         string? before;
+        bool overflow;
         public Progress(Action<Rf20Progress>? callback = null) => this.callback = callback;
         public void Report(Rf20Progress value)
         {
             lock (gate)
             {
-                if (values.Count < 8192) values.Add(value);
+                if (values.Count < 8192) values.Add(value); else overflow = true;
                 if (before != value.Phase) { Log($"{value.Phase}; bytes={value.CandidateBytes}/{value.MaximumBytes}"); before = value.Phase; }
                 callback?.Invoke(value);
             }
         }
         public Rf20Progress[] Snapshot() { lock (gate) return values.ToArray(); }
+        public bool Overflowed { get { lock (gate) return overflow; } }
     }
 
-    private static async Task Generate(string source, string tools, CancellationToken cancel)
+    private static async Task Generate(string source, string tools, int durationSeconds, CancellationToken cancel)
     {
         using var toolScope = new Scope(tools);
         using var ffmpegPin = toolScope.Read("bin/ffmpeg.exe");
@@ -63,13 +65,16 @@ public static class Rf20Harness
         var srt = Path.Combine(source, "test.srt");
         var chapters = Path.Combine(source, "chapter.ffmeta");
         var fixture = Path.Combine(source, "invented.mkv");
-        WriteNew(srt, "1\n00:00:00,200 --> 00:00:01,200\nInvented one.\n\n2\n00:00:02,200 --> 00:00:03,200\nInvented two.\n");
-        WriteNew(chapters, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Invented one\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=4000\ntitle=Invented two\n");
-        string[] args = ["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=4",
-            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000:duration=4",
+        var half = durationSeconds / 2;
+        var duration = durationSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var sourceCap = durationSeconds == 4 ? 67108864L : 134217728L;
+        WriteNew(srt, $"1\n00:00:00,200 --> 00:00:01,200\nInvented one.\n\n2\n00:00:{half:00},200 --> 00:00:{half + 1:00},200\nInvented two.\n");
+        WriteNew(chapters, $";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND={half * 1000}\ntitle=Invented one\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={half * 1000}\nEND={durationSeconds * 1000}\ntitle=Invented two\n");
+        string[] args = ["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-f", "lavfi", "-i", $"testsrc2=size=1920x1080:rate=24:duration={duration}",
+            "-f", "lavfi", "-i", $"anullsrc=channel_layout=stereo:sample_rate=48000:duration={duration}",
             "-f", "srt", "-i", srt, "-f", "ffmetadata", "-i", chapters,
             "-map", "0:v:0", "-map", "1:a:0", "-map", "1:a:0", "-map", "2:0", "-map_chapters", "3",
-            "-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-threads:v", "1",
+            "-t", duration, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-threads:v", "1",
             // testsrc2 produces synthetic YUV samples. Stamp their known SDR tags on
             // the input frames and the encoded SPS, not merely the output codec context.
             "-vf", "setparams=field_mode=prog:range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
@@ -78,7 +83,7 @@ public static class Rf20Harness
             "-bsf:v", "h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
             "-c:a", "pcm_s16le", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=eng",
             "-metadata:s:s:0", "language=eng", "-disposition:a:0", "default", "-disposition:a:1", "comment", "-disposition:s:0", "forced",
-            "-fs", "67108864", "-n", fixture];
+            "-fs", sourceCap.ToString(System.Globalization.CultureInfo.InvariantCulture), "-n", fixture];
         var start = new ProcessStartInfo(toolScope.Resolve("bin/ffmpeg.exe")) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             WorkingDirectory = source
@@ -102,16 +107,87 @@ public static class Rf20Harness
             var stdout = ReadLimited(p.StandardOutput); var stderr = ReadLimited(p.StandardError);
             await p.WaitForExitAsync(deadline.Token); await Task.WhenAll(stdout, stderr);
             Require(p.ExitCode == 0 && string.IsNullOrWhiteSpace(stderr.Result), "Invented fixture generation failed: " + stderr.Result);
-            Require(new FileInfo(fixture).Length is > 0 and < 67108864, "Fixture source exceeded 64 MiB limit.");
+            var length = new FileInfo(fixture).Length;
+            Require(length > 0 && length < sourceCap, "Fixture source exceeded invented-source byte limit.");
         }
         finally { if (!p.HasExited) { p.Kill(true); p.WaitForExit(5000); } }
     }
 
+    private static object ValidateTelemetry(string label, Rf20Progress[] values, int expectedFrames, bool encoded, bool complete, bool requireLive)
+    {
+        Require(values.Length > 0, $"{label}: missing progress snapshots.");
+        var priorMilestone = 0;
+        long priorFrame = 0;
+        var measured = 0;
+        var positiveLive = 0;
+        double? peakFps = null;
+        var phases = new List<string>();
+        foreach (var value in values)
+        {
+            if (phases.Count == 0 || phases[^1] != value.Phase) phases.Add(value.Phase);
+            var milestone = value.Phase switch
+            {
+                "hashing-source" => 0, "preflight-inventory" => 1, "preflight-frames" => 2, "preflight-packets" => 3,
+                "encoding" => 4, "verify-inventory" => 5, "verify-frames" => 6, "verify-packets" => 7,
+                "verify-decode" => 8, "verify-hashes" => 9, "reconciling" or "publishing" => 10,
+                "candidate-ready" => 11, _ => -1
+            };
+            Require(milestone >= priorMilestone && value.CompletedMilestones == milestone && value.TotalMilestones == 11,
+                $"{label}: invalid phase/milestone sequence.");
+            Require(value.CandidateBytes >= 0 && value.CandidateBytes <= value.MaximumBytes && value.MaximumBytes > 0,
+                $"{label}: invalid candidate byte evidence.");
+            priorMilestone = milestone;
+            if (value.Phase != "encoding")
+            {
+                Require(value.FramesEncoded == null && value.TotalFrames == null && value.FramesPerSecond == null && value.EncodeEtaSeconds == null,
+                    $"{label}: encoding-only metrics leaked outside encode phase.");
+                continue;
+            }
+            Require(encoded && value.TotalFrames == expectedFrames, $"{label}: wrong preflight frame denominator.");
+            if (value.FramesEncoded is not { } frames)
+            {
+                Require(value.FramesPerSecond == null && value.EncodeEtaSeconds == null, $"{label}: rate without measured frames.");
+                continue;
+            }
+            Require(frames >= priorFrame && frames <= expectedFrames, $"{label}: frame count regressed or exceeded source.");
+            priorFrame = frames;
+            measured++;
+            if (value.FramesPerSecond is not { } fps)
+            {
+                Require(value.EncodeEtaSeconds == null, $"{label}: ETA invented without a measured rate.");
+                continue;
+            }
+            Require(double.IsFinite(fps) && fps > 0 && value.EncodeEtaSeconds is { } eta && double.IsFinite(eta) && eta >= 0 &&
+                Math.Abs(eta - (expectedFrames - frames) / fps) < 0.000001,
+                $"{label}: invalid measured FPS or encode-only ETA formula.");
+            peakFps = Math.Max(peakFps ?? 0, fps);
+            if (frames > 0 && frames < expectedFrames && value.EncodeEtaSeconds is > 0) positiveLive++;
+        }
+        Require(complete == (values[^1].Phase == "candidate-ready") &&
+            (complete ? values.Count(v => v.Phase == "candidate-ready") == 1 : values.All(v => v.Phase != "candidate-ready")),
+            $"{label}: 11/11 milestone appeared before journal-ready or terminal progress was missing.");
+        if (encoded)
+        {
+            string[] expectedPhases = ["hashing-source", "preflight-inventory", "preflight-frames", "preflight-packets",
+                "encoding", "verify-inventory", "verify-frames", "verify-packets", "verify-decode", "verify-hashes"];
+            Require(phases.Take(expectedPhases.Length).SequenceEqual(expectedPhases) && measured > 0 && priorFrame == expectedFrames,
+                $"{label}: encode/verification phase evidence or final measured frame missing.");
+            if (requireLive) Require(positiveLive > 0, $"{label}: longer fixture did not produce a positive mid-encode FPS and ETA.");
+        }
+        else Require(measured == 0 && !phases.Contains("encoding"), $"{label}: recovery must not encode again.");
+        return new { label, encoded, complete, expectedFrames, measured, finalEncodedFrames = encoded ? priorFrame : (long?)null,
+            positiveLive, peakFps, phases, snapshots = values.Length, lastMilestone = values[^1].CompletedMilestones };
+    }
+
     // Call from an isolated process in PowerShell 7/.NET >=10. No media input
     // parameter exists; the only media processed is the synthetic source above.
-    public static string Run(string parent, string toolsRoot) => RunAsync(parent, toolsRoot).GetAwaiter().GetResult();
-    private static async Task<string> RunAsync(string parent, string toolsRoot)
+    public static string Run(string parent, string toolsRoot) => Run(parent, toolsRoot, 4);
+    public static string Run(string parent, string toolsRoot, int durationSeconds) => RunAsync(parent, toolsRoot, durationSeconds).GetAwaiter().GetResult();
+    private static async Task<string> RunAsync(string parent, string toolsRoot, int durationSeconds)
     {
+        if (durationSeconds is not (4 or 20)) throw new ArgumentException("Only the 4-second or 20-second invented fixture is supported.");
+        var expectedFrames = durationSeconds * 24;
+        var requireLive = durationSeconds == 20;
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException("Windows x64 only.");
         parent = Path.GetFullPath(parent); toolsRoot = Path.GetFullPath(toolsRoot);
         using var parentScope = new Scope(parent); using var toolScope = new Scope(toolsRoot);
@@ -126,13 +202,14 @@ public static class Rf20Harness
         Directory.CreateDirectory(home);
         using var homeScope = new Scope(home);
         var source = Directory.CreateDirectory(Path.Combine(home, "source")).FullName;
-        var checks = new List<string>(); var progress = new Progress();
+        var checks = new List<string>(); var progress = new Progress(); var gpuProgress = new Progress();
+        var telemetryChecks = new List<object>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10)); var ct = timeout.Token;
         string? sourceHash = null;
         try
         {
-            Log($"Begin isolated synthetic RF20 test; qualification source tree {SourceTree}; home={home}");
-            await Generate(source, toolsRoot, ct);
+            Log($"Begin isolated synthetic RF20 test ({durationSeconds}s/{expectedFrames} frames); qualification source tree {SourceTree}; home={home}");
+            await Generate(source, toolsRoot, durationSeconds, ct);
             var fixture = Path.Combine(source, "invented.mkv"); sourceHash = Hash(fixture);
             WindowsWorkerConfiguration Config(string label)
             {
@@ -218,6 +295,8 @@ public static class Rf20Harness
             Require(File.Exists(final + ".partial") && !File.Exists(final), "Validated partial not retained exclusively.");
             var partialHash = Hash(final + ".partial");
             checks.Add("actual native encode and full validators reached validated checkpoint");
+            var cpuEncodeProgress = progress.Snapshot();
+            telemetryChecks.Add(ValidateTelemetry("CPU encode to validated checkpoint", cpuEncodeProgress, expectedFrames, true, false, requireLive));
             bool published = false;
             try { await Worker(mainConfig, command, progress, point => {
                 if (point == "published") { published = true; throw new IOException("Synthetic checkpoint published interruption."); }
@@ -225,17 +304,20 @@ public static class Rf20Harness
             catch (IOException e) when (published && e.Message == "Synthetic checkpoint published interruption.") { }
             Require(published && File.Exists(final) && !File.Exists(final + ".partial") && Hash(final) == partialHash, "Publication/recovery hash mismatch.");
             checks.Add("validated partial recovered by no-overwrite publication; interruption retained exact final");
+            var cpuPublicationProgress = progress.Snapshot();
+            telemetryChecks.Add(ValidateTelemetry("CPU interrupted publication reconciliation", cpuPublicationProgress[cpuEncodeProgress.Length..], expectedFrames, false, false, false));
             var result = await Worker(mainConfig, command, progress).ReconcileAsync(command, ct);
+            telemetryChecks.Add(ValidateTelemetry("CPU completed reconciliation", progress.Snapshot()[cpuPublicationProgress.Length..], expectedFrames, false, true, false));
             var duplicate = await Worker(mainConfig, command).ExecuteAsync(command, ct);
             Require(ExecutionContract.Serialize(result) == ExecutionContract.Serialize(duplicate), "Completed candidate replay receipt differs.");
             Require(result.Source.Sha256 == sourceHash && result.Sha256 == Hash(final) && result.Sha256 == partialHash,
                 "Completed source/output digest mismatch.");
-            Require(result.Frames.Count == 96 && result.CopiedStreams.Select(p => p.Index).SequenceEqual(new[] { 1, 3 }) &&
+            Require(result.Frames.Count == expectedFrames && result.CopiedStreams.Select(p => p.Index).SequenceEqual(new[] { 1, 3 }) &&
                 result.CopiedStreams.All(p => p.Count > 0) && !result.ArchiveEligible &&
                 result.Output.Bytes == new FileInfo(final).Length && result.Output.Bytes <= observed.Observation.Bytes,
                 "Completed evidence incomplete or outside candidate envelope.");
             Require(Hash(fixture) == sourceHash, "Invented source was changed.");
-            checks.Add("completed receipt idempotent; exact 96 frames/copied streams, source/output hash verified, non-archive-eligible");
+            checks.Add($"completed receipt idempotent; exact {expectedFrames} frames/copied streams, source/output hash verified, non-archive-eligible");
             // Compare on the exact same pinned synthetic bytes. The separate candidate
             // command/profile digest and worker state are mandatory; no cross-approval.
             var gpuConfig = Config("gpu-cq24");
@@ -246,7 +328,6 @@ public static class Rf20Harness
                 "CPU approval cannot authorize CQ24 GPU command");
             Require(!Directory.EnumerateFileSystemEntries(Stage(gpuConfig)).Any(), "CPU digest mismatch wrote GPU output.");
             checks.Add("CPU approval cannot authorize distinct CQ24 GPU command");
-            var gpuProgress = new Progress();
             var gpuWatch = Stopwatch.StartNew();
             var gpuResult = await Worker(gpuConfig, gpu, gpuProgress).ExecuteAsync(gpu, ct);
             gpuWatch.Stop();
@@ -257,7 +338,9 @@ public static class Rf20Harness
                 !gpuResult.ArchiveEligible && Hash(fixture) == sourceHash,
                 "Paired CQ24 candidate failed exact source/frame/copied-stream/size verification.");
             checks.Add("CQ24 GPU candidate independently validated against same source and exact CPU frame/packet evidence");
-            var evidence = ExecutionContract.Serialize(new { passed = true, sourceCommit = PrHead, tree = SourceTree,
+            telemetryChecks.Add(ValidateTelemetry("GPU CQ24 full candidate", gpuProgress.Snapshot(), expectedFrames, true, true, requireLive));
+            Require(!progress.Overflowed && !gpuProgress.Overflowed, "Truncated telemetry snapshots are not qualification evidence.");
+            var evidence = ExecutionContract.Serialize(new { passed = true, sourceCommit = PrHead, tree = SourceTree, durationSeconds, expectedFrames, requireLive, telemetryChecks,
                 commandSha256 = Digest(command), syntheticOnly = true, toolSha256 = result.FfmpegSha256, probeSha256 = result.FfprobeSha256,
                 sourceHash, sourceBytes = observed.Observation.Bytes, outputBytes = result.Output.Bytes,
                 result, checks, progress = progress.Snapshot(), gpuCommandSha256 = Digest(gpu), gpuResult,
@@ -270,7 +353,8 @@ public static class Rf20Harness
         catch (Exception error)
         {
             var evidence = ExecutionContract.Serialize(new { passed = false, sourceCommit = PrHead, tree = SourceTree,
-                syntheticOnly = true, sourceHash, checks, progress = progress.Snapshot(), root = home,
+                syntheticOnly = true, durationSeconds, expectedFrames, requireLive, sourceHash, checks, telemetryChecks,
+                progress = progress.Snapshot(), gpuProgress = gpuProgress.Snapshot(), root = home,
                 error = error.ToString() });
             WriteNew(Path.Combine(home, "failure.json"), evidence);
             Log("FAIL (all fixture outputs retained): " + home);
