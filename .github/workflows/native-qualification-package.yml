@@ -1,0 +1,32 @@
+name: Package synthetic native qualification
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-qualification-package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package-synthetic-native-harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - name: Package invented-media harness (no native run)
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 tests/Library.NativeCandidateQualification/package.py --expected-commit "$EXPECTED_COMMIT" --output "$RUNNER_TEMP/native-qualification-package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: synthetic-native-qualification-harness
+          path: ${{ runner.temp }}/native-qualification-package/*
+          if-no-files-found: error
+          retention-days: 7

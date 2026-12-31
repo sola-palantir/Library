@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OutputType>Library</OutputType>
+    <WorkerAssemblies Condition="'$(WorkerAssemblies)' == ''">..</WorkerAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Library.Companion"><HintPath>$(WorkerAssemblies)/Library.Companion.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Library.Execution"><HintPath>$(WorkerAssemblies)/Library.Execution.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>
