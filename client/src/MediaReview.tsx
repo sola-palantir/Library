@@ -18,6 +18,7 @@ import { syntheticProbe } from "./mediaFixture";
 import "./mediaReview.css";
 import { SampleRemuxReview } from "./SampleRemuxReview";
 import { SampleFolder } from "./SampleFolder";
+import { EncodingReview } from "./EncodingReview";
 
 export function MediaReview({
   rows,
@@ -242,6 +243,11 @@ export function MediaReview({
           </details>
         </section>
       ))}
+      <EncodingReview
+        inspection={inspection}
+        origin={origin}
+        eligible={eligible}
+      />
       {inspection && (
         <section className="media-card">
           <h2>Technical inventory</h2>

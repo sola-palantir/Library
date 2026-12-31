@@ -22,20 +22,31 @@ public record Rf20CandidateResult(string CommandSha256, WorkerSource Source, str
 internal static class Rf20CandidatePolicy
 {
     internal const string Profile = "protected-full-title-1080-rf20-slow-v1";
+    // User-selected CQ is encoded in the immutable profile identity. No free-form
+    // encoder/arguments may enter this protected, offline candidate-only path.
+    internal const string GpuCq24 = "protected-full-title-1080-nvenc-p7-hq-cq24-v1";
+    internal const string GpuCq25 = "protected-full-title-1080-nvenc-p7-hq-cq25-v1";
+    internal const string GpuCq26 = "protected-full-title-1080-nvenc-p7-hq-cq26-v1";
+    internal static string? GpuQuality(string profile) => profile switch
+    {
+        Profile => null, GpuCq24 => "24", GpuCq25 => "25", GpuCq26 => "26",
+        _ => throw new IOException("Unknown protected full-title encoding profile.")
+    };
     internal const long MaximumSourceBytes = 100L << 30;
     internal const long ReserveBytes = 50L << 30;
     internal const long EvidenceBytes = 1L << 30;
     internal static string Digest(Rf20CandidateCommand command) => DerivedMedia.Digest(ExecutionContract.Serialize(command));
-    internal static string Destination(Rf20CandidateCommand command) => $"rf20-{command.ReviewedSource.JobId}.mkv";
+    internal static string Destination(Rf20CandidateCommand command) => $"{(GpuQuality(command.Profile) is { } cq ? $"nvenc-cq{cq}" : "rf20")}-{command.ReviewedSource.JobId}.mkv";
 
     internal static void Validate(Rf20CandidateCommand command, IReadOnlySet<string> approvals)
     {
         if (command is null || command.ReviewedSource is null) throw new ArgumentException("Missing candidate review.");
         ExecutionContract.Validate(command.ReviewedSource);
         var review = command.ReviewedSource;
-        if (!command.ConfirmFullTitle || command.Profile != Profile || review.Plan.Encoding != DerivedMedia.SdrEncoding ||
+        _ = GpuQuality(command.Profile);
+        if (!command.ConfirmFullTitle || review.Plan.Encoding != DerivedMedia.SdrEncoding ||
             review.Source.Observation.Bytes is <= 0 or > MaximumSourceBytes || !approvals.Contains(Digest(command)))
-            throw new IOException("Exact locally approved RF20 full-title candidate required.");
+            throw new IOException("Exact locally approved full-title encoding candidate required.");
         if (review.Plan.Streams.Any(s => s.Type is not ("video" or "audio" or "subtitle")))
             throw new IOException("Attachments and other stream types are outside this candidate envelope.");
     }
@@ -68,11 +79,15 @@ internal static class Rf20CandidatePolicy
             "-protocol_whitelist", "fd", "-format_whitelist", "matroska,webm", "-noautorotate", "-threads", "4",
             "-copyts", "-i", "fd:" };
         foreach (var stream in plan.Streams) args.AddRange(["-map", $"0:{stream.Index}"]);
-        args.AddRange(["-map_metadata", "0", "-map_chapters", "0", "-c", "copy", "-c:v:0", "libx265",
-            "-crf:v:0", "20", "-preset:v:0", "slow", "-pix_fmt:v:0", "yuv420p",
-            "-fps_mode:v:0", "passthrough", "-enc_time_base:v:0", "demux", "-color_range", "tv",
-            "-x265-params", "pools=6:frame-threads=2:range=limited:log-level=warning", "-max_muxing_queue_size", "512",
-            "-muxing_queue_data_threshold", "16777216", "-avoid_negative_ts", "disabled"]);
+        args.AddRange(["-map_metadata", "0", "-map_chapters", "0", "-c", "copy"]);
+        if (GpuQuality(command.Profile) is { } cq)
+            args.AddRange(["-c:v:0", "hevc_nvenc", "-preset:v:0", "p7", "-tune:v:0", "hq",
+                "-rc:v:0", "vbr", "-cq:v:0", cq, "-b:v:0", "0"]);
+        else
+            args.AddRange(["-c:v:0", "libx265", "-crf:v:0", "20", "-preset:v:0", "slow",
+                "-x265-params", "pools=6:frame-threads=2:range=limited:log-level=warning"]);
+        args.AddRange(["-pix_fmt:v:0", "yuv420p", "-fps_mode:v:0", "passthrough", "-enc_time_base:v:0", "demux", "-color_range", "tv",
+            "-max_muxing_queue_size", "512", "-muxing_queue_data_threshold", "16777216", "-avoid_negative_ts", "disabled"]);
         for (var i = 0; i < plan.Streams.Length; i++)
         {
             var stream = plan.Streams[i];

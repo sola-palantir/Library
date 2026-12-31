@@ -91,6 +91,36 @@ public class Rf20CandidateTests
         Assert.Equal(command.ReviewedSource.Source.Observation.Bytes.ToString(), args[Array.IndexOf(args, "-fs") + 1]);
     }
 
+    [Theory]
+    [InlineData(Rf20CandidatePolicy.GpuCq24, "24")]
+    [InlineData(Rf20CandidatePolicy.GpuCq25, "25")]
+    [InlineData(Rf20CandidatePolicy.GpuCq26, "26")]
+    public void NvencCandidateProfileIsBoundAndCannotOverrideSourceProtection(string profile, string cq)
+    {
+        var cpu = Command();
+        var gpu = cpu with { Profile = profile };
+        Assert.NotEqual(Rf20CandidatePolicy.Digest(cpu), Rf20CandidatePolicy.Digest(gpu));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(gpu, Approval(cpu)));
+        Rf20CandidatePolicy.Validate(gpu, Approval(gpu));
+        Assert.StartsWith($"nvenc-cq{cq}-", Rf20CandidatePolicy.Destination(gpu));
+        var args = Rf20CandidatePolicy.Arguments(gpu);
+        string Value(string option) => args[Array.IndexOf(args, option) + 1];
+        Assert.Equal("hevc_nvenc", Value("-c:v:0"));
+        Assert.Equal("p7", Value("-preset:v:0"));
+        Assert.Equal("hq", Value("-tune:v:0"));
+        Assert.Equal("vbr", Value("-rc:v:0"));
+        Assert.Equal(cq, Value("-cq:v:0"));
+        Assert.Equal("0", Value("-b:v:0"));
+        Assert.Equal("copy", Value("-c"));
+        Assert.Equal("passthrough", Value("-fps_mode:v:0"));
+        Assert.DoesNotContain("-crf:v:0", args);
+        Assert.DoesNotContain("-x265-params", args);
+        Assert.Equal("fd:", args[^1]);
+        Assert.Throws<ArgumentException>(() => Rf20CandidatePolicy.CheckSource(gpu, Probe(transfer: "smpte2084")));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.CheckSource(Command(Probe(transfer: "unknown")) with { Profile = profile }, Probe(transfer: "unknown")));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(gpu with { Profile = "protected-full-title-1080-nvenc-p7-hq-cq27-v1" }, Approval(gpu with { Profile = "protected-full-title-1080-nvenc-p7-hq-cq27-v1" })));
+    }
+
     static JsonElement Video => Probe().GetProperty("streams")[0];
     static string Frame(string time, string range = "tv") =>
         $"frame|best_effort_timestamp_time={time}|width=1920|height=1080|pix_fmt=yuv420p|sample_aspect_ratio=1:1|interlaced_frame=0|color_range={range}|color_space=bt709|color_primaries=bt709|color_transfer=bt709";

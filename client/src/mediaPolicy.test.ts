@@ -226,3 +226,62 @@ test("nested preset folders work; unknown encoders do not inherit x265 quality a
   assert.ok(p.warnings.some((v) => v.includes("not interchangeable")));
   assert.throws(() => previewPresets({ PresetList: [] }));
 });
+
+test("encoding routing flags dynamic HDR per source and never assumes missing metadata is absent", async () => {
+  const { encodingPreview } = await import("./encodingPreview.ts");
+  const source = (
+    side_data_list: unknown[] = [],
+    overrides: Record<string, unknown> = {},
+  ) =>
+    inspectProbe({
+      format: { format_name: "matroska,webm", duration: "60", size: "100000" },
+      streams: [
+        {
+          index: 0,
+          codec_type: "video",
+          codec_name: "h264",
+          pix_fmt: "yuv420p",
+          color_range: "tv",
+          color_space: "bt709",
+          color_primaries: "bt709",
+          color_transfer: "bt709",
+          width: 1920,
+          height: 1080,
+          field_order: "progressive",
+          side_data_list,
+          ...overrides,
+        },
+        { index: 1, codec_type: "audio" },
+      ],
+    });
+  const sdr = encodingPreview(source(), "gpu-fast");
+  assert.equal(sdr.dolbyVision, "unknown");
+  assert.equal(sdr.hdr10Plus, "unknown");
+  assert.match(sdr.status, /preflight required/);
+  assert.match(sdr.profile, /CQ24/);
+  assert.equal(sdr.executable, false);
+  const hdr = encodingPreview(
+    source([
+      { side_data_type: "DOVI configuration record" },
+      { side_data_type: "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)" },
+    ]),
+    "gpu-fast",
+    25,
+  );
+  assert.equal(hdr.dolbyVision, "detected");
+  assert.equal(hdr.hdr10Plus, "detected");
+  assert.match(hdr.status, /GPU blocked/);
+  assert.match(hdr.recommendation, /CPU Archive recommended/);
+  assert.match(hdr.profile, /CQ25/);
+  assert.match(
+    encodingPreview(source([], { color_transfer: "smpte2084" }), "cpu-archive")
+      .status,
+    /HDR qualification required/,
+  );
+  assert.match(
+    encodingPreview(source([], { color_transfer: "unknown" }), "gpu-fast", 26)
+      .status,
+    /Blocked/,
+  );
+  assert.match(encodingPreview(null, "gpu-fast").status, /Blocked/);
+});
