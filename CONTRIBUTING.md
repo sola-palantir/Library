@@ -18,6 +18,14 @@ credentials on their local computer; cloud CI uses synthetic fixtures only.
   at the local media library, production database, Plex, or an optical device.
   Real-hardware/media operations require separate explicit operator qualification.
 
+## Licensing
+
+[PolyForm Strict 1.0.0](LICENSE) governs Library-owned software only. This
+document does not grant a general right to distribute or modify Library.
+Third-party components keep their own licenses. Obtain separate permission
+for uses not granted by the license; public release and signing decisions
+remain independent.
+
 ## Versioning and channels
 
 Library uses semantic versions; the source version is in Directory.Build.props.

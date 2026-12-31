@@ -60,12 +60,14 @@ def main():
     for file in ['development.md', 'end-to-end-qualification.md', 'online-updates.md']:
         guide = guide.replace('](' + file + ')', '](' + docs_url + file + ')')
     (output / 'deployment.md').write_text(guide, encoding='utf-8')
+    shutil.copy2(ROOT / 'LICENSE', output / 'LICENSE')
     (output / 'NOTICE.txt').write_text(
         'Unsigned Library preview. No Windows Authenticode signing identity or public redistribution approval is implied.\n'
         'The companion/manager include .NET 10.0.13; retain their LICENSE.TXT and THIRD-PARTY-NOTICES.TXT.\n'
         'The Linux API image includes distro FFmpeg and system package licensing metadata.\n'
         'Windows FFmpeg is not bundled or needed for catalog mode; production processing stays off.\n'
-        'No open-source license for Library has been selected. Public release publication remains gated.\n', encoding='utf-8')
+        'Library-owned software is source-available under PolyForm Strict 1.0.0 (see LICENSE), to the extent of rights held by Micah Swarb.\n'
+        'Third-party code, runtimes and tools retain their separate licenses. Public release publication remains gated.\n', encoding='utf-8')
     files = [{'path': p.relative_to(output).as_posix(), 'bytes': p.stat().st_size, 'sha256': sha(p)}
              for p in sorted(output.rglob('*')) if p.is_file()]
     manifest = dict(format=1, version=args.version, sourceCommit=commit, protocol=1, deploymentProtocol=1, catalogSchema=6,

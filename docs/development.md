@@ -21,7 +21,7 @@ A local media catalog and preservation workspace for movies and television. Reac
 - **Preservation:** bounded optional audits, review-required failures and explicitly approved repair copies to new paths. No original media is overwritten. Offline restore targets a new directory and requires a startup reconciliation acknowledgement. [Audit/restore guide](audits-restore.md).
 - **Jobs / Settings:** SQLite durable journal, one active background file job, queue limit of 100, cancellation/retry, restart recovery, explicit path mappings, configurable retention review (20 days by default), JSON export and consistent SQLite backup.
 
-The file-operation APIs above are implemented in the qualified Linux development path; the default Windows control plane keeps them paused until native production integration is complete. No open-source license has been selected. No credentials, personal media inventories or tracker URLs belong in this repository.
+The file-operation APIs above are implemented in the qualified Linux development path; the default Windows control plane keeps them paused until native production integration is complete. Library-owned software is source-available under [PolyForm Strict 1.0.0](../LICENSE); third-party terms remain separate. No credentials, personal media inventories or tracker URLs belong in this repository.
 
 ## Architecture
 
