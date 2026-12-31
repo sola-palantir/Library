@@ -51,8 +51,30 @@ sanitized bounded stderr summary and signed exit code.
 
 A committed explicit Windows regression entry point,
 `Library.Companion.Tests.NativeSeekableFdQualification.Run(parent, toolsRoot)`,
-generates its own 1-second source via the unchanged pipe, encodes fd→fd under
+generates its own four-second 1080p source via the unchanged pipe, encodes fd→fd under
 the protected job envelope, probes the output by the inherited descriptor and
 checks the source digest. It requires local pinned binaries and an isolated
 synthetic NTFS parent; the ordinary CI unit test also asserts the exact access
 mask delta. The full candidate harness separately qualifies the worker.
+
+A second native synthetic run revealed an independent seek-position defect:
+the encoder wrote a nonempty candidate whose EBML header had been overwritten
+by a Matroska Cluster; inventory validation correctly refused it. .NET's
+`FileStream.SafeFileHandle` getter synchronizes the OS seek position
+([runtime implementation](https://source.dot.net/System.Private.CoreLib/src/runtime/src/libraries/System.Private.CoreLib/src/System/IO/Strategies/OSFileStreamStrategy.cs.html)).
+During encoding the child and parent share one file offset via the duplicate
+handle, so the monitor now caches the raw handle before launch and uses only
+offset-independent `RandomAccess.GetLength` while the child owns that offset.
+The managed stream is not accessed until after the monitor and child exit.
+The CI regression writes two delayed invented strings to force repeated live
+monitor ticks and checks both survive in order. The pinned FFmpeg regression
+uses a longer invented 1080p RF20 encode with positive monitor ticks and checks
+the EBML header and FFprobe inventory. Bounds and all existing verification
+gates are unchanged.
+
+Controlled pinned-Windows A/B with the same invented source and thirteen
+monitor ticks in each case reproduced this exactly: repeated getter access
+produced a 5,227,935-byte malformed candidate (Cluster at offset zero,
+FFprobe exit 1); cached handle produced 5,231,397 bytes with an EBML header,
+FFprobe exit 0, three expected streams and two chapters. Source hash was
+unchanged. This proves the cursor mechanism, not an HDR or GPU qualification.

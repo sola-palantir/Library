@@ -325,4 +325,32 @@ public class Rf20CandidateTests
         }
     }
 
+    [Fact]
+    public async Task NativeCandidateLiveMonitorDoesNotResetChildWriteOffset()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new NativeFixture();
+        using var source = new Scope(Path.GetDirectoryName(fixture.SourceFile)!);
+        using var stage = new Scope(fixture.Stage);
+        using var input = source.Read("synthetic.mkv");
+        using var output = WindowsPublication.Open(stage, "offset-regression.partial");
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        // Multiple separated flushes force monitor ticks after an initial write.
+        // The old FileStream handle getter rewound the inherited descriptor to
+        // offset zero; 'tail' then overwrote 'head'. This proves the mechanism
+        // without needing FFmpeg installed on the CI machine.
+        string[] args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::Out.Write('head');[Console]::Out.Flush();Start-Sleep -Milliseconds 1500;[Console]::Out.Write('tail');[Console]::Out.Flush()"];
+        var positiveTicks = 0;
+        var result = await NativeProcess.RunFullTitle(exe, args, input, Stream.Null, 64, ct.Token, output,
+            bytes => { if (bytes > 0) Interlocked.Increment(ref positiveTicks); });
+        Assert.Equal(0u, result.ExitCode);
+        Assert.True(positiveTicks >= 2, "Expected multiple live size observations after the first flush.");
+        Assert.Equal(8L, result.OutputBytes);
+        output.Position = 0;
+        using var reader = new StreamReader(output, leaveOpen: true);
+        Assert.Equal("headtail", await reader.ReadToEndAsync(ct.Token));
+    }
+
 }

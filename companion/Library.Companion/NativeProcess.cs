@@ -116,9 +116,20 @@ internal static class NativeProcess
         caller.ThrowIfCancellationRequested();
         var maxOutput = fullTitle ? seekablePartial == null ? 1L << 30 : 100L << 30 : 268435456L;
         if (!Path.IsPathFullyQualified(executable) || outputLimit <= 0 || outputLimit > maxOutput || arguments.Length > 512) throw new ArgumentException("Explicit executable and bounded output required.");
-        if (seekablePartial != null && (!fullTitle || !seekablePartial.CanSeek || !seekablePartial.CanWrite ||
-            seekablePartial.Length != 0 || GetFileType(seekablePartial.SafeFileHandle) != 1 || ReferenceEquals(input, seekablePartial)))
-            throw new ArgumentException("Fresh separate worker-owned seekable output required.");
+        SafeFileHandle? seekableOutputHandle = null;
+        if (seekablePartial != null)
+        {
+            if (!fullTitle || !seekablePartial.CanSeek || !seekablePartial.CanWrite ||
+                seekablePartial.Length != 0 || seekablePartial.Position != 0 || ReferenceEquals(input, seekablePartial))
+                throw new ArgumentException("Fresh separate worker-owned seekable output required.");
+            // Capture the raw handle before launch. FileStream.SafeFileHandle's getter
+            // synchronizes the OS file offset to the stream's managed position.
+            // A duplicated handle shares that offset with FFmpeg: re-exposing it
+            // during a live write would reset the encoder's position to zero.
+            seekableOutputHandle = seekablePartial.SafeFileHandle;
+            if (GetFileType(seekableOutputHandle) != 1)
+                throw new ArgumentException("Fresh separate worker-owned seekable output required.");
+        }
         var commandLine = new StringBuilder(string.Join(' ', new[] { executable }.Concat(arguments).Select(Quote)));
         if (commandLine.Length > 30000) throw new ArgumentException("Process arguments too long.");
         using var job = CreateJobObject(IntPtr.Zero, null);
@@ -140,7 +151,7 @@ internal static class NativeProcess
         Check(CreatePipe(out var stdoutRead, out var stdoutWrite, IntPtr.Zero, 65536));
         using var readOutput = new FileStream(stdoutRead, FileAccess.Read);
         using var writeOutput = stdoutWrite;
-        using var inheritedOutput = Duplicate(seekablePartial?.SafeFileHandle ?? writeOutput, seekablePartial == null ? PipeOutputAccess : SeekableOutputAccess);
+        using var inheritedOutput = Duplicate(seekableOutputHandle ?? writeOutput, seekableOutputHandle == null ? PipeOutputAccess : SeekableOutputAccess);
         Check(CreatePipe(out var stderrRead, out var stderrWrite, IntPtr.Zero, 65536));
         using var readError = new FileStream(stderrRead, FileAccess.Read);
         using var writeError = stderrWrite;
@@ -188,7 +199,7 @@ internal static class NativeProcess
                 {
                     while (!monitoringDone.IsCancellationRequested)
                     {
-                        var bytes = RandomAccess.GetLength(seekablePartial!.SafeFileHandle);
+                        var bytes = RandomAccess.GetLength(seekableOutputHandle!);
                         if (bytes > outputLimit) throw new IOException("Native output exceeded its candidate byte limit.");
                         progress?.Invoke(bytes);
                         await Task.Delay(250, monitoringDone.Token);
@@ -196,7 +207,7 @@ internal static class NativeProcess
                 }
                 catch (OperationCanceledException) when (monitoringDone.IsCancellationRequested) { }
                 catch { Kill(); throw; }
-                var total = RandomAccess.GetLength(seekablePartial!.SafeFileHandle);
+                var total = RandomAccess.GetLength(seekableOutputHandle!);
                 if (total > outputLimit) throw new IOException("Native output exceeded its candidate byte limit.");
                 return total;
             }
