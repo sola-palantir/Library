@@ -34,6 +34,16 @@ installation. See [deployment qualification](deployment-qualification.md).
 ## Preview build and promotion
 
 The `Qualify preview bundle` workflow runs automatically on PRs and main.
+The Linux packaging job explicitly uses classic Docker `overlay2` on its disposable
+hosted runner, matching the currently qualified Windows Docker Desktop classic
+image store. It checks the single linux/amd64 archive's configuration SHA-256
+against the declared runnable image ID, including the historical bootstrap. OCI
+index IDs from a containerd-backed builder are not accepted as runnable IDs.
+The operator's Docker settings are never changed; containerd-store installation
+remains unqualified and must fail closed if the retained identity cannot resolve.
+GitHub ZIP provenance attestation remains enabled; it is independent of optional
+BuildKit image-index provenance. The rejected 0.3.0-preview.1 draft is retained as
+failure evidence; use a new version for a corrected build.
 Automatic versions are disposable qualification candidates, not release tags.
 
 For an approved preview, dispatch the workflow on **main** with a unique

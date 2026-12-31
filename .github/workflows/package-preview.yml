@@ -34,6 +34,24 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
+      - name: Use the classic Docker image store on the disposable hosted runner
+        env:
+          LIBRARY_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$LIBRARY_RUNNER_ENVIRONMENT" = github-hosted
+          config=/etc/docker/daemon.json
+          temp="$RUNNER_TEMP/library-docker.json"
+          if sudo test -f "$config"; then
+            sudo cat "$config" | jq '.features = ((.features // {}) + {"containerd-snapshotter": false})' > "$temp"
+          else
+            printf '%s\n' '{"features":{"containerd-snapshotter":false}}' > "$temp"
+          fi
+          sudo install -m 0644 "$temp" "$config"
+          sudo systemctl restart docker
+          for n in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          test "$(docker info --format '{{.Driver}}')" = overlay2
+          python3 -m unittest discover -s scripts -p test_portable_image.py
       - name: Resolve release and upgrade baseline
         id: policy
         env:
@@ -73,6 +91,7 @@ jobs:
             done
           fi
           python3 scripts/qualify-release-archive.py "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION.zip" "$RUNNER_TEMP/verified-baseline"
+          python3 scripts/portable_image.py "$RUNNER_TEMP/verified-baseline"
           # Only remove the redundant expansion built within this disposable runner.
           if [[ -z "$BASELINE_TAG" ]]; then rm -rf -- "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION"; fi
       - name: Build candidate once
@@ -83,6 +102,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/candidate"
           python3 scripts/package-release.py --version "$VERSION" --output "$RUNNER_TEMP/candidate/library-$VERSION"
           python3 scripts/qualify-release-archive.py "$RUNNER_TEMP/candidate/library-$VERSION.zip" "$RUNNER_TEMP/verified-candidate"
+          python3 scripts/portable_image.py "$RUNNER_TEMP/verified-candidate"
           rm -rf -- "$RUNNER_TEMP/candidate/library-$VERSION"
       - name: Qualify installation, migration, and recovery with exact bundle images
         env:
@@ -148,6 +168,8 @@ jobs:
             $expanded = Join-Path $env:RUNNER_TEMP "verified-$($entry.Folder)"
             python scripts/qualify-release-archive.py $archive $expanded
             if ($LASTEXITCODE -ne 0) { throw 'Bundle verification failed' }
+            python scripts/portable_image.py $expanded
+            if ($LASTEXITCODE -ne 0) { throw 'Docker image identity is not portable to classic store' }
             $manifest = Join-Path $env:RUNNER_TEMP "$($entry.Folder)/library-$($entry.Version).manifest.sha256"
             $manifestHash = (Get-Content -LiteralPath $manifest -Raw).Split(' ')[0]
             pwsh -NoProfile -File scripts/qualify-release-components.ps1 -Bundle $expanded -ManifestSha256 $manifestHash

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from portable_image import require_portable_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,9 +36,10 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     image = 'library-local-preview:' + args.version
-    run('docker', 'build', '--platform', 'linux/amd64', '--build-arg', 'LIBRARY_VERSION=' + args.version, '-t', image, '.')
+    run('docker', 'build', '--platform', 'linux/amd64', '--provenance=false', '--sbom=false', '--build-arg', 'LIBRARY_VERSION=' + args.version, '-t', image, '.')
     image_id = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', image], text=True).strip()
     run('docker', 'save', '--output', str(output / 'api-image.tar'), image_id)
+    require_portable_identity(output / 'api-image.tar', image_id)
     for project, target in [('companion/Library.Companion', 'companion'), ('deploy/Library.Manager', 'manager')]:
         run(args.dotnet, 'publish', project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
             '-p:Version=' + args.version, '-p:RuntimeFrameworkVersion=10.0.13', '-p:PublishSingleFile=false', '-o', str(output / target))
