@@ -33,6 +33,15 @@ public sealed class WindowsRf20CandidateWorker
         file.Position = 0;
         return hash;
     }
+    // The process runner already bounds stderr to 64 KiB. Return a short
+    // sanitized diagnostic to the local operator, never the command/path list.
+    internal static string NativeFailure(string phase, NativeProcessEvidence run)
+    {
+        var detail = new string(run.Stderr.Where(c => !char.IsControl(c) || c is '\n' or '\t').Take(1024).ToArray()).Trim();
+        return $"Native tool failed during {phase} (exit {unchecked((int)run.ExitCode)}); candidate retained and ineligible." +
+            (detail.Length == 0 ? "" : " " + detail);
+    }
+
     public Task<Rf20CandidateResult> ExecuteAsync(Rf20CandidateCommand command, CancellationToken ct) => Run(command, false, ct);
     public Task<Rf20CandidateResult> ReconcileAsync(Rf20CandidateCommand command, CancellationToken ct) => Run(command, true, ct);
 
@@ -53,7 +62,8 @@ public sealed class WindowsRf20CandidateWorker
         using var source = new Scope(sourceRoot.Path); using var target = new Scope(targetRoot.Path);
         using var original = source.Read(review.Source.RelativePath);
         var max = review.Source.Observation.Bytes;
-        void Report(string phase, long bytes = 0) => progress?.Report(new(phase, bytes, max));
+        var currentPhase = "initializing";
+        void Report(string phase, long bytes = 0) { currentPhase = phase; progress?.Report(new(phase, bytes, max)); }
         Report("hashing-source");
         async Task CheckOriginal()
         {
@@ -127,7 +137,7 @@ public sealed class WindowsRf20CandidateWorker
                 });
             peak = Math.Max(peak, run.PeakCommittedBytes);
             if (run.ExitCode != 0 || !string.IsNullOrWhiteSpace(run.Stderr))
-                throw new IOException($"Native tool failed (exit {run.ExitCode}); candidate retained and ineligible.");
+                throw new IOException(NativeFailure(currentPhase, run));
         }
         string[] ProbeArgs(string[] args) => new[] { "-v", "error", "-max_alloc", "67108864", "-threads", "2",
             "-protocol_whitelist", "fd", "-format_whitelist", "matroska,webm" }.Concat(args).ToArray();

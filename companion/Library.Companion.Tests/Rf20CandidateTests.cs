@@ -121,6 +121,19 @@ public class Rf20CandidateTests
         Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(gpu with { Profile = "protected-full-title-1080-nvenc-p7-hq-cq27-v1" }, Approval(gpu with { Profile = "protected-full-title-1080-nvenc-p7-hq-cq27-v1" })));
     }
 
+    [Fact]
+    public void NativeFailureIncludesPhaseSignedExitAndBoundedSanitizedStderr()
+    {
+        var run = new NativeProcessEvidence(1, unchecked((uint)-13), 0, 0, 0,
+            "Permission denied\0\u001b" + new string('x', 2048));
+        var message = WindowsRf20CandidateWorker.NativeFailure("encoding", run);
+        Assert.Contains("during encoding (exit -13)", message);
+        Assert.Contains("Permission denied", message);
+        Assert.DoesNotContain('\0', message);
+        Assert.DoesNotContain('\u001b', message);
+        Assert.True(message.Length < 1200);
+    }
+
     static JsonElement Video => Probe().GetProperty("streams")[0];
     static string Frame(string time, string range = "tv") =>
         $"frame|best_effort_timestamp_time={time}|width=1920|height=1080|pix_fmt=yuv420p|sample_aspect_ratio=1:1|interlaced_frame=0|color_range={range}|color_space=bt709|color_primaries=bt709|color_transfer=bt709";
