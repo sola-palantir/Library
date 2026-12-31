@@ -78,3 +78,7 @@ produced a 5,227,935-byte malformed candidate (Cluster at offset zero,
 FFprobe exit 1); cached handle produced 5,231,397 bytes with an EBML header,
 FFprobe exit 0, three expected streams and two chapters. Source hash was
 unchanged. This proves the cursor mechanism, not an HDR or GPU qualification.
+
+### Hosted Windows fixture timing correction
+
+The existing offset-monitor regression used PowerShell's `Start-Sleep` after writing/flushing its first four-byte marker. Hosted Windows occasionally stalled in that cmdlet-dependent fixture. A controlled A/B on identical worker/handle/deadline conditions in [run 53054154795, job 164284634471](https://github.com/sola-palantir/Library/actions/runs/53054154795/job/164284634471) showed the original variant wrote four bytes by 507ms but never wrote the tail despite 117 successful monitor ticks; the direct CLR `Thread.Sleep(1500)` variant passed the exact same headtail, positive-tick and 30-second assertions. The fixture now uses the direct CLR delay and retains bounded timed failure evidence. Protected worker production source and policy are unchanged.

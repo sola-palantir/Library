@@ -340,11 +340,31 @@ public class Rf20CandidateTests
         // The old FileStream handle getter rewound the inherited descriptor to
         // offset zero; 'tail' then overwrote 'head'. This proves the mechanism
         // without needing FFmpeg installed on the CI machine.
+        // Direct CLR delay avoids PowerShell cmdlet/module loading under the
+        // intentionally stripped child environment. The original cmdlet-only
+        // fixture stalled after 'head' on hosted Windows, while the CLR delay
+        // passed the exact same live monitor assertions.
+        const string delay = "[System.Threading.Thread]::Sleep(1500)";
         string[] args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-            "[Console]::Out.Write('head');[Console]::Out.Flush();Start-Sleep -Milliseconds 1500;[Console]::Out.Write('tail');[Console]::Out.Flush()"];
+            "[Console]::Out.Write('head');[Console]::Out.Flush();" + delay + ";[Console]::Out.Write('tail');[Console]::Out.Flush()"];
         var positiveTicks = 0;
-        var result = await NativeProcess.RunFullTitle(exe, args, input, Stream.Null, 64, ct.Token, output,
-            bytes => { if (bytes > 0) Interlocked.Increment(ref positiveTicks); });
+        var samples = new List<string>();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        NativeProcessEvidence result;
+        try
+        {
+            result = await NativeProcess.RunFullTitle(exe, args, input, Stream.Null, 64, ct.Token, output,
+                bytes =>
+                {
+                    if (bytes > 0) Interlocked.Increment(ref positiveTicks);
+                    lock (samples) { if (samples.Count < 128) samples.Add($"{elapsed.ElapsedMilliseconds}ms={bytes}B"); }
+                });
+        }
+        catch (OperationCanceledException ex)
+        {
+            lock (samples)
+                throw new IOException($"Synthetic offset monitor timeout after {elapsed.ElapsedMilliseconds}ms; delay={delay}; final bytes={output.Length}; ticks={positiveTicks}; samples={string.Join(",", samples)}", ex);
+        }
         Assert.Equal(0u, result.ExitCode);
         Assert.True(positiveTicks >= 2, "Expected multiple live size observations after the first flush.");
         Assert.Equal(8L, result.OutputBytes);
