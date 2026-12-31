@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Build a test-only Windows harness archive from exactly one tracked Git tree."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+
+
+def run(args, cwd, **kwargs):
+    return subprocess.run(args, cwd=cwd, check=True, **kwargs)
+
+
+def git(root, *args):
+    return run(['git', *args], root, capture_output=True, text=True).stdout.strip()
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--expected-commit', required=True)
+    parser.add_argument('--expected-tree')
+    args = parser.parse_args()
+    if not re.fullmatch(r'[0-9a-f]{40}', args.expected_commit):
+        parser.error('Expected exact 40-character Git commit.')
+    root = Path(__file__).resolve().parents[2]
+    commit = git(root, 'rev-parse', 'HEAD')
+    tree = git(root, 'rev-parse', 'HEAD^{tree}')
+    if commit != args.expected_commit or args.expected_tree is not None and tree != args.expected_tree:
+        raise SystemExit('Checked-out commit/tree differs from expected source.')
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    basename = f'RF20-CQ24-synthetic-paired-{commit[:12]}.zip'
+    final = output / basename
+    hashfile = output / (basename + '.sha256')
+    if final.exists() or hashfile.exists():
+        raise SystemExit('Refusing to overwrite a qualification package.')
+    env = dict(os.environ, CI='true', DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_GENERATE_ASPNET_CERTIFICATE='false')
+    with tempfile.TemporaryDirectory(prefix='library-native-qualification-') as temp:
+        base = Path(temp)
+        checkout = base / 'repo'
+        checkout.mkdir()
+        # Only committed source is used; never include an untracked binary, modified
+        # local project file, media, credentials, or arbitrary path from caller.
+        raw = run(['git', 'archive', '--format=tar', commit], root, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+            archive.extractall(checkout, filter='data')
+        sdk_config = checkout / 'global.json'
+        sdk_settings = json.loads(sdk_config.read_text())
+        sdk_expected = sdk_settings['sdk']['version']
+        # The runner may have a newer SDK patch preinstalled. Force exact SDK
+        # selection only in this disposable archive, without modifying repository
+        # global.json or the source tree used by product builds.
+        sdk_settings['sdk']['rollForward'] = 'disable'
+        sdk_config.write_text(json.dumps(sdk_settings) + '\n', encoding='utf-8')
+        sdk_actual = run(['dotnet', '--version'], checkout, capture_output=True, text=True).stdout.strip()
+        if sdk_actual != sdk_expected:
+            raise SystemExit(f'Exact pinned SDK {sdk_expected} required; saw {sdk_actual}.')
+        companion = checkout / 'companion/Library.Companion'
+        run(['dotnet', 'build', str(companion / 'Library.Companion.csproj'), '-c', 'Release'], checkout, env=env)
+        package = base / 'package'
+        source = package / 'source'
+        source.mkdir(parents=True)
+        for name, origin in [('Library.Companion.dll', companion / 'bin/Release/net10.0/Library.Companion.dll'),
+                             ('Library.Execution.dll', checkout / 'shared/Library.Execution/bin/Release/net10.0/Library.Execution.dll'),
+                             ('LICENSE-Library.txt', checkout / 'LICENSE')]:
+            shutil.copyfile(origin, package / name)
+        harness = checkout / 'tests/Library.NativeCandidateQualification'
+        for name in ('Rf20Harness.cs', 'Rf20Harness.csproj'):
+            shutil.copyfile(harness / name, source / name)
+        for name in ('run.ps1', 'README.md'):
+            shutil.copyfile(harness / name, package / name)
+        (source / 'QualificationProvenance.cs').write_text(
+            f'// Generated from exact checked-out Git source tree.\ninternal static class QualificationProvenance {{\n'
+            f'    internal const string Commit = "{commit}";\n    internal const string Tree = "{tree}";\n}}\n', encoding='utf-8')
+        run(['dotnet', 'build', str(source / 'Rf20Harness.csproj'), '-c', 'Release'], checkout, env=env)
+        compiled = source / 'bin/Release/net10.0'
+        shutil.copyfile(compiled / 'Rf20Harness.dll', package / 'Rf20Harness.dll')
+        for name in ('Library.Companion.dll', 'Library.Execution.dll'):
+            if digest(compiled / name) != digest(package / name):
+                raise SystemExit(f'Harness worker reference changed: {name}')
+        shutil.rmtree(source / 'bin')
+        shutil.rmtree(source / 'obj')
+        payload = sorted(p for p in package.rglob('*') if p.is_file())
+        manifest = {'scope': 'synthetic-only paired RF20 CPU and NVENC CQ24 GPU; never production',
+                    'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
+                    'target': 'Windows x64 PowerShell 7 on .NET >=10',
+                    'fixture': 'invented 4-second 1080p/24fps BT.709 limited-range, PCM/SRT/chapters; no source media or native tools packaged',
+                    'files': [{'path': p.relative_to(package).as_posix(), 'sha256': digest(p), 'bytes': p.stat().st_size} for p in payload]}
+        (package / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        # Fixed ZIP timestamp and ordering; contents are independently hashed.
+        temporary = base / basename
+        with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED) as zipped:
+            for p in sorted(package.rglob('*')):
+                if p.is_file():
+                    info = zipfile.ZipInfo(p.relative_to(package).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    zipped.writestr(info, p.read_bytes())
+        with zipfile.ZipFile(temporary) as zipped:
+            if zipped.testzip() is not None or set(zipped.namelist()) != {'manifest.json', *(f['path'] for f in manifest['files'])}:
+                raise SystemExit('Archive validation failed.')
+            for f in manifest['files']:
+                data = zipped.read(f['path'])
+                if len(data) != f['bytes'] or hashlib.sha256(data).hexdigest() != f['sha256']:
+                    raise SystemExit(f'Manifest verification failed: {f["path"]}')
+        with final.open('xb') as dst, temporary.open('rb') as src:
+            shutil.copyfileobj(src, dst)
+        with hashfile.open('x', encoding='ascii') as out:
+            out.write(f'{digest(final)}  {basename}\n')
+    print(f'Qualified packaging only (native tests not run): {basename}\ncommit={commit}\ntree={tree}\nsha256={digest(final)}')
+
+
+if __name__ == '__main__':
+    main()

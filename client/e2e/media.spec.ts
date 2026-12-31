@@ -33,9 +33,9 @@ test("media review distinguishes synthetic evidence and resolves tracks without 
   ).toBeVisible();
   await page.getByRole("button", { name: "Load synthetic example" }).click();
   await expect(
-    page.getByText(
-      "Synthetic demonstration — invented metadata, not a real file.",
-    ),
+    page.locator("p.media-evidence").filter({
+      hasText: "Synthetic demonstration — invented metadata, not a real file.",
+    }),
   ).toBeVisible();
   await page
     .getByLabel("Original language override", { exact: false })
@@ -106,9 +106,9 @@ test("local probe import preserves technical metadata and rejects invalid invent
     buffer: Buffer.from(JSON.stringify(syntheticProbe)),
   });
   await expect(
-    page.getByText(
-      "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
-    ),
+    page.locator("p.media-evidence").filter({
+      hasText: "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
+    }),
   ).toBeVisible();
   await page.locator("summary").filter({ hasText: "Video 0:" }).click();
   await expect(
@@ -131,9 +131,9 @@ test("local probe import preserves technical metadata and rejects invalid invent
       .filter({ hasText: /Probe must contain 1.256 streams\./ }),
   ).toBeVisible();
   await expect(
-    page.getByText(
-      "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
-    ),
+    page.locator("p.media-evidence").filter({
+      hasText: "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
+    }),
   ).toBeVisible();
   await page.setViewportSize({ width: 430, height: 932 });
   await expect(
@@ -145,4 +145,68 @@ test("local probe import preserves technical metadata and rejects invalid invent
     ),
   ).toBe(true);
   expect(mutations).toEqual([]);
+});
+
+test("encoding method preview keeps mixed batch decisions separate and non-executable", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Media review", exact: true }).click();
+  await expect(page.getByLabel("GPU constant quality")).toHaveValue("24");
+  const source = (name: string, sideData: unknown[]) => ({
+    name: name + ".json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        format: {
+          format_name: "matroska,webm",
+          duration: "60",
+          size: "100000",
+        },
+        streams: [
+          {
+            index: 0,
+            codec_type: "video",
+            codec_name: "h264",
+            pix_fmt: "yuv420p",
+            color_range: "tv",
+            color_space: "bt709",
+            color_primaries: "bt709",
+            color_transfer: "bt709",
+            width: 1920,
+            height: 1080,
+            field_order: "progressive",
+            side_data_list: sideData,
+          },
+        ],
+      }),
+    ),
+  });
+  await page.getByLabel("Import batch probe JSON").setInputFiles([
+    source("hdr", [
+      { side_data_type: "DOVI configuration record" },
+      { side_data_type: "HDR10+" },
+    ]),
+    source("sdr", []),
+    {
+      name: "bad.json",
+      mimeType: "application/json",
+      buffer: Buffer.from("{}"),
+    },
+  ]);
+  const hdr = page.getByRole("row").filter({ hasText: "hdr.json" });
+  const sdr = page.getByRole("row").filter({ hasText: "sdr.json" });
+  await expect(hdr).toContainText("GPU blocked");
+  await expect(hdr).toContainText("detected");
+  await expect(sdr).toContainText("unknown");
+  await expect(sdr).toContainText("preflight required");
+  await expect(
+    page.getByRole("row").filter({ hasText: "bad.json" }),
+  ).toContainText("Blocked");
+  await page.getByLabel("GPU constant quality").selectOption("26");
+  await expect(sdr).toContainText("CQ26");
+  await page.getByLabel("Proposed encoding method").selectOption("cpu-archive");
+  await expect(hdr).toContainText("CPU blocked");
+  await expect(hdr).toContainText("RF20");
+  await expect(page.getByLabel("GPU constant quality")).toBeDisabled();
 });

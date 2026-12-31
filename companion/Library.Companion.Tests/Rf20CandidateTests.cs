@@ -91,6 +91,49 @@ public class Rf20CandidateTests
         Assert.Equal(command.ReviewedSource.Source.Observation.Bytes.ToString(), args[Array.IndexOf(args, "-fs") + 1]);
     }
 
+    [Theory]
+    [InlineData(Rf20CandidatePolicy.GpuCq24, "24")]
+    [InlineData(Rf20CandidatePolicy.GpuCq25, "25")]
+    [InlineData(Rf20CandidatePolicy.GpuCq26, "26")]
+    public void NvencCandidateProfileIsBoundAndCannotOverrideSourceProtection(string profile, string cq)
+    {
+        var cpu = Command();
+        var gpu = cpu with { Profile = profile };
+        Assert.NotEqual(Rf20CandidatePolicy.Digest(cpu), Rf20CandidatePolicy.Digest(gpu));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(gpu, Approval(cpu)));
+        Rf20CandidatePolicy.Validate(gpu, Approval(gpu));
+        Assert.StartsWith($"nvenc-cq{cq}-", Rf20CandidatePolicy.Destination(gpu));
+        var args = Rf20CandidatePolicy.Arguments(gpu);
+        string Value(string option) => args[Array.IndexOf(args, option) + 1];
+        Assert.Equal("hevc_nvenc", Value("-c:v:0"));
+        Assert.Equal("p7", Value("-preset:v:0"));
+        Assert.Equal("hq", Value("-tune:v:0"));
+        Assert.Equal("vbr", Value("-rc:v:0"));
+        Assert.Equal(cq, Value("-cq:v:0"));
+        Assert.Equal("0", Value("-b:v:0"));
+        Assert.Equal("copy", Value("-c"));
+        Assert.Equal("passthrough", Value("-fps_mode:v:0"));
+        Assert.DoesNotContain("-crf:v:0", args);
+        Assert.DoesNotContain("-x265-params", args);
+        Assert.Equal("fd:", args[^1]);
+        Assert.Throws<ArgumentException>(() => Rf20CandidatePolicy.CheckSource(gpu, Probe(transfer: "smpte2084")));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.CheckSource(Command(Probe(transfer: "unknown")) with { Profile = profile }, Probe(transfer: "unknown")));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(gpu with { Profile = "protected-full-title-1080-nvenc-p7-hq-cq27-v1" }, Approval(gpu with { Profile = "protected-full-title-1080-nvenc-p7-hq-cq27-v1" })));
+    }
+
+    [Fact]
+    public void NativeFailureIncludesPhaseSignedExitAndBoundedSanitizedStderr()
+    {
+        var run = new NativeProcessEvidence(1, unchecked((uint)-13), 0, 0, 0,
+            "Permission denied\0\u001b" + new string('x', 2048));
+        var message = WindowsRf20CandidateWorker.NativeFailure("encoding", run);
+        Assert.Contains("during encoding (exit -13)", message);
+        Assert.Contains("Permission denied", message);
+        Assert.DoesNotContain('\0', message);
+        Assert.DoesNotContain('\u001b', message);
+        Assert.True(message.Length < 1200);
+    }
+
     static JsonElement Video => Probe().GetProperty("streams")[0];
     static string Frame(string time, string range = "tv") =>
         $"frame|best_effort_timestamp_time={time}|width=1920|height=1080|pix_fmt=yuv420p|sample_aspect_ratio=1:1|interlaced_frame=0|color_range={range}|color_space=bt709|color_primaries=bt709|color_transfer=bt709";
@@ -244,6 +287,15 @@ public class Rf20CandidateTests
     }
 
     [Fact]
+    public void SeekableOutputGrantsOnlyFileReadAttributesBeyondPipeWrite()
+    {
+        Assert.Equal(0x120116u, NativeProcess.PipeOutputAccess);
+        Assert.Equal(0x120196u, NativeProcess.SeekableOutputAccess);
+        Assert.Equal(0x80u, NativeProcess.PipeOutputAccess ^ NativeProcess.SeekableOutputAccess);
+        Assert.Equal(0u, NativeProcess.SeekableOutputAccess & 0x10001u); // No DELETE or FILE_READ_DATA.
+    }
+
+    [Fact]
     public async Task NativeCandidateDirectDescriptorWritesAndBoundsSyntheticStdout()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -271,6 +323,54 @@ public class Rf20CandidateTests
                 input, Stream.Null, 2, ct.Token, output));
             Assert.True(output.Length > 2); // oversized partial retained, never published
         }
+    }
+
+    [Fact]
+    public async Task NativeCandidateLiveMonitorDoesNotResetChildWriteOffset()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new NativeFixture();
+        using var source = new Scope(Path.GetDirectoryName(fixture.SourceFile)!);
+        using var stage = new Scope(fixture.Stage);
+        using var input = source.Read("synthetic.mkv");
+        using var output = WindowsPublication.Open(stage, "offset-regression.partial");
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        // Multiple separated flushes force monitor ticks after an initial write.
+        // The old FileStream handle getter rewound the inherited descriptor to
+        // offset zero; 'tail' then overwrote 'head'. This proves the mechanism
+        // without needing FFmpeg installed on the CI machine.
+        // Direct CLR delay avoids PowerShell cmdlet/module loading under the
+        // intentionally stripped child environment. The original cmdlet-only
+        // fixture stalled after 'head' on hosted Windows, while the CLR delay
+        // passed the exact same live monitor assertions.
+        const string delay = "[System.Threading.Thread]::Sleep(1500)";
+        string[] args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::Out.Write('head');[Console]::Out.Flush();" + delay + ";[Console]::Out.Write('tail');[Console]::Out.Flush()"];
+        var positiveTicks = 0;
+        var samples = new List<string>();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        NativeProcessEvidence result;
+        try
+        {
+            result = await NativeProcess.RunFullTitle(exe, args, input, Stream.Null, 64, ct.Token, output,
+                bytes =>
+                {
+                    if (bytes > 0) Interlocked.Increment(ref positiveTicks);
+                    lock (samples) { if (samples.Count < 128) samples.Add($"{elapsed.ElapsedMilliseconds}ms={bytes}B"); }
+                });
+        }
+        catch (OperationCanceledException ex)
+        {
+            lock (samples)
+                throw new IOException($"Synthetic offset monitor timeout after {elapsed.ElapsedMilliseconds}ms; delay={delay}; final bytes={output.Length}; ticks={positiveTicks}; samples={string.Join(",", samples)}", ex);
+        }
+        Assert.Equal(0u, result.ExitCode);
+        Assert.True(positiveTicks >= 2, "Expected multiple live size observations after the first flush.");
+        Assert.Equal(8L, result.OutputBytes);
+        output.Position = 0;
+        using var reader = new StreamReader(output, leaveOpen: true);
+        Assert.Equal("headtail", await reader.ReadToEndAsync(ct.Token));
     }
 
 }
