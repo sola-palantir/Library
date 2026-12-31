@@ -4,6 +4,8 @@ Updates follow semantic versioning. Preview releases remain catalog-only and
 must be explicitly approved before installation.
 
 ## Unreleased — 0.3.0 preview series
+- Match Windows Docker Desktop's classic image store in hosted packaging; reject
+  an OCI index ID in place of the runnable configuration digest before delivery.
 - Establish a main-based branch/review workflow and release policy.
 - Build a single versioned bundle, verify archive and checksums, qualify synthetic
   installation/upgrade/recovery on Linux, and validate packaged Windows

@@ -17,7 +17,10 @@ own checksum. Public publication, licensing and signing remain release gates.
 Prerequisites: Windows x64, a local NTFS installation parent owned by your user,
 Docker Desktop already installed/running in Linux-container mode, and sufficient
 free space for the image archive, retained releases and multiple catalog copies.
-No end-user Git, Node, SDK, Python or system .NET runtime is needed. The manager
+No end-user Git, Node, SDK, Python or system .NET runtime is needed. The currently
+qualified packaging target is a classic Docker Desktop Linux image store (`overlay2`);
+containerd image-store installation is not yet qualified. Do not change an existing
+operator's image-store setting to get past an image-identity failure. The manager
 does not install prerequisites, elevate, change ACLs/firewalls/PATH, register a
 service or create credentials. Keep the installation directory private because
 catalog backups may contain private metadata.

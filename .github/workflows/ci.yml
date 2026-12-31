@@ -21,6 +21,7 @@ jobs:
           cache: npm
           cache-dependency-path: client/package-lock.json
       - run: python3 scripts/test_release_policy.py
+      - run: python3 -m unittest discover -s scripts -p test_portable_image.py
       - run: python3 -m unittest discover -s scripts -p test_qualify_release_archive.py
       - run: dotnet test tests/Library.Tests -c Release
         env:
