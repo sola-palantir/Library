@@ -9,7 +9,9 @@ namespace Library.Companion;
 // Deliberately distinct from WorkerCommand/WorkerResult. No API, CLI or sample
 // endpoint can request this candidate or register it as verified catalog media.
 public record Rf20CandidateCommand(WorkerCommand ReviewedSource, bool ConfirmFullTitle, string Profile);
-public record Rf20Progress(string Phase, long CandidateBytes, long MaximumBytes);
+public record Rf20Progress(string Phase, long CandidateBytes, long MaximumBytes,
+    int CompletedMilestones = 0, int TotalMilestones = 11, long? FramesEncoded = null, long? TotalFrames = null,
+    double? FramesPerSecond = null, double? EncodeEtaSeconds = null);
 public record Rf20StreamProof(int Index, long Count, string Sha256);
 public record Rf20CandidateResult(string CommandSha256, WorkerSource Source, string TargetRootId,
     string RelativePath, FileObservation Output, string Sha256, Rf20StreamProof Frames,

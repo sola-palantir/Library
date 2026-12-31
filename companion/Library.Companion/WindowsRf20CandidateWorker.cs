@@ -63,7 +63,32 @@ public sealed class WindowsRf20CandidateWorker
         using var original = source.Read(review.Source.RelativePath);
         var max = review.Source.Observation.Bytes;
         var currentPhase = "initializing";
-        void Report(string phase, long bytes = 0) { currentPhase = phase; progress?.Report(new(phase, bytes, max)); }
+        long? totalFrames = null;
+        EncoderTelemetry? encoder = null;
+        long candidateBytes = 0;
+        var progressGate = new object();
+        void Report(string phase, long? bytes = null, EncoderTelemetry? telemetry = null)
+        {
+            lock (progressGate)
+            {
+                currentPhase = phase;
+                if (bytes != null) candidateBytes = bytes.Value;
+                if (telemetry != null) encoder = telemetry;
+                if (phase != "encoding") encoder = null;
+                var milestones = phase switch
+                {
+                    "hashing-source" => 0, "preflight-inventory" => 1, "preflight-frames" => 2, "preflight-packets" => 3,
+                    "encoding" => 4, "verify-inventory" => 5, "verify-frames" => 6, "verify-packets" => 7,
+                    "verify-decode" => 8, "verify-hashes" => 9, "reconciling" or "publishing" => 10,
+                    "candidate-ready" => 11, _ => 0
+                };
+                var frames = encoder is { } e && totalFrames is { } count && e.Frames <= count ? e.Frames : (long?)null;
+                var fps = frames != null ? encoder?.FramesPerSecond : null;
+                var eta = frames != null && totalFrames != null && fps is > 0 ? (totalFrames.Value - frames.Value) / fps.Value : (double?)null;
+                if (eta is { } seconds && !double.IsFinite(seconds)) eta = null;
+                progress?.Report(new(phase, candidateBytes, max, milestones, 11, frames, phase == "encoding" ? totalFrames : null, fps, eta));
+            }
+        }
         Report("hashing-source");
         async Task CheckOriginal()
         {
@@ -134,7 +159,7 @@ public sealed class WindowsRf20CandidateWorker
                     if (new DriveInfo(Path.GetPathRoot(target.Root)!).AvailableFreeSpace < Rf20CandidatePolicy.ReserveBytes)
                         throw new IOException("Candidate free-space reserve exhausted.");
                     Report("encoding", bytes);
-                });
+                }, partial == null ? null : telemetry => Report("encoding", telemetry: telemetry));
             peak = Math.Max(peak, run.PeakCommittedBytes);
             if (run.ExitCode != 0 || !string.IsNullOrWhiteSpace(run.Stderr))
                 throw new IOException(NativeFailure(currentPhase, run));
@@ -164,6 +189,7 @@ public sealed class WindowsRf20CandidateWorker
         // assumptions from the opening header; all decoded frame metadata checked.
         Report("preflight-frames");
         var sourceFrames = (await Evidence(original, before, false, true)).Single();
+        totalFrames = sourceFrames.Count;
         Report("preflight-packets");
         var sourcePackets = await Evidence(original, before, false, false);
         ct.ThrowIfCancellationRequested();
@@ -171,7 +197,7 @@ public sealed class WindowsRf20CandidateWorker
         using (var output = WindowsPublication.Open(target, partialName))
         {
             Report("encoding");
-            await Tool(false, Rf20CandidatePolicy.Arguments(command), original, Stream.Null, max, output);
+            await Tool(false, ["-progress", "pipe:2", "-stats_period", "1", "-nostats", .. Rf20CandidatePolicy.Arguments(command)], original, Stream.Null, max, output);
             output.Flush(true); output.Position = 0;
             var size = WindowsPublication.Observe(output, true).Bytes;
             if (size <= 0 || size > max) throw new IOException("Candidate size exceeds approved bound.");
@@ -198,6 +224,7 @@ public sealed class WindowsRf20CandidateWorker
             Rf20CandidatePolicy.Match(command, result);
             ct.ThrowIfCancellationRequested();
             journal.Write(validatedName, result); checkpoint?.Invoke("validated");
+            Report("publishing", size);
             ct.ThrowIfCancellationRequested();
             WindowsPublication.Publish(target, output, finalName); checkpoint?.Invoke("published");
         }

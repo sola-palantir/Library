@@ -31,8 +31,19 @@ public sealed class JobRunner(IDbContextFactory<Catalog> factory, Storage storag
         storage.RequireLocalExecution();
         await using var db = await factory.CreateDbContextAsync(stop);
         var job = await db.Jobs.SingleAsync(x => x.Id == id, stop);
+        if (job.Type == "sample-remux" && job.Status != "queued") return; // stale queue selection
         if (job.CancelRequested) { job.Status = "cancelled"; await db.SaveChangesAsync(stop); return; }
-        job.Status = "running"; job.Error = null; job.UpdatedUtc = DateTime.UtcNow;
+        if (job.Type == "sample-remux")
+        {
+            if (!await SampleQueueControl.Claim(db, job.Id, stop)) return;
+            await db.Entry(job).ReloadAsync(stop);
+            if (job.CancelRequested)
+            {
+                job.Status = "cancelled"; job.Error = "Cancelled before sample processing. Source retained.";
+                db.Audit("cancelled", job.Id); await db.SaveChangesAsync(stop); return;
+            }
+        }
+        else { job.Status = "running"; job.Error = null; job.UpdatedUtc = DateTime.UtcNow; }
         db.Audit("started", job.Id); await db.SaveChangesAsync(stop);
         await new JobProgress(factory, job).Report("starting", 0, null, null, stop, true);
         try

@@ -1,3 +1,4 @@
+import { JobProgress } from "./JobProgress";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./types";
 import type { Job, Root, Settings } from "./types";
@@ -85,7 +86,7 @@ export function SampleRemuxReview({
     };
   }, [copyId]);
   useEffect(() => {
-    if (!job || !["queued", "running"].includes(job.status)) return;
+    if (!job || !["queued", "paused", "running"].includes(job.status)) return;
     let active = true;
     const id = setInterval(() => {
       api<Job[]>("/jobs")
@@ -101,15 +102,17 @@ export function SampleRemuxReview({
       clearInterval(id);
     };
   }, [job]);
-  async function act(action: "preview" | "approve" | "withdraw" | "cancel") {
+  async function act(
+    action: "preview" | "approve" | "withdraw" | "cancel" | "pause" | "resume",
+  ) {
     setBusy(true);
     setError("");
     try {
       if (action === "preview")
         setProposal(await api<Proposal>("/media/remux/preview", request));
       else if (proposal) {
-        if (action === "cancel")
-          await api(`/jobs/${proposal.job.id}/cancel`, {});
+        if (["cancel", "pause", "resume"].includes(action))
+          await api(`/jobs/${proposal.job.id}/${action}`, {});
         else await api(`/media/remux/${proposal.job.id}/${action}`, {});
         setJob(
           (await api<Job[]>("/jobs")).find((j) => j.id === proposal.job.id) ??
@@ -254,13 +257,36 @@ export function SampleRemuxReview({
               <p role="status">
                 Sample job: {job.status}. {job.error}
               </p>
+              <JobProgress job={job} stale={!!error} />
               <p>
                 Job ID: <code>{job.id}</code>
               </p>
-              {["queued", "running"].includes(job.status) ? (
-                <button disabled={busy} onClick={() => void act("cancel")}>
-                  Cancel sample
-                </button>
+              {["queued", "paused", "running"].includes(job.status) ? (
+                <>
+                  {job.status === "running" ? (
+                    <p>
+                      Running sample cannot be paused safely; cancellation
+                      retains the source.
+                    </p>
+                  ) : (
+                    <button
+                      disabled={busy || job.cancelRequested}
+                      onClick={() =>
+                        void act(job.status === "paused" ? "resume" : "pause")
+                      }
+                    >
+                      {job.status === "paused"
+                        ? "Resume sample"
+                        : "Pause queued sample"}
+                    </button>
+                  )}
+                  <button
+                    disabled={busy || job.cancelRequested}
+                    onClick={() => void act("cancel")}
+                  >
+                    Cancel sample
+                  </button>
+                </>
               ) : (
                 job.status !== "withdrawn" && (
                   <button disabled={busy} onClick={() => void act("withdraw")}>

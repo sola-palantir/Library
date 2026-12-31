@@ -107,7 +107,8 @@ test("local probe import preserves technical metadata and rejects invalid invent
   });
   await expect(
     page.locator("p.media-evidence").filter({
-      hasText: "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
+      hasText:
+        "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
     }),
   ).toBeVisible();
   await page.locator("summary").filter({ hasText: "Video 0:" }).click();
@@ -132,7 +133,8 @@ test("local probe import preserves technical metadata and rejects invalid invent
   ).toBeVisible();
   await expect(
     page.locator("p.media-evidence").filter({
-      hasText: "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
+      hasText:
+        "Imported metadata: invented-probe.json. Unverified; not attached to a catalog file.",
     }),
   ).toBeVisible();
   await page.setViewportSize({ width: 430, height: 932 });

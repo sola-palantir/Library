@@ -96,7 +96,7 @@ app.MapGet("/api/catalog", async (Catalog db, string? q, string? kind, string? r
     var days = (await db.Settings.SingleAsync()).SeedRetentionDays;
     return Results.Ok(new { items = items.Select(x => new { x.copy, x.asset, x.edition, x.title, reviewEligible = x.copy.Role == "source" && x.copy.FirstSeenUtc.AddDays(days) <= DateTime.UtcNow }), total });
 });
-app.MapGet("/api/summary", async (Catalog db) => new { titles = await db.Titles.CountAsync(), copies = await db.Copies.CountAsync(), libraryBytes = await db.Copies.Where(x => x.Role == "library").SumAsync(x => x.Bytes), sourceCopies = await db.Copies.CountAsync(x => x.Role == "source"), discs = await db.Discs.CountAsync(), activeJobs = await db.Jobs.CountAsync(x => x.Status == "running" || x.Status == "queued") });
+app.MapGet("/api/summary", async (Catalog db) => new { titles = await db.Titles.CountAsync(), copies = await db.Copies.CountAsync(), libraryBytes = await db.Copies.Where(x => x.Role == "library").SumAsync(x => x.Bytes), sourceCopies = await db.Copies.CountAsync(x => x.Role == "source"), discs = await db.Discs.CountAsync(), activeJobs = await db.Jobs.CountAsync(x => x.Status == "running" || x.Status == "queued" || x.Status == "paused") });
 app.MapPost("/api/scan", async (RootRequest request, Catalog db) =>
 {
     if (storage.Root(request.RootId).Role is not ("source" or "library")) throw new ArgumentException("Scan a source or library root.");
@@ -107,9 +107,22 @@ app.MapGet("/api/jobs", async (Catalog db) => await db.Jobs.OrderByDescending(x 
 app.MapPost("/api/jobs/{id}/cancel", async (string id, Catalog db, ReadOnlyReview review, CancellationToken ct) =>
 {
     if (await db.Jobs.AnyAsync(j => j.Id == id && j.Type == ReadOnlyReview.JobType, ct)) return Results.Ok(await review.Cancel(id, ct));
+    if (await SampleQueueControl.CancelPaused(db, id, ct)) return Results.Ok();
     var changed = await db.Jobs.Where(x => x.Id == id && (x.Status == "queued" || x.Status == "running")).ExecuteUpdateAsync(x => x.SetProperty(j => j.CancelRequested, true));
     if (changed == 0) throw new ArgumentException("Job is no longer cancellable.");
     db.Audit("cancel-requested", id); await db.SaveChangesAsync(); return Results.Ok();
+});
+app.MapPost("/api/jobs/{id}/pause", async (string id, Catalog db, CancellationToken ct) =>
+{
+    ExecutionMode.RequireLocal(options);
+    await SampleQueueControl.Set(db, id, true, ct);
+    return Results.Ok();
+});
+app.MapPost("/api/jobs/{id}/resume", async (string id, Catalog db, CancellationToken ct) =>
+{
+    ExecutionMode.RequireLocal(options);
+    await SampleQueueControl.Set(db, id, false, ct);
+    return Results.Ok();
 });
 app.MapPost("/api/jobs/{id}/retry", async (string id, Catalog db, ReadOnlyReview review, CancellationToken ct) =>
 {
@@ -283,7 +296,7 @@ app.MapFallbackToFile("index.html");
 app.Run();
 static async Task LimitQueue(Catalog db)
 {
-    if (await db.Jobs.CountAsync(x => x.Status == "queued" || x.Status == "running") >= 100) throw new ArgumentException("Job queue is full (100). Wait for work to finish.");
+    if (await db.Jobs.CountAsync(x => x.Status == "queued" || x.Status == "running" || x.Status == "paused") >= 100) throw new ArgumentException("Job queue is full (100). Wait for work to finish.");
 }
 public record RootRequest(string RootId);
 public record CopyRequest(long SourceCopyId, string TargetRootId, string? TargetPath);

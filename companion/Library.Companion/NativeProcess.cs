@@ -92,19 +92,19 @@ internal static class NativeProcess
     }
     public static Task<NativeProcessEvidence> Run(string executable, string[] arguments, FileStream? input, Stream output,
         NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started = null) =>
-        RunCore(executable, arguments, input, output, limits, outputLimit, caller, started, false, null, null);
+        RunCore(executable, arguments, input, output, limits, outputLimit, caller, started, false, null, null, null);
 
     // Separate, opt-in envelope. Direct seekable stdout is used only for a
     // worker-owned, exclusively created partial; no pathname is passed to the tool.
     internal static Task<NativeProcessEvidence> RunFullTitle(string executable, string[] arguments,
         FileStream input, Stream output, long outputLimit, CancellationToken caller,
-        FileStream? seekablePartial = null, Action<long>? progress = null) =>
+        FileStream? seekablePartial = null, Action<long>? progress = null, Action<EncoderTelemetry>? encodingProgress = null) =>
         RunCore(executable, arguments, input, output, NativeProcessLimits.FullTitle, outputLimit,
-            caller, null, true, seekablePartial, progress);
+            caller, null, true, seekablePartial, progress, encodingProgress);
 
     static async Task<NativeProcessEvidence> RunCore(string executable, string[] arguments, FileStream? input, Stream output,
         NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started,
-        bool fullTitle, FileStream? seekablePartial, Action<long>? progress)
+        bool fullTitle, FileStream? seekablePartial, Action<long>? progress, Action<EncoderTelemetry>? encodingProgress)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Native Windows process controls required.");
         if (fullTitle)
@@ -116,6 +116,7 @@ internal static class NativeProcess
         caller.ThrowIfCancellationRequested();
         var maxOutput = fullTitle ? seekablePartial == null ? 1L << 30 : 100L << 30 : 268435456L;
         if (!Path.IsPathFullyQualified(executable) || outputLimit <= 0 || outputLimit > maxOutput || arguments.Length > 512) throw new ArgumentException("Explicit executable and bounded output required.");
+        if (encodingProgress != null && (!fullTitle || seekablePartial == null)) throw new ArgumentException("Encoder telemetry requires protected seekable output.");
         SafeFileHandle? seekableOutputHandle = null;
         if (seekablePartial != null)
         {
@@ -212,8 +213,9 @@ internal static class NativeProcess
                 return total;
             }
             using var error = new MemoryStream();
+            using var telemetry = encodingProgress == null ? null : new EncoderProgressLog(encodingProgress);
             var stdoutTask = seekablePartial == null ? Task.Run(() => Pump(readOutput, output, outputLimit)) : Task.Run(MonitorPartial);
-            var stderrTask = Task.Run(() => Pump(readError, error, 65536));
+            var stderrTask = Task.Run(() => Pump(readError, (Stream?)telemetry ?? error, telemetry == null ? 65536 : EncoderProgressLog.MaximumBytes));
             try
             {
                 started?.Invoke(info.ProcessId);
@@ -227,7 +229,7 @@ internal static class NativeProcess
                 caller.ThrowIfCancellationRequested();
                 if (deadline.IsCancellationRequested) throw new TimeoutException("Native subprocess exceeded its wall-clock deadline; job tree terminated.");
                 var usage = ReadJob<ExtendedLimits>(job, 9); var accounting = ReadJob<Accounting>(job, 1);
-                return new(info.ProcessId, exit, stdoutTask.Result, checked((long)usage.PeakJobMemory), accounting.TotalUser, Encoding.UTF8.GetString(error.ToArray()));
+                return new(info.ProcessId, exit, stdoutTask.Result, checked((long)usage.PeakJobMemory), accounting.TotalUser, telemetry?.Complete() ?? Encoding.UTF8.GetString(error.ToArray()));
             }
             catch (OperationCanceledException) when (!caller.IsCancellationRequested) { throw new TimeoutException("Native subprocess exceeded its wall-clock deadline; job tree terminated."); }
             finally

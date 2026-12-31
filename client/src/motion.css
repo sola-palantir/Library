@@ -139,3 +139,14 @@ button {
     scroll-behavior: auto !important;
   }
 }
+
+.job-controls {
+  max-width: 175px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: #9eabc1;
+}
+.job-controls small {
+  line-height: 1.4;
+}

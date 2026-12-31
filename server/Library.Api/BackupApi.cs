@@ -69,7 +69,7 @@ public static class BackupApi
             var payload = JobRunner.Encode(new BackupStageRequest(id, request.RootId, disc.Sha256));
             var pending = await db.Jobs.FirstOrDefaultAsync(x => x.Type == "backup-stage" && x.Payload == payload && (x.Status == "running" || x.Status == "queued"));
             if (pending != null) return Results.Ok(pending);
-            if (await db.Jobs.CountAsync(x => x.Status == "running" || x.Status == "queued") >= 100) throw new ArgumentException("Job queue is full.");
+            if (await db.Jobs.CountAsync(x => x.Status == "running" || x.Status == "queued" || x.Status == "paused") >= 100) throw new ArgumentException("Job queue is full.");
             var job = new Operation { Type = "backup-stage", Payload = payload }; db.Add(job); await db.SaveChangesAsync(); return Results.Ok(job);
         });
         app.MapGet("/api/backups/discs/{id}/manifest", async (string id, Catalog db) =>
