@@ -103,6 +103,11 @@ Windows .NET 10 runtime or self-contained publish; neither was installed here.
 
 ## Remaining migration gates
 
+The separate [protected SDR RF20 candidate boundary](protected-rf20-candidate.md)
+adds a locally approved, candidate-only full-title design without enabling
+production processing or result import. Its seekable native tool path still
+requires Windows qualification with the pinned binaries.
+
 1. Qualify real-media codec combinations and any full-title container requirements
    before broadening synthetic-only activation. The local executor and its OS
    controls are implemented; real-media execution remains paused. The bounded

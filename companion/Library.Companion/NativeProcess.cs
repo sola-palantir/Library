@@ -8,6 +8,11 @@ namespace Library.Companion;
 public record NativeProcessLimits(long MemoryBytes, uint CpuRate, uint Processes, TimeSpan Timeout)
 {
     public static readonly NativeProcessLimits Sample = new(1024L * 1024 * 1024, 2500, 2, TimeSpan.FromMinutes(2));
+    internal static readonly NativeProcessLimits FullTitle = new(8L * 1024 * 1024 * 1024, 4000, 2, TimeSpan.FromHours(12));
+    internal void ValidateFullTitle()
+    {
+        if (this != FullTitle) throw new ArgumentException("Exact full-title resource envelope required.");
+    }
     public void Validate()
     {
         if (MemoryBytes is < 16 * 1024 * 1024 or > 1024L * 1024 * 1024 || CpuRate is < 100 or > 5000 || Processes is < 1 or > 4 || Timeout <= TimeSpan.Zero || Timeout > TimeSpan.FromMinutes(2))
@@ -80,22 +85,45 @@ internal static class NativeProcess
             if (!succeeded) { try { await feed; } catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { } }
         }
     }
-    public static async Task<NativeProcessEvidence> Run(string executable, string[] arguments, FileStream? input, Stream output,
-        NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started = null)
+    public static Task<NativeProcessEvidence> Run(string executable, string[] arguments, FileStream? input, Stream output,
+        NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started = null) =>
+        RunCore(executable, arguments, input, output, limits, outputLimit, caller, started, false, null, null);
+
+    // Separate, opt-in envelope. Direct seekable stdout is used only for a
+    // worker-owned, exclusively created partial; no pathname is passed to the tool.
+    internal static Task<NativeProcessEvidence> RunFullTitle(string executable, string[] arguments,
+        FileStream input, Stream output, long outputLimit, CancellationToken caller,
+        FileStream? seekablePartial = null, Action<long>? progress = null) =>
+        RunCore(executable, arguments, input, output, NativeProcessLimits.FullTitle, outputLimit,
+            caller, null, true, seekablePartial, progress);
+
+    static async Task<NativeProcessEvidence> RunCore(string executable, string[] arguments, FileStream? input, Stream output,
+        NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started,
+        bool fullTitle, FileStream? seekablePartial, Action<long>? progress)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Native Windows process controls required.");
-        limits.Validate(); caller.ThrowIfCancellationRequested();
-        if (!Path.IsPathFullyQualified(executable) || outputLimit is <= 0 or > 268435456 || arguments.Length > 512) throw new ArgumentException("Explicit executable and bounded output required.");
+        if (fullTitle)
+        {
+            if (!Environment.Is64BitProcess) throw new PlatformNotSupportedException("Full-title resource controls require 64-bit Windows.");
+            limits.ValidateFullTitle();
+        }
+        else limits.Validate();
+        caller.ThrowIfCancellationRequested();
+        var maxOutput = fullTitle ? seekablePartial == null ? 1L << 30 : 100L << 30 : 268435456L;
+        if (!Path.IsPathFullyQualified(executable) || outputLimit <= 0 || outputLimit > maxOutput || arguments.Length > 512) throw new ArgumentException("Explicit executable and bounded output required.");
+        if (seekablePartial != null && (!fullTitle || !seekablePartial.CanSeek || !seekablePartial.CanWrite ||
+            seekablePartial.Length != 0 || GetFileType(seekablePartial.SafeFileHandle) != 1 || ReferenceEquals(input, seekablePartial)))
+            throw new ArgumentException("Fresh separate worker-owned seekable output required.");
         var commandLine = new StringBuilder(string.Join(' ', new[] { executable }.Concat(arguments).Select(Quote)));
         if (commandLine.Length > 30000) throw new ArgumentException("Process arguments too long.");
         using var job = CreateJobObject(IntPtr.Zero, null);
         if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
         // JobMemoryLimit is aggregate committed memory, not a sampled working-set
         // promise. No breakaway flags. The job handle itself is never inherited.
-        SetJob(job, 9, new ExtendedLimits { Basic = new() { Flags = 0x2000 | 0x200 | 0x100 | 0x8, ActiveProcesses = limits.Processes }, ProcessMemory = (nuint)limits.MemoryBytes, JobMemory = (nuint)limits.MemoryBytes });
+        SetJob(job, 9, new ExtendedLimits { Basic = new() { Flags = 0x2000 | 0x200 | 0x100 | 0x8, ActiveProcesses = limits.Processes }, ProcessMemory = (nuint)(fullTitle ? 4L << 30 : limits.MemoryBytes), JobMemory = (nuint)limits.MemoryBytes });
         SetJob(job, 15, new CpuLimit { Flags = 1 | 4, Rate = limits.CpuRate });
         var configured = ReadJob<ExtendedLimits>(job, 9); var cpu = ReadJob<CpuLimit>(job, 15);
-        if (configured.JobMemory != (nuint)limits.MemoryBytes || configured.Basic.ActiveProcesses != limits.Processes || cpu.Rate != limits.CpuRate || cpu.Flags != 5)
+        if (configured.JobMemory != (nuint)limits.MemoryBytes || configured.ProcessMemory != (nuint)(fullTitle ? 4L << 30 : limits.MemoryBytes) || configured.Basic.ActiveProcesses != limits.Processes || cpu.Rate != limits.CpuRate || cpu.Flags != 5)
             throw new IOException("Windows did not retain the requested job limits.");
         using var stdin = input == null ? CreateFile("NUL", 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero) : Duplicate(input.SafeFileHandle, 0x120089);
         if (stdin.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -107,7 +135,7 @@ internal static class NativeProcess
         Check(CreatePipe(out var stdoutRead, out var stdoutWrite, IntPtr.Zero, 65536));
         using var readOutput = new FileStream(stdoutRead, FileAccess.Read);
         using var writeOutput = stdoutWrite;
-        using var inheritedOutput = Duplicate(writeOutput, 0x120116);
+        using var inheritedOutput = Duplicate(seekablePartial?.SafeFileHandle ?? writeOutput, 0x120116);
         Check(CreatePipe(out var stderrRead, out var stderrWrite, IntPtr.Zero, 65536));
         using var readError = new FileStream(stderrRead, FileAccess.Read);
         using var writeError = stderrWrite;
@@ -126,7 +154,7 @@ internal static class NativeProcess
             Check(UpdateProcThreadAttribute(attributes, 0, (nuint)0x20002, inherited, (nuint)(3 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
             Check(UpdateProcThreadAttribute(attributes, 0, (nuint)0x2000D, jobList, (nuint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero));
             var startup = new StartupInfoEx { Info = new() { Size = (uint)Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100, StdInput = inheritedInput.DangerousGetHandle(), StdOutput = inheritedOutput.DangerousGetHandle(), StdError = inheritedError.DangerousGetHandle() }, Attributes = attributes };
-            Check(CreateProcess(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true, 0x00080000 | 0x00000400 | 0x08000000 | 0x4, environment, Path.GetDirectoryName(executable)!, ref startup, out info)); created = true;
+            Check(CreateProcess(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true, 0x00080000 | 0x00000400 | 0x08000000 | 0x4 | (fullTitle ? 0x00004000u : 0u), environment, Path.GetDirectoryName(executable)!, ref startup, out info)); created = true;
             using var process = new SafeFileHandle(info.Process, true); using var thread = new SafeFileHandle(info.Thread, true);
             // Closing every parent-side writer is essential for EOF after job kill.
             inheritedOutput.Dispose(); inheritedError.Dispose(); writeOutput.Dispose(); writeError.Dispose(); inheritedInput.Dispose();
@@ -148,8 +176,27 @@ internal static class NativeProcess
                 }
                 catch { Kill(); throw; }
             }
+            using var monitoringDone = new CancellationTokenSource();
+            async Task<long> MonitorPartial()
+            {
+                try
+                {
+                    while (!monitoringDone.IsCancellationRequested)
+                    {
+                        var bytes = RandomAccess.GetLength(seekablePartial!.SafeFileHandle);
+                        if (bytes > outputLimit) throw new IOException("Native output exceeded its candidate byte limit.");
+                        progress?.Invoke(bytes);
+                        await Task.Delay(250, monitoringDone.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (monitoringDone.IsCancellationRequested) { }
+                catch { Kill(); throw; }
+                var total = RandomAccess.GetLength(seekablePartial!.SafeFileHandle);
+                if (total > outputLimit) throw new IOException("Native output exceeded its candidate byte limit.");
+                return total;
+            }
             using var error = new MemoryStream();
-            var stdoutTask = Task.Run(() => Pump(readOutput, output, outputLimit));
+            var stdoutTask = seekablePartial == null ? Task.Run(() => Pump(readOutput, output, outputLimit)) : Task.Run(MonitorPartial);
             var stderrTask = Task.Run(() => Pump(readError, error, 65536));
             try
             {
@@ -159,6 +206,7 @@ internal static class NativeProcess
                 await Task.Run(() => { if (WaitForSingleObject(process, uint.MaxValue) != 0) throw new Win32Exception(Marshal.GetLastWin32Error()); });
                 Check(GetExitCodeProcess(process, out var exit));
                 Kill(); // Root exit must not leave children holding pipes or file handles.
+                monitoringDone.Cancel();
                 await Task.WhenAll(stdoutTask, stderrTask);
                 caller.ThrowIfCancellationRequested();
                 if (deadline.IsCancellationRequested) throw new TimeoutException("Native subprocess exceeded its wall-clock deadline; job tree terminated.");
@@ -169,6 +217,7 @@ internal static class NativeProcess
             finally
             {
                 Kill();
+                monitoringDone.Cancel();
                 if (WaitForSingleObject(process, 10000) != 0) throw new IOException("Owned native process did not terminate after job kill.");
                 try { await Task.WhenAll(stdoutTask, stderrTask); } catch { /* preserve the primary failure */ }
                 if (seekableInput) { Check(SetFilePointerEx(stdin, 0, out _, 0)); input!.Position = 0; }
