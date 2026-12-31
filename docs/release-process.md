@@ -16,10 +16,12 @@ attach the user's media, catalog, private config, Plex or optical hardware to CI
    mandatory reviewer approvals, while still requiring PR and CI.
 3. Enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
    in repository settings. No public binary should ship without this enabled.
-4. Decide licensing and distribution. This is a public repository, so published
-   release assets and Actions artifacts are public to eligible readers. No
-   distribution license or Windows signing identity has been selected. Drafts
-   are staged, not published. Do not publish if this decision is unresolved.
+4. Library-owned software is source-available under [PolyForm Strict 1.0.0](../LICENSE).
+   This is a public repository, so published release assets and Actions artifacts
+   are public to eligible readers. Public distribution is not approved; a
+   third-party license/compliance audit and a separate publication decision are
+   required before releasing binaries publicly. No Windows signing identity has
+   been selected. Drafts are staged, not published.
 
 ## Normal development
 

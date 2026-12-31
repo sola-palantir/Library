@@ -4,6 +4,8 @@ Updates follow semantic versioning. Preview releases remain catalog-only and
 must be explicitly approved before installation.
 
 ## Unreleased — 0.3.0 preview series
+- Select PolyForm Strict 1.0.0 for Library-owned software; preserve third-party
+  licenses and keep public binary publication gated.
 - Match Windows Docker Desktop's classic image store in hosted packaging; reject
   an OCI index ID in place of the runnable configuration digest before delivery.
 - Establish a main-based branch/review workflow and release policy.

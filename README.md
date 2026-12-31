@@ -92,7 +92,20 @@ playback quality. Do not regenerate it merely to run deployment tests.
 - [Media and track-selection policy](docs/media-inspection.md)
 - [Archive audit and offline catalog restore](docs/audits-restore.md)
 
-No open-source license has been selected. Public release publication is gated.
+## License
+
+Library-owned software is source-available under the [PolyForm Strict License
+1.0.0](LICENSE), to the extent of the rights held by Micah Swarb. It permits
+noncommercial use as defined in the license; it does not grant rights to
+modify or redistribute Library, or to use it commercially outside the
+license's permitted-use terms. Separate permission is required for uses not
+granted. The licensor retains the option to offer separate commercial terms.
+
+Third-party code, dependencies, bundled runtimes and tools remain subject to
+their own licenses. This notice does not claim rights in those works or grant
+rights in personal media. GitHub's applicable platform terms remain in effect.
+Public binary publication and third-party license compliance are separate
+release gates; no public release is authorized.
 
 ## Release engineering
 
