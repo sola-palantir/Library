@@ -41,7 +41,7 @@ public sealed class WindowsMediaWorker : IMediaExecutor
         this.checkpoint = checkpoint;
     }
     WorkerRoot Root(string id) => configuration.Roots.SingleOrDefault(r => r.Id == id) ?? throw new ArgumentException("Unknown worker-owned root.");
-    void ValidateRoots()
+    internal static void ValidateRoots(WindowsWorkerConfiguration configuration)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("This executor requires native Windows; no Linux fallback.");
         if (configuration.Roots.Length == 0 || configuration.Roots.Select(r => r.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != configuration.Roots.Length || configuration.Roots.Any(r => r.Role is not ("source" or "library" or "staging")))
@@ -65,7 +65,7 @@ public sealed class WindowsMediaWorker : IMediaExecutor
     }
     public async Task<WorkerSource> InspectAsync(string rootId, string relativePath, CancellationToken ct)
     {
-        ValidateRoots(); ct.ThrowIfCancellationRequested();
+        ValidateRoots(configuration); ct.ThrowIfCancellationRequested();
         using var state = new Scope(configuration.StateRoot);
         using var lease = WindowsPublication.Open(state, "media-worker.lock", File.Exists(state.Resolve("media-worker.lock")));
         var root = Root(rootId);
@@ -81,7 +81,7 @@ public sealed class WindowsMediaWorker : IMediaExecutor
     {
         // Freeze mutable arrays in the plan. Digest binds every selected stream and review.
         var command = JsonSerializer.Deserialize<WorkerCommand>(ExecutionContract.Serialize(inputCommand), ExecutionContract.Json)!;
-        ExecutionContract.Validate(command); ValidateRoots();
+        ExecutionContract.Validate(command); ValidateRoots(configuration);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromMinutes(5)); var ct = timeout.Token; ct.ThrowIfCancellationRequested();
         var sourceRoot = Root(command.Source.RootId); var targetRoot = Root(command.TargetRootId);

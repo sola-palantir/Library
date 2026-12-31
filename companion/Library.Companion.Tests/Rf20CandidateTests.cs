@@ -1,0 +1,276 @@
+using System.Text;
+using System.Text.Json;
+using Library.Execution;
+using Xunit;
+
+namespace Library.Companion.Tests;
+
+public class Rf20CandidateTests
+{
+    const string Hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    static JsonElement Probe(string range = "tv", string transfer = "bt709", int width = 1920)
+    {
+        return JsonSerializer.SerializeToElement(new {
+            streams = new object[] {
+                new { index = 0, codec_type = "video", codec_name = "h264", pix_fmt = "yuv420p", color_range = range,
+                    color_space = "bt709", color_primaries = "bt709", color_transfer = transfer, width, height = 1080,
+                    field_order = "progressive", r_frame_rate = "24/1", sample_aspect_ratio = "1:1", disposition = new { } },
+                new { index = 1, codec_type = "audio", codec_name = "dts", disposition = new { @default = 1 } },
+                new { index = 2, codec_type = "audio", codec_name = "dts", disposition = new { } },
+                new { index = 3, codec_type = "subtitle", codec_name = "hdmv_pgs_subtitle", disposition = new { forced = 1 } }
+            },
+            format = new { format_name = "matroska", duration = "120" },
+            chapters = Array.Empty<object>()
+        });
+    }
+    static Rf20CandidateCommand Command(JsonElement? probe = null)
+    {
+        var source = new WorkerSource("source", "synthetic.mkv", new(1 << 20, 10, "fixture"), Hash);
+        var request = new SampleRequest(1, "stage", 8, ["jpn"], [new(1, "jpn", "main"), new(2, "jpn", "commentary"), new(3, "eng", "subtitle")], true, true, DerivedMedia.EncodeMode);
+        var actual = probe ?? Probe();
+        var plan = new SamplePlan(request, 1, source.Observation, DerivedMedia.Select(actual, request),
+            "verified fixture", DerivedMedia.ProbeSignature(actual), Encoding: DerivedMedia.SdrEncoding);
+        return new(new(1, Guid.NewGuid().ToString("N"), source, "stage", plan), true, Rf20CandidatePolicy.Profile);
+    }
+    static HashSet<string> Approval(Rf20CandidateCommand command) => [Rf20CandidatePolicy.Digest(command)];
+
+    [Fact]
+    public void ExistingSampleContractAndNativeEnvelopeStayUnchanged()
+    {
+        var command = Command();
+        ExecutionContract.Validate(command.ReviewedSource);
+        Assert.Equal(22, command.ReviewedSource.Plan.Encoding!.Crf);
+        Assert.Equal(268435456, ExecutionContract.MaximumOutputBytes);
+        NativeProcessLimits.Sample.Validate();
+        Assert.Throws<ArgumentException>(NativeProcessLimits.FullTitle.Validate);
+        NativeProcessLimits.FullTitle.ValidateFullTitle();
+        Assert.Throws<ArgumentException>((NativeProcessLimits.FullTitle with { CpuRate = 10000 }).ValidateFullTitle);
+    }
+
+    [Fact]
+    public void OnlyExactLocalApprovalBindsSourceAndTrackPlan()
+    {
+        var command = Command();
+        var approved = Approval(command);
+        Rf20CandidatePolicy.Validate(command, approved);
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(command, new HashSet<string>()));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(command with { ConfirmFullTitle = false }, approved));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(command with { Profile = "other" }, approved));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(command with { ReviewedSource = command.ReviewedSource with { Source = command.ReviewedSource.Source with { Sha256 = new string('b', 64) } } }, approved));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Validate(command with { ReviewedSource = command.ReviewedSource with { Plan = command.ReviewedSource.Plan with { Streams = [.. command.ReviewedSource.Plan.Streams.Reverse()] } } }, approved));
+    }
+
+    [Fact]
+    public void UnknownAndUnqualifiedColorNeverFallBack()
+    {
+        var command = Command();
+        Rf20CandidatePolicy.CheckSource(command, Probe());
+        Assert.Throws<ArgumentException>(() => Rf20CandidatePolicy.CheckSource(command, Probe("unknown")));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.CheckSource(Command(Probe("pc")), Probe("pc")));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.CheckSource(Command(Probe(transfer: "unknown")), Probe(transfer: "unknown")));
+        Assert.Throws<ArgumentException>(() => Rf20CandidatePolicy.CheckSource(command, Probe(transfer: "smpte2084")));
+        Assert.Throws<ArgumentException>(() => Rf20CandidatePolicy.CheckSource(command, Probe(width: 3840)));
+    }
+
+    [Fact]
+    public void FullTitleEncodeMapsOnlyApprovedStreamsAndUsesSeekableInheritedDescriptor()
+    {
+        var command = Command();
+        var args = Rf20CandidatePolicy.Arguments(command);
+        Assert.Equal("20", args[Array.IndexOf(args, "-crf:v:0") + 1]);
+        Assert.Equal("slow", args[Array.IndexOf(args, "-preset:v:0") + 1]);
+        Assert.Equal("tv", args[Array.IndexOf(args, "-color_range") + 1]);
+        Assert.Equal("pools=6:frame-threads=2:range=limited:log-level=warning", args[Array.IndexOf(args, "-x265-params") + 1]);
+        Assert.Equal("4", args[Array.IndexOf(args, "-threads") + 1]);
+        Assert.Equal("copy", args[Array.IndexOf(args, "-c") + 1]);
+        Assert.Equal("0", args[Array.IndexOf(args, "-map_chapters") + 1]);
+        Assert.Contains("0:0", args); Assert.Contains("0:1", args); Assert.Contains("0:3", args);
+        Assert.DoesNotContain("0:2", args);
+        Assert.DoesNotContain("-t", args); Assert.DoesNotContain("-vf", args); Assert.DoesNotContain("-live", args);
+        Assert.DoesNotContain("file", args); Assert.Equal("fd:", args[^1]);
+        Assert.Equal(command.ReviewedSource.Source.Observation.Bytes.ToString(), args[Array.IndexOf(args, "-fs") + 1]);
+    }
+
+    static JsonElement Video => Probe().GetProperty("streams")[0];
+    static string Frame(string time, string range = "tv") =>
+        $"frame|best_effort_timestamp_time={time}|width=1920|height=1080|pix_fmt=yuv420p|sample_aspect_ratio=1:1|interlaced_frame=0|color_range={range}|color_space=bt709|color_primaries=bt709|color_transfer=bt709";
+    static string Packet(int index, string time, string hash = Hash) =>
+        $"packet|stream_index={index}|pts_time={time}|dts_time={time}|duration_time=0.020000|size=1024|data_hash=SHA256:{hash}\n";
+    static Rf20StreamProof[] Proof(Rf20CandidateCommand command, string evidence, bool output, bool frames)
+    {
+        using var sink = new Rf20EvidenceSink(command.ReviewedSource.Plan.Streams, output, frames, Video, [0, 1, 2, 3]);
+        // Exercise boundaries in the middle of fields and rows.
+        var bytes = Encoding.UTF8.GetBytes(evidence);
+        for (var i = 0; i < bytes.Length; i += 7) sink.Write(bytes.AsSpan(i, Math.Min(7, bytes.Length - i)));
+        return sink.Complete();
+    }
+
+    [Fact]
+    public void WholeTitleFramesMatchExactCountAndTimingAndRejectChangingMetadata()
+    {
+        var command = Command();
+        var first = Frame("0.000000"); var second = Frame("0.042000");
+        var proof = Proof(command, first + "\n" + second + "\n", false, true);
+        Assert.Equal(2L, proof.Single().Count);
+        Assert.Equal(proof, Proof(command, first + "|side_data_type=H.26[45] User Data Unregistered SEI message\n" + second + "\n", true, true));
+        Assert.NotEqual(proof.Single(), Proof(command, first + "\n", true, true).Single());
+        Assert.NotEqual(proof.Single(), Proof(command, first + "\n" + Frame("0.043000") + "\n", true, true).Single());
+        Assert.Throws<IOException>(() => Proof(command, first + "\n" + first + "\n", true, true));
+        Assert.Throws<IOException>(() => Proof(command, first + "\n" + Frame("0.042000", "pc") + "\n", false, true));
+        Assert.Throws<IOException>(() => Proof(command, first + "|side_data_type=HDR Dynamic Metadata\n", true, true));
+        Assert.Throws<IOException>(() => Proof(command, first.Replace("width=1920", "width=1280") + "\n", false, true));
+        Assert.Throws<IOException>(() => Proof(command, first, true, true));
+    }
+
+    [Fact]
+    public void CopiedPacketsCompareMappedStreamsPayloadTimingAndOrder()
+    {
+        var command = Command();
+        var source = Proof(command, Packet(1, "0.0") + Packet(2, "0.0") + Packet(1, "0.02") + Packet(3, "1.0"), false, false);
+        var output = Proof(command, Packet(1, "0.0") + Packet(1, "0.02") + Packet(2, "1.0"), true, false);
+        Assert.Equal(source, output);
+        Assert.False(source.SequenceEqual(Proof(command, Packet(1, "0.0") + Packet(2, "1.0"), true, false)));
+        Assert.False(source.SequenceEqual(Proof(command, Packet(1, "0.0") + Packet(1, "0.02", new string('b', 64)) + Packet(2, "1.0"), true, false)));
+        Assert.False(source.SequenceEqual(Proof(command, Packet(1, "0.02") + Packet(1, "0.0") + Packet(2, "1.0"), true, false)));
+        Assert.Throws<IOException>(() => Proof(command, Packet(3, "1.0"), true, false));
+        Assert.Throws<IOException>(() => Proof(command, Packet(17, "1.0"), false, false));
+        Assert.Throws<IOException>(() => Proof(command, Packet(2, "1.0"), true, false));
+        Assert.Throws<IOException>(() => Proof(command, Packet(1, "0.0").Replace("size=1024", "size=-1"), true, false));
+        Assert.Throws<IOException>(() => Proof(command, new string('a', 4097), true, false));
+    }
+
+    [Fact]
+    public void CandidateReceiptIsNeverArchiveEligibleAndMustBindExactEvidence()
+    {
+        var command = Command();
+        var review = command.ReviewedSource;
+        var result = new Rf20CandidateResult(Rf20CandidatePolicy.Digest(command), review.Source, review.TargetRootId,
+            Rf20CandidatePolicy.Destination(command), new(10, 1, "candidate"), Hash, new(0, 10, Hash), [new(1, 10, Hash), new(3, 0, Hash)],
+            NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256, 1024);
+        Rf20CandidatePolicy.Match(command, result);
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Match(command, result with { ArchiveEligible = true }));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Match(command, result with { Output = result.Output with { Bytes = review.Source.Observation.Bytes + 1 } }));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Match(command, result with { CopiedStreams = [new(1, 0, Hash), new(3, 0, Hash)] }));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.Match(command, result with { RelativePath = "other.mkv" }));
+    }
+    // Windows-only synthetic filesystem tests. No real media or native tools
+    // needed: the fixture exercises checkpoint/recovery, never encoding.
+    sealed class NativeFixture : IDisposable
+    {
+        readonly string root = Path.Combine(Path.GetTempPath(), "library-rf20-" + Guid.NewGuid().ToString("N"));
+        public string State { get; }
+        public string Stage { get; }
+        public string SourceFile { get; }
+        public WindowsWorkerConfiguration Config { get; }
+        public Rf20CandidateCommand Candidate { get; }
+        public string Final => Path.Combine(Stage, Rf20CandidatePolicy.Destination(Candidate));
+        public string Partial => Final + ".partial";
+        public NativeFixture()
+        {
+            State = Path.Combine(root, "state"); Stage = Path.Combine(root, "stage");
+            var source = Path.Combine(root, "source");
+            Directory.CreateDirectory(State); Directory.CreateDirectory(Stage); Directory.CreateDirectory(source);
+            SourceFile = Path.Combine(source, "synthetic.mkv"); File.WriteAllBytes(SourceFile, new byte[128]);
+            using var scope = new Scope(source); using var stream = scope.Read("synthetic.mkv");
+            var observation = WindowsPublication.Observe(stream);
+            var original = new WorkerSource("source", "synthetic.mkv", observation, Digest(File.ReadAllBytes(SourceFile)));
+            var command = Command();
+            Candidate = command with { ReviewedSource = command.ReviewedSource with { Source = original, Plan = command.ReviewedSource.Plan with { SourceObservation = observation } } };
+            Config = new(State, [new("source", source, "source"), new("stage", Stage, "staging")]);
+        }
+        static string Digest(byte[] bytes) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        public WindowsRf20CandidateWorker Worker(Action<string>? checkpoint = null) => new(Config, Path.Combine(root, "nonexistent-tools"), Approval(Candidate), checkpoint: checkpoint);
+        public void Reserve(bool validated)
+        {
+            using var scope = new Scope(State); using var stage = new Scope(Stage);
+            var journal = new WorkerJournal(scope); var name = "rf20-" + Candidate.ReviewedSource.JobId;
+            journal.Write(name + ".candidate-intent.json", Candidate);
+            var synthetic = new byte[] { 2, 4, 6, 8 };
+            using var file = WindowsPublication.Open(stage, Path.GetFileName(Partial));
+            file.Write(synthetic); file.Flush(true);
+            if (validated)
+            {
+                var review = Candidate.ReviewedSource;
+                var result = new Rf20CandidateResult(Rf20CandidatePolicy.Digest(Candidate), review.Source, review.TargetRootId,
+                    Path.GetFileName(Final), WindowsPublication.Observe(file, true), Digest(synthetic), new(0, 2, Hash),
+                    [new(1, 2, Hash), new(3, 0, Hash)], NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256, 1024);
+                journal.Write(name + ".candidate-validated.json", result);
+            }
+        }
+        public void Dispose() => Directory.Delete(root, true);
+    }
+
+    [Fact]
+    public async Task NativeCandidateRecoveryNeverReencodesOrOverwrites()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new NativeFixture();
+        fixture.Reserve(true);
+        Assert.True(File.Exists(fixture.Partial));
+        await Assert.ThrowsAsync<IOException>(() => fixture.Worker(point => { if (point == "published") throw new IOException("simulated interruption"); }).ReconcileAsync(fixture.Candidate, default));
+        Assert.False(File.Exists(fixture.Partial)); Assert.True(File.Exists(fixture.Final));
+        var result = await fixture.Worker().ReconcileAsync(fixture.Candidate, default);
+        Assert.False(result.ArchiveEligible); Assert.Equal(new byte[] { 2, 4, 6, 8 }, File.ReadAllBytes(fixture.Final));
+        File.WriteAllBytes(fixture.Final, [9, 9, 9, 9]);
+        await Assert.ThrowsAsync<IOException>(() => fixture.Worker().ReconcileAsync(fixture.Candidate, default));
+        Assert.Equal(new byte[] { 9, 9, 9, 9 }, File.ReadAllBytes(fixture.Final));
+        Assert.Equal(new byte[128], File.ReadAllBytes(fixture.SourceFile));
+    }
+
+    [Fact]
+    public async Task NativeCandidateCollisionUnvalidatedPartialAndCancellationStayUntouched()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new NativeFixture();
+        fixture.Reserve(false); File.WriteAllBytes(fixture.Final, [7]);
+        await Assert.ThrowsAsync<IOException>(() => fixture.Worker().ExecuteAsync(fixture.Candidate, default));
+        await Assert.ThrowsAsync<IOException>(() => fixture.Worker().ReconcileAsync(fixture.Candidate, default));
+        using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Worker().ExecuteAsync(fixture.Candidate, cancelled.Token));
+        Assert.Equal(new byte[] { 7 }, File.ReadAllBytes(fixture.Final));
+        Assert.Equal(new byte[] { 2, 4, 6, 8 }, File.ReadAllBytes(fixture.Partial));
+        Assert.Equal(new byte[128], File.ReadAllBytes(fixture.SourceFile));
+    }
+
+    [Fact]
+    public async Task NativeCandidateChangedSourceStopsBeforePublication()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new NativeFixture();
+        fixture.Reserve(true); File.WriteAllBytes(fixture.SourceFile, [3]);
+        await Assert.ThrowsAsync<IOException>(() => fixture.Worker().ReconcileAsync(fixture.Candidate, default));
+        Assert.False(File.Exists(fixture.Final)); Assert.Equal(new byte[] { 2, 4, 6, 8 }, File.ReadAllBytes(fixture.Partial));
+        Assert.Equal(new byte[] { 3 }, File.ReadAllBytes(fixture.SourceFile));
+    }
+
+    [Fact]
+    public async Task NativeCandidateDirectDescriptorWritesAndBoundsSyntheticStdout()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new NativeFixture();
+        using var source = new Scope(Path.GetDirectoryName(fixture.SourceFile)!);
+        using var stage = new Scope(fixture.Stage);
+        using var input = source.Read("synthetic.mkv");
+        var exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        string[] args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('RF20');[Console]::Out.Flush()"];
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using (var output = WindowsPublication.Open(stage, "native-stdout.partial"))
+        {
+            // The fixed, invented test string exercises a real inherited disk
+            // descriptor. No shell or arbitrary command is used by media code.
+            var run = await NativeProcess.RunFullTitle(exe, args, input, Stream.Null, 64, ct.Token, output);
+            Assert.Equal(0u, run.ExitCode);
+            output.Position = 0;
+            using var reader = new StreamReader(output, leaveOpen: true);
+            Assert.Equal("RF20", (await reader.ReadToEndAsync(ct.Token)).Trim());
+            Assert.Equal(output.Length, run.OutputBytes);
+        }
+        using (var output = WindowsPublication.Open(stage, "native-overflow.partial"))
+        {
+            await Assert.ThrowsAsync<IOException>(() => NativeProcess.RunFullTitle(exe, args,
+                input, Stream.Null, 2, ct.Token, output));
+            Assert.True(output.Length > 2); // oversized partial retained, never published
+        }
+    }
+
+}

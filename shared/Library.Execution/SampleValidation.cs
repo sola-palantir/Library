@@ -72,7 +72,7 @@ public static class SampleValidation
         if (timings.Length == 0) throw new IOException("Missing output packet timing.");
         return timings.Max(t => t.end) - timings.Min(t => t.pts);
     }
-    public static void ValidateInventory(SamplePlan plan, JsonElement source, JsonElement output, double? measuredPacketDuration = null)
+    public static void ValidateStreamInventory(SamplePlan plan, JsonElement source, JsonElement output)
     {
         var before = source.GetProperty("streams").EnumerateArray().ToDictionary(s => s.GetProperty("index").GetInt32());
         var after = output.GetProperty("streams").EnumerateArray().ToArray();
@@ -91,6 +91,10 @@ public static class SampleValidation
             if (!actualFlags.SetEquals(plan.Streams[i].Dispositions)) throw new IOException("Track dispositions changed, including forced/accessibility flags.");
             if (plan.Streams[i].Language.Length > 0 && (!after[i].TryGetProperty("tags", out var tags) || DerivedMedia.Language(DerivedMedia.Text(tags, "language")) != plan.Streams[i].Language)) throw new IOException("Selected track language was not preserved.");
         }
+    }
+    public static void ValidateInventory(SamplePlan plan, JsonElement source, JsonElement output, double? measuredPacketDuration = null)
+    {
+        ValidateStreamInventory(plan, source, output);
         var declared = double.TryParse(DerivedMedia.Text(output.GetProperty("format"), "duration"), CultureInfo.InvariantCulture, out var duration);
         if (!declared && measuredPacketDuration is { } measured) duration = measured;
         if ((!declared && measuredPacketDuration == null) || !double.IsFinite(duration) || duration < Math.Max(0.1, plan.Request.Seconds - 1) || duration > plan.Request.Seconds + 2) throw new IOException("Sample duration is missing, truncated or outside the approved boundary.");
