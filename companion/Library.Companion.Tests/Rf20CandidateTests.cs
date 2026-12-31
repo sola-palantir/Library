@@ -287,6 +287,15 @@ public class Rf20CandidateTests
     }
 
     [Fact]
+    public void SeekableOutputGrantsOnlyFileReadAttributesBeyondPipeWrite()
+    {
+        Assert.Equal(0x120116u, NativeProcess.PipeOutputAccess);
+        Assert.Equal(0x120196u, NativeProcess.SeekableOutputAccess);
+        Assert.Equal(0x80u, NativeProcess.PipeOutputAccess ^ NativeProcess.SeekableOutputAccess);
+        Assert.Equal(0u, NativeProcess.SeekableOutputAccess & 0x10001u); // No DELETE or FILE_READ_DATA.
+    }
+
+    [Fact]
     public async Task NativeCandidateDirectDescriptorWritesAndBoundsSyntheticStdout()
     {
         if (!OperatingSystem.IsWindows()) return;

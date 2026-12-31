@@ -37,3 +37,22 @@ executable batch. Track selection and full source identity approval remain
 separate gates. GPU qualification must run on Windows on a suitable NVIDIA
 device, including exact packet/frame preservation, quality, and playback review.
 Only explicitly approved synthetic/qualification inputs may be used.
+
+## Native seekable output regression
+
+Windows pinned FFmpeg 9.0.2 synthetic tests reproduced the old inherited stdout
+mask `0x120116` failure: exit -13, zero bytes, “Error opening output fd::
+Permission denied”. The same exclusive output with `FILE_READ_ATTRIBUTES`
+(`0x80`) added wrote 94,017 bytes and passed pinned FFprobe. Only the seekable
+partial gets that additional access; pipe stdout/stderr, share-none owner,
+no-delete/no-read-data child access, source identity and validation remain
+unchanged. No pathname reopening is introduced. Native failures include a
+sanitized bounded stderr summary and signed exit code.
+
+A committed explicit Windows regression entry point,
+`Library.Companion.Tests.NativeSeekableFdQualification.Run(parent, toolsRoot)`,
+generates its own 1-second source via the unchanged pipe, encodes fd→fd under
+the protected job envelope, probes the output by the inherited descriptor and
+checks the source digest. It requires local pinned binaries and an isolated
+synthetic NTFS parent; the ordinary CI unit test also asserts the exact access
+mask delta. The full candidate harness separately qualifies the worker.

@@ -38,6 +38,11 @@ internal static class NativeProcess
         return text.Append('\\', slashes * 2).Append('"').ToString();
     }
     static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    // FILE_GENERIC_WRITE suffices for anonymous pipes. A seekable FFmpeg
+    // fd: output additionally calls fstat; grant FILE_READ_ATTRIBUTES only,
+    // not read-data/delete access. Parent still owns the exclusive NTFS handle.
+    internal const uint PipeOutputAccess = 0x120116;
+    internal const uint SeekableOutputAccess = PipeOutputAccess | 0x80;
     static SafeFileHandle Duplicate(SafeFileHandle original, uint access)
     {
         Check(DuplicateHandle(GetCurrentProcess(), original, GetCurrentProcess(), out var copy, access, true, 0)); return copy;
@@ -135,11 +140,11 @@ internal static class NativeProcess
         Check(CreatePipe(out var stdoutRead, out var stdoutWrite, IntPtr.Zero, 65536));
         using var readOutput = new FileStream(stdoutRead, FileAccess.Read);
         using var writeOutput = stdoutWrite;
-        using var inheritedOutput = Duplicate(seekablePartial?.SafeFileHandle ?? writeOutput, 0x120116);
+        using var inheritedOutput = Duplicate(seekablePartial?.SafeFileHandle ?? writeOutput, seekablePartial == null ? PipeOutputAccess : SeekableOutputAccess);
         Check(CreatePipe(out var stderrRead, out var stderrWrite, IntPtr.Zero, 65536));
         using var readError = new FileStream(stderrRead, FileAccess.Read);
         using var writeError = stderrWrite;
-        using var inheritedError = Duplicate(writeError, 0x120116);
+        using var inheritedError = Duplicate(writeError, PipeOutputAccess);
         nuint attributeBytes = 0;
         InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref attributeBytes);
         var attributes = Marshal.AllocHGlobal(checked((int)attributeBytes));
