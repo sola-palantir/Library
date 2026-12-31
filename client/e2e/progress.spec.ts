@@ -188,3 +188,107 @@ test("catalog loading skeleton is temporary and has no infinite shimmer", async 
   ).toHaveCount(0);
   await expect(page.getByText("A home for every copy")).toBeVisible();
 });
+
+test("queue holds are reversible and measured encoding progress is not overall completion", async ({
+  page,
+}) => {
+  let status = "queued";
+  let cancelRequested = false;
+  let actions: string[] = [];
+  let phase = "encoding";
+  let frames = 550;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let result: unknown = {};
+    if (path === "/api/catalog") result = { items: [], total: 0 };
+    else if (path === "/api/settings") result = { roots: [], preferences: {} };
+    else if (path === "/api/discs") result = [];
+    else if (path === "/api/execution") result = { backend: "linux-local" };
+    else if (path === "/api/summary")
+      result = {
+        titles: 0,
+        copies: 0,
+        sourceCopies: 0,
+        libraryBytes: 0,
+        discs: 0,
+        activeJobs: 1,
+      };
+    else if (path === "/api/jobs/held/pause") {
+      status = "paused";
+      actions.push("pause");
+    } else if (path === "/api/jobs/held/resume") {
+      status = "queued";
+      actions.push("resume");
+    } else if (path === "/api/jobs/held/cancel") {
+      status = "cancelled";
+      cancelRequested = true;
+      actions.push("cancel");
+    } else if (path === "/api/jobs")
+      result = [
+        {
+          id: "held",
+          type: "sample-remux",
+          status,
+          payload: "{}",
+          cancelRequested,
+          progressBytes: 0,
+          createdUtc: new Date().toISOString(),
+          progressJson: JSON.stringify({
+            phase,
+            completedMilestones: 4,
+            totalMilestones: 11,
+            framesEncoded: frames,
+            totalFrames: 1000,
+            framesPerSecond: 100,
+            encodeEtaSeconds: 4.5,
+            atUtc: new Date().toISOString(),
+          }),
+        },
+      ];
+    await route.fulfill({ json: result });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Jobs", exact: true }).click();
+  await page.getByRole("button", { name: "Pause queue", exact: true }).click();
+  await expect(
+    page.getByText("Paused in queue · no active encoder"),
+  ).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  expect(actions).toEqual(["pause", "resume"]);
+  status = "running";
+  await expect(page.getByRole("progressbar")).toHaveAttribute(
+    "aria-valuenow",
+    "55",
+  );
+  await expect(
+    page.getByText("Overall milestones: 4 / 11 complete"),
+  ).toBeVisible();
+  await expect(page.getByText("100.0 fps", { exact: false })).toBeVisible();
+  await expect(
+    page.getByText("verification additional", { exact: false }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause queue" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByText("Running sample cannot be paused safely", { exact: false }),
+  ).toBeVisible();
+  frames = 1000;
+  await expect(page.getByRole("progressbar")).toHaveAttribute(
+    "aria-valuenow",
+    "100",
+  );
+  await expect(
+    page.getByText(
+      "Frames encoded; verification and publication still required.",
+    ),
+  ).toBeVisible();
+  phase = "verify-inventory";
+  await expect(page.getByText("Checking candidate inventory")).toBeVisible();
+  await expect(
+    page.getByText("verification additional", { exact: false }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(actions).toEqual(["pause", "resume", "cancel"]);
+});

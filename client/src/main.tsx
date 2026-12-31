@@ -1203,14 +1203,15 @@ function App() {
                 </p>
               )}
               <p className="muted">
-                Updates every 3 seconds. Bars measure the current phase or file,
-                not overall completion. No ETA is estimated.
+                Updates every 3 seconds. Bars measure the current phase or file;
+                overall milestones are shown when measured. Encoding ETA, when
+                available, excludes verification.
               </p>
               <div className="pane-heading">
                 <Layers3 size={17} />
                 <strong>Operation journal</strong>
                 <span className="muted">
-                  One active file job · up to 100 queued
+                  One active file job · up to 100 queued or held
                 </span>
               </div>
               {jobs.map((job) => (
@@ -1243,7 +1244,33 @@ function App() {
                       </pre>
                     </details>
                   </div>
-                  {["queued", "running"].includes(job.status) && (
+                  {job.type === "sample-remux" &&
+                    executionBackend === "linux-local" &&
+                    ["queued", "paused", "running"].includes(job.status) && (
+                      <div className="job-controls">
+                        {job.status === "running" ? (
+                          <small>
+                            Running sample cannot be paused safely. Cancel
+                            retains the source.
+                          </small>
+                        ) : (
+                          <button
+                            disabled={busy || job.cancelRequested}
+                            onClick={() =>
+                              run(async () => {
+                                await api(
+                                  `/jobs/${job.id}/${job.status === "paused" ? "resume" : "pause"}`,
+                                  {},
+                                );
+                              })
+                            }
+                          >
+                            {job.status === "paused" ? "Resume" : "Pause queue"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  {["queued", "paused", "running"].includes(job.status) && (
                     <button
                       disabled={job.cancelRequested || busy}
                       onClick={() =>

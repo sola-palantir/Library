@@ -81,6 +81,8 @@ public sealed class SampleRemuxService(Storage storage, LibraryOptions options, 
         if (!CanExecute(plan)) throw new InvalidOperationException("This sample mode is disabled; enable it only with isolated qualified staging storage.");
         if (storage.Root(plan.Request.TargetRootId).Role != "staging") throw new ArgumentException("Staging root required.");
         if (!await db.ProcessingLeases.AnyAsync(x => x.SourceAssetId == plan.SourceAssetId && x.JobId == job.Id, stop)) throw new InvalidOperationException("Missing exclusive source reservation.");
+        var progress = new JobProgress(factory, job);
+        await progress.Report("sample-preflight", 0, null, null, stop, true, 0, 4);
         var source = await db.Copies.AsNoTracking().SingleAsync(x => x.Id == plan.Request.SourceCopyId, stop);
         await guard.CheckAsync(source, plan.QBitRevision, stop);
         RequireSource(source, plan);
@@ -104,7 +106,7 @@ public sealed class SampleRemuxService(Storage storage, LibraryOptions options, 
                 QualifyTarget(root, job.Id); // fail before FFmpeg if no-replace publication is unsupported
                 if (storage.FreeBytes(root) < 320L * 1024 * 1024) throw new IOException("Insufficient sample staging space (256 MiB bound plus reserve).");
                 storage.RemoveTemporaryIfPresent(root, partial, job.Id);
-                await new JobProgress(factory, job).Report(plan.Encoding == null ? "remuxing-sample" : "encoding-sdr-sample", 0, null, null, ct, true);
+                await progress.Report(plan.Encoding == null ? "remuxing-sample" : "encoding-sdr-sample", 0, null, null, ct, true, 1, 4);
                 PacketWindowEvidence? packetWindow = null;
                 using (var output = storage.Create(root, partial))
                 {
@@ -115,7 +117,7 @@ public sealed class SampleRemuxService(Storage storage, LibraryOptions options, 
                 RequireSource(source, plan, input);
                 using var staged = storage.Read(root, partial); var observed = Storage.Observe(staged);
                 if (observed.Bytes <= 0 || observed.Bytes > 256L * 1024 * 1024) throw new IOException("Sample exceeds its output size bound.");
-                await new JobProgress(factory, job).Report("validating-sample", 0, null, null, ct, true);
+                await progress.Report("validating-sample", 0, null, null, ct, true, 2, 4);
                 var outputProbe = await Probe(staged, ct); ValidateInventory(plan, sourceProbe, outputProbe);
                 var frames = plan.Encoding == null ? null : ValidateFrames(plan, sourceProbe, await Frames(input, plan.Request.Seconds + 5, ct), await Frames(staged, null, ct));
                 var proof = ValidatePackets(plan, await Packets(input, plan.Request.Seconds + 5, ct), await Packets(staged, null, ct), frames?.TimestampShiftSeconds);
@@ -126,6 +128,7 @@ public sealed class SampleRemuxService(Storage storage, LibraryOptions options, 
                 plan = plan with { Hash = hash, OutputBytes = observed.Bytes, Validation = JobRunner.Encode(new { proof, frames, packetWindow, decode = "passed", visualQuality = "not assessed", sourceObservation = plan.SourceObservation, sourceContentHash = (string?)null, ffmpeg = (await ProbeProcess.Run(options.FfmpegPath!, ["-version"], 64 * 1024, ct)).Split('\n')[0], sampleOnly = true, chapters = "omitted from bounded sample", archiveEligible = false }) };
                 job.Payload = JobRunner.Encode(plan); await db.SaveChangesAsync(ct);
                 ct.ThrowIfCancellationRequested();
+                await progress.Report("publishing-sample", 0, null, null, ct, true, 3, 4);
                 storage.Publish(root, partial, target);
             }
             if (plan.Hash == null || plan.Validation == null) throw new IOException("Unbound destination collision; no validation checkpoint exists.");
@@ -143,6 +146,7 @@ public sealed class SampleRemuxService(Storage storage, LibraryOptions options, 
                 db.Audit("sample-validated-not-archive", job.Id); await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
             }
             if (storage.Observe(root, target) != final) throw new IOException("Sample changed after registration.");
+            await progress.Report("sample-ready", 0, null, null, ct, true, 4, 4);
         }
         catch (Exception error)
         {
@@ -158,7 +162,7 @@ public sealed class SampleRemuxService(Storage storage, LibraryOptions options, 
     }
     public async Task Withdraw(Operation job, Catalog db, CancellationToken ct)
     {
-        if (job.Type != "sample-remux" || job.Status is "queued" or "running") throw new ArgumentException("Cancel and wait for the sample job before rollback.");
+        if (job.Type != "sample-remux" || job.Status is "queued" or "running" or "paused") throw new ArgumentException("Cancel and wait for the sample job before rollback.");
         var plan = JobRunner.Decode<SamplePlan>(job.Payload);
         storage.RemoveTemporaryIfPresent(plan.Request.TargetRootId, Partial(job.Id), job.Id);
         var published = storage.Exists(plan.Request.TargetRootId, Destination(job.Id));
@@ -187,7 +191,7 @@ public static class SampleRemuxEndpoints
             var plan = JobRunner.Decode<SamplePlan>(job.Payload);
             DerivedMedia.ValidateProfile(plan);
             if (!service.CanExecute(plan)) throw new InvalidOperationException("This sample mode is disabled.");
-            if (await db.Jobs.CountAsync(x => x.Status == "queued" || x.Status == "running", ct) >= 100) throw new InvalidOperationException("Job queue is full.");
+            if (await db.Jobs.CountAsync(x => x.Status == "queued" || x.Status == "running" || x.Status == "paused", ct) >= 100) throw new InvalidOperationException("Job queue is full.");
             db.ProcessingLeases.Add(new() { SourceAssetId = plan.SourceAssetId, JobId = job.Id });
             job.Status = "queued"; db.Audit("sample-remux-approved", id); await db.SaveChangesAsync(ct); return Results.Ok();
         });
