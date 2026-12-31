@@ -13,7 +13,7 @@ python3 tests/Library.NativeCandidateQualification/package.py \
   --output /path/to/new/test-packages
 ```
 
-The packager builds from `git archive` of that commit, not local edits. It pins the exact commit/tree into a generated managed source file, builds the worker and paired harness, then validates every ZIP manifest entry. The GitHub Actions **Package synthetic native qualification** workflow uses this same script, checks out the actual PR head rather than GitHub's test merge commit and uploads only the ZIP and its whole-package SHA-256 file. This is a disposable CI artifact, never a GitHub Release. Building the package is not a native pass.
+The packager builds from `git archive` of that commit, not local edits. SDK roll-forward is disabled only in the disposable archive so a preinstalled newer patch cannot silently supersede the pinned SDK; the repository configuration is not changed. It pins the exact commit/tree into a generated managed source file, builds the worker and paired harness, then validates every ZIP manifest entry. The GitHub Actions **Package synthetic native qualification** workflow uses this same script, checks out the actual PR head rather than GitHub's test merge commit and uploads only the ZIP and its whole-package SHA-256 file. This is a disposable CI artifact, never a GitHub Release. Building the package is not a native pass.
 
 ## Native Windows test (separate local approval)
 

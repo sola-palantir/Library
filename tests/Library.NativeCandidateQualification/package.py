@@ -56,7 +56,14 @@ def main():
         raw = run(['git', 'archive', '--format=tar', commit], root, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
             archive.extractall(checkout, filter='data')
-        sdk_expected = json.loads((checkout / 'global.json').read_text())['sdk']['version']
+        sdk_config = checkout / 'global.json'
+        sdk_settings = json.loads(sdk_config.read_text())
+        sdk_expected = sdk_settings['sdk']['version']
+        # The runner may have a newer SDK patch preinstalled. Force exact SDK
+        # selection only in this disposable archive, without modifying repository
+        # global.json or the source tree used by product builds.
+        sdk_settings['sdk']['rollForward'] = 'disable'
+        sdk_config.write_text(json.dumps(sdk_settings) + '\n', encoding='utf-8')
         sdk_actual = run(['dotnet', '--version'], checkout, capture_output=True, text=True).stdout.strip()
         if sdk_actual != sdk_expected:
             raise SystemExit(f'Exact pinned SDK {sdk_expected} required; saw {sdk_actual}.')
@@ -87,7 +94,7 @@ def main():
         shutil.rmtree(source / 'obj')
         payload = sorted(p for p in package.rglob('*') if p.is_file())
         manifest = {'scope': 'synthetic-only paired RF20 CPU and NVENC CQ24 GPU; never production',
-                    'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual,
+                    'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
                     'target': 'Windows x64 PowerShell 7 on .NET >=10',
                     'fixture': 'invented 4-second 1080p/24fps BT.709 limited-range, PCM/SRT/chapters; no source media or native tools packaged',
                     'files': [{'path': p.relative_to(package).as_posix(), 'sha256': digest(p), 'bytes': p.stat().st_size} for p in payload]}
