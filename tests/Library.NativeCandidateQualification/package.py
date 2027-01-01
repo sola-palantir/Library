@@ -83,6 +83,23 @@ def main():
         for name in ('invented.mkv.gz', 'README.md'):
             shutil.copyfile(fixture_source / name, synthetic_clock / name)
 
+        synthetic_clock_gpu = package / 'fixtures/optional-editorial-clock-gpu'
+        synthetic_clock_gpu.mkdir(parents=True)
+        gpu_fixture_source = checkout / 'companion/Library.Companion.Tests/Fixtures/OptionalEditorialClockGpu'
+        gpu_parts = [gpu_fixture_source / f'invented.mkv.gz.part{i:02d}' for i in range(12)]
+        if sorted(gpu_fixture_source.glob('invented.mkv.gz.part*')) != gpu_parts:
+            raise SystemExit('Exact invented GPU fixture chunk list required.')
+        gpu_gzip = synthetic_clock_gpu / 'invented.mkv.gz'
+        with gpu_gzip.open('xb') as out:
+            for i, part in enumerate(gpu_parts):
+                data = part.read_bytes()
+                if len(data) != (393216 if i < 11 else 140398):
+                    raise SystemExit(f'Unexpected invented GPU fixture chunk size: {part.name}')
+                out.write(data)
+        if gpu_gzip.stat().st_size != 4465774 or digest(gpu_gzip) != '220e78ca25b193f57b6a1619ffa44f88a4b4b45c0a157e6087cb08c1694f3530':
+            raise SystemExit('Invented GPU fixture gzip digest differs.')
+        shutil.copyfile(gpu_fixture_source / 'README.md', synthetic_clock_gpu / 'README.md')
+
         for name in ('Rf20Harness.cs', 'AvcSourceProofHarness.cs', 'AvcSourceReadOnlyHarness.cs', 'HevcOutputProofHarness.cs', 'AvcReviewedPpsProofHarness.cs', 'ReviewedPpsCandidateHarness.cs', 'ReviewedPpsLocalInvocation.cs', 'ReviewedPpsLocalInvocationHarness.cs', 'Rf20Harness.csproj'):
             shutil.copyfile(harness / name, source / name)
         for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'run-reviewed-pps-local-invocation.ps1', 'run-reviewed-pps-local-invocation-test.ps1', 'README.md'):
@@ -102,7 +119,7 @@ def main():
         manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation; never production',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
                     'target': 'Windows x64 PowerShell 7 on .NET >=10',
-                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, fixed generated optional editorial-clock fixture and dual-digest local qualification runner; no user media or native tools packaged',
+                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, separate fixed small source and 1080p GPU optional editorial-clock fixtures and dual-digest local qualification runner; no user media or native tools packaged',
                     'files': [{'path': p.relative_to(package).as_posix(), 'sha256': digest(p), 'bytes': p.stat().st_size} for p in payload]}
         (package / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         # Fixed ZIP timestamp and ordering; contents are independently hashed.

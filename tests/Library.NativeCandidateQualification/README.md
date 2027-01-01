@@ -251,8 +251,8 @@ runner refuses any nonempty state/stage and does not auto retry or reconcile.
 No live catalog, archive, originals, Plex or production changes.
 
 
-For the optional editorial-clock GPU case, independently qualify the fixed
-invented 48-frame clock fixture through the actual local invocation before
+For the optional editorial-clock GPU case, independently qualify the distinct fixed
+invented 1920×1080, 48-frame, two-GOP clock fixture through the actual local invocation before
 authorizing user media:
 
 ```powershell
@@ -270,3 +270,12 @@ editorial clock frames). Original media preservation, exact timestamps,
 copied track evidence, HDR/unknown metadata and all other candidate gates
 remain unchanged. No CPU optional-clock candidate is qualified by this
 runner.
+
+
+The 128×72 optional-clock source-only proof fixture remains intentionally
+small and is never used for NVENC. The separate 1080p fixture is fully
+generated, bundled as exact deterministic gzip parts in the repository and
+reassembled only after chunk-count, size and full SHA-256 verification.
+The native source proof then checks the committed expanded SHA-256,
+dimensions and exact independent editorial-clock semantic digest; the
+candidate still has the original source-size ceiling and all output gates.

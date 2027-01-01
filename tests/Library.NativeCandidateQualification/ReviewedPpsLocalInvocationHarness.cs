@@ -61,7 +61,7 @@ public static class ReviewedPpsLocalInvocationHarness
         Require(drive.DriveFormat == "NTFS" && drive.AvailableFreeSpace >= (51L << 30),
             "Isolated NTFS scratch with at least 51 GiB free required.");
         string fixtureEvidence = optionalEditorialClock
-            ? AvcReviewedPpsProofHarness.RunOptionalEditorialClock(testParent, toolsRoot, packageRoot!)
+            ? AvcReviewedPpsProofHarness.RunOptionalEditorialClockGpu(testParent, toolsRoot, packageRoot!)
             : AvcReviewedPpsProofHarness.Run(testParent, toolsRoot);
         string home = Path.GetDirectoryName(fixtureEvidence)!;
         using var homeScope = new Scope(home);
@@ -80,6 +80,8 @@ public static class ReviewedPpsLocalInvocationHarness
             "Exact invented reviewed-PPS source proof missing.");
         if (optionalEditorialClock)
             Require(proof.Core.Source.Sha256 == fixtureDoc.RootElement.GetProperty("fixtureSha256").GetString() &&
+                fixtureDoc.RootElement.GetProperty("gpuFixture").GetBoolean() &&
+                proof.Core.Container.Width == 1920 && proof.Core.Container.Height == 1080 &&
                 proof.Core.Frames.EditorialClockFrames == 48 && proof.ContainerEditorialClock is { } clock &&
                 clock == proof.AnnexBEditorialClock && clock.Policy == ClockPolicy && clock.Clocks == 48 &&
                 clock.NumUnitsInTick == 1001 && clock.TimeScale == 48000 && clock.TimeOffsetBits == 24,

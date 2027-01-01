@@ -74,9 +74,14 @@ public static class AvcReviewedPpsProofHarness
     // Explicit invented-only path. The exact build package contains one
     // immutable generated clock fixture, never a user-selected media path.
     public static string RunOptionalEditorialClock(string testParent, string toolsRoot, string packageRoot) =>
-        RunOptionalEditorialClockAsync(testParent, toolsRoot, packageRoot).GetAwaiter().GetResult();
+        RunOptionalEditorialClockAsync(testParent, toolsRoot, packageRoot, false).GetAwaiter().GetResult();
 
-    static async Task<string> RunOptionalEditorialClockAsync(string testParent, string toolsRoot, string packageRoot)
+    // Independent fixed larger generated fixture; the tiny source-proof case
+    // remains the default and is never passed to NVENC.
+    public static string RunOptionalEditorialClockGpu(string testParent, string toolsRoot, string packageRoot) =>
+        RunOptionalEditorialClockAsync(testParent, toolsRoot, packageRoot, true).GetAwaiter().GetResult();
+
+    static async Task<string> RunOptionalEditorialClockAsync(string testParent, string toolsRoot, string packageRoot, bool gpu)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException();
         testParent = Path.GetFullPath(testParent); toolsRoot = Path.GetFullPath(toolsRoot); packageRoot = Path.GetFullPath(packageRoot);
@@ -86,14 +91,17 @@ public static class AvcReviewedPpsProofHarness
         Require(!testParent.Equals(toolsRoot, StringComparison.OrdinalIgnoreCase) &&
             !testParent.StartsWith(toolsRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
             "Scratch cannot be inside pinned tool root.");
-        const string fixtureHash = "8b2d06908f0c698727b5c7487d4a3a930af797cad8dab69573babd45d27db915";
-        const string compressedHash = "74bd5c7ded7b093111a7923bfc7cdaf7f3945f6e043f5ba0ce421367235ca7a0";
-        const string clockHash = "0c5cfcaa9246a10fd25910bedf97df59ec951d2f147391a9a9d023772de45919";
+        string fixtureHash = gpu ? "4cfa11087e4137182c3c1c2742d4ae4e98599ccdb87feaca7eadcc1200fa4736" : "8b2d06908f0c698727b5c7487d4a3a930af797cad8dab69573babd45d27db915";
+        string compressedHash = gpu ? "220e78ca25b193f57b6a1619ffa44f88a4b4b45c0a157e6087cb08c1694f3530" : "74bd5c7ded7b093111a7923bfc7cdaf7f3945f6e043f5ba0ce421367235ca7a0";
+        string clockHash = gpu ? "441b985fada7e3135020cee8c0b69262e7d151b8b5995cef28747fc1eaf8b7a5" : "0c5cfcaa9246a10fd25910bedf97df59ec951d2f147391a9a9d023772de45919";
         const string clockPolicy = "discard-validated-progressive-avc-editorial-clock-v1";
-        var bytes = new byte[141419];
-        using (var pinned = package.Read("fixtures/optional-editorial-clock/invented.mkv.gz"))
+        const int expectedFrames = 48;
+        int expectedWidth = gpu ? 1920 : 128, expectedHeight = gpu ? 1080 : 72;
+        int expandedBytes = gpu ? 4545857 : 141419, compressedBytes = gpu ? 4465774 : 129354;
+        var bytes = new byte[expandedBytes];
+        using (var pinned = package.Read(gpu ? "fixtures/optional-editorial-clock-gpu/invented.mkv.gz" : "fixtures/optional-editorial-clock/invented.mkv.gz"))
         {
-            Require(pinned.Length == 129354 && Convert.ToHexStringLower(SHA256.HashData(pinned)) == compressedHash,
+            Require(pinned.Length == compressedBytes && Convert.ToHexStringLower(SHA256.HashData(pinned)) == compressedHash,
                 "Exact packaged invented editorial fixture required.");
             pinned.Position = 0;
             using var compressed = new GZipStream(pinned, CompressionMode.Decompress, true);
@@ -137,21 +145,22 @@ public static class AvcReviewedPpsProofHarness
             await Refused(() => inspector.InspectReviewedPpsAsync(forged, Approve(forged), ct), "Pinned source changed", "forged approved source SHA refused");
             var proof = await inspector.InspectReviewedPpsAsync(optional, Approve(optional), ct);
             Require(proof.Algorithm == Algorithm && proof.ReviewSha256 == Digest(optional) &&
-                proof.Core.Source == identity && proof.Core.Frames.Count == 48 && proof.Core.Frames.EditorialClockFrames == 48 &&
-                proof.Core.VideoPackets.Count == 48 && proof.Core.Container.VideoBlockCount == 48 && proof.Core.Bitstream.Pictures == 48 &&
+                proof.Core.Source == identity && proof.Core.Frames.Count == expectedFrames && proof.Core.Frames.EditorialClockFrames == expectedFrames &&
+                proof.Core.VideoPackets.Count == expectedFrames && proof.Core.Container.VideoBlockCount == expectedFrames && proof.Core.Bitstream.Pictures == expectedFrames &&
+                proof.Core.Container.Width == expectedWidth && proof.Core.Container.Height == expectedHeight &&
                 proof.ContainerPps == proof.AnnexBPps && proof.ContainerEditorialClock is { } c &&
-                c == proof.AnnexBEditorialClock && c.Policy == clockPolicy && c.Clocks == 48 && c.TimeOffsetBits == 24 &&
+                c == proof.AnnexBEditorialClock && c.Policy == clockPolicy && c.Clocks == expectedFrames && c.TimeOffsetBits == 24 &&
                 c.NumUnitsInTick == 1001 && c.TimeScale == 48000 && c.SemanticSha256 == clockHash &&
                 proof.Core.CopiedPackets.Length == 2 && !proof.Executable && !proof.ArchiveEligible,
                 "Invented optional clock proof does not match exact complete independently traced histories.");
-            checks.Add("48 matching decoded/packet/block/picture/clock records, exact independent signed offset history and copied packet evidence");
+            checks.Add($"{expectedFrames} matching decoded/packet/block/picture/clock records, exact independent signed offset history and copied packet evidence");
             Require(Hash(fixture) == fixtureHash && Directory.EnumerateFileSystemEntries(source).Count() == 1,
                 "Invented original changed or proof created a media output.");
             checks.Add("invented original bytes unchanged, no candidate output");
             var result = Path.Combine(home, "evidence.json");
             Write(result, ExecutionContract.Serialize(new { passed = true, sourceCommit = QualificationProvenance.Commit,
                 tree = QualificationProvenance.Tree, syntheticOnly = true, candidateExecution = false, archiveEligible = false,
-                fixtureSha256 = fixtureHash, checks, proof }));
+                fixtureSha256 = fixtureHash, gpuFixture = gpu, checks, proof }));
             Console.WriteLine("PASS invented optional editorial clock source proof: " + result);
             return result;
         }
