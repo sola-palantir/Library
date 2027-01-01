@@ -141,8 +141,12 @@ def main():
             raise SystemExit('Receipt roundtrip must carry exact self-contained .NET and ASP.NET 10 runtime frameworks.')
         receipt_source = package / 'receipt-roundtrip-source'
         receipt_source.mkdir()
-        for name in ('NativeReceiptQualification.csproj', 'Program.cs', 'DispatchChannel.cs', 'ManagedDispatchWorker.cs', 'ManagedDispatchController.cs'):
+        for name in ('NativeReceiptQualification.csproj', 'Program.cs', 'ManagedDispatchWorker.cs', 'ManagedDispatchController.cs'):
             shutil.copyfile(receipt / name, receipt_source / name)
+        for folder, name in (('shared/Library.Execution','ManagedDispatchChannel.cs'),
+                             ('companion/Library.Companion','ManagedCandidateDispatchWorker.cs'),
+                             ('server/Library.Api','ManagedCandidateDispatchController.cs')):
+            shutil.copyfile(checkout / folder / name, receipt_source / name)
         payload = sorted(p for p in package.rglob('*') if p.is_file())
         manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation and retained-output read-only mismatch and DTS-duration diagnosis, invented signed receipt quarantine roundtrip; never production',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',

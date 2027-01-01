@@ -4,39 +4,44 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Library.Execution;
+namespace Library.Execution;
 
-// Qualification harness only. This channel has no listener, addresses,
+// Managed local process transport. This channel has no listener, addresses,
 // credentials or generic dispatch API. The controller starts the exact local
 // child and exclusively owns its inherited anonymous pipe ends. The child's
 // first hello is authenticated to the *key learned on that private pipe*;
 // this is not public-key discovery or authentication suitable for a network.
-internal sealed record DispatchHello(string TransportSpki, string ReceiptSpki,
+public sealed record DispatchHello(string TransportSpki, string ReceiptSpki,
     string InstallationCommit, string InstallationTree);
 
-internal sealed class DispatchMessage
+public sealed record DispatchStart(NativeCandidateResultBinding Binding,string CommandSha256,string InvocationSha256);
+public sealed record DispatchCancel(string ClaimId,string CommandSha256);
+public sealed record DispatchReview(string ClaimId,string CommandSha256,string Reason);
+public sealed record DispatchHeartbeat(string ClaimId,string CommandSha256,string Phase);
+
+public sealed class DispatchMessage
 {
     private readonly JsonElement payload;
     private readonly Action fault;
     internal DispatchMessage(string kind, long sequence, JsonElement payload, Action fault)
         => (Kind, Sequence, this.payload, this.fault) = (kind, sequence, payload.Clone(), fault);
-    internal string Kind { get; }
-    internal long Sequence { get; }
+    public string Kind { get; }
+    public long Sequence { get; }
 
     // Materialize only the specific message type expected by the caller's
     // qualification state machine. Unknown, duplicate, missing or noncanonical
     // fields are refused rather than interpreted as another request.
-    internal T Read<T>()
+    public T Read<T>()
     {
         try { return DispatchChannel.ReadExact<T>(payload); }
         catch { fault(); throw; }
     }
 }
 
-internal sealed class DispatchChannel : IDisposable
+public sealed class DispatchChannel : IDisposable
 {
-    internal const int Version = 1;
-    internal const int MaximumFrameBytes = 1024 * 1024;
+    public const int Version = 1;
+    public const int MaximumFrameBytes = 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions Strict = new(ExecutionContract.Json)
     {
@@ -71,7 +76,7 @@ internal sealed class DispatchChannel : IDisposable
     // The caller owns the streams and the signing key. A worker must know the
     // controller's exact P-256 SPKI from the private launch arguments. Only a
     // controller may initially omit the worker key and pin the first hello.
-    internal DispatchChannel(Stream read, Stream write, string sessionId,
+    public DispatchChannel(Stream read, Stream write, string sessionId,
         string ownDirection, ECDsa ownKey, byte[]? peerSpki)
     {
         ArgumentNullException.ThrowIfNull(read);
@@ -96,7 +101,7 @@ internal sealed class DispatchChannel : IDisposable
         }
     }
 
-    internal byte[]? PeerSpki => Volatile.Read(ref peerSpki)?.ToArray();
+    public byte[]? PeerSpki => Volatile.Read(ref peerSpki)?.ToArray();
 
     private static void Require([DoesNotReturnIf(false)] bool condition, string detail)
     {
@@ -204,7 +209,7 @@ internal sealed class DispatchChannel : IDisposable
         return bytes;
     }
 
-    internal async Task SendAsync<T>(string kind,T payload,CancellationToken ct=default)
+    public async Task SendAsync<T>(string kind,T payload,CancellationToken ct=default)
     {
         await sendGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -246,7 +251,7 @@ internal sealed class DispatchChannel : IDisposable
     // Separate read/write gates permit a cancel control to be sent while
     // receiving telemetry. Cancellation/EOF after beginning a frame faults the
     // channel so an uncertain partial frame cannot be retried on this stream.
-    internal async Task<DispatchMessage> ReceiveAsync(CancellationToken ct=default)
+    public async Task<DispatchMessage> ReceiveAsync(CancellationToken ct=default)
     {
         await receiveGate.WaitAsync(ct).ConfigureAwait(false);
         ECDsa? firstPeer=null;
