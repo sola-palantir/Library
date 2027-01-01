@@ -1,4 +1,6 @@
 using Library.Api;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using Xunit;
 
 namespace Library.Tests;
@@ -27,6 +29,8 @@ public sealed class WindowsRecoveryControllerScopeTests
         using var scratch=new Scratch();
         File.WriteAllText(Path.Combine(scratch.Parent,"managed-recovery-plan.json"),"invented plan");
         File.WriteAllText(Path.Combine(scratch.Parent,"recovery-invocation.json"),"invented invocation");
+        string eventPath=Path.Combine(scratch.Parent,State,"00001.json");
+        WindowsRecoveryControllerScope.FileIdentity original;
         using(var scope=new WindowsRecoveryControllerScope(scratch.Parent))
         {
             scope.AssertDirectories();
@@ -51,7 +55,6 @@ public sealed class WindowsRecoveryControllerScopeTests
             Assert.Throws<IOException>(()=>scope.CreateFileNew("00001.json:alternate"));
             Assert.Throws<IOException>(()=>scope.CreateFileNew("CON.json"));
             Assert.Throws<IOException>(()=>scope.OpenParentRead("other.json"));
-            WindowsRecoveryControllerScope.FileIdentity original;
             using(var eventFile=scope.CreateFileNew("00001.json"))
             {
                 original=scope.AssertFile("00001.json",eventFile);
@@ -69,19 +72,48 @@ public sealed class WindowsRecoveryControllerScopeTests
                 Assert.Throws<IOException>(()=>scope.AssertFile("00001.json",foreign));
             }
             Assert.Equal(new[]{"00001.json"},scope.Names());
-            var eventPath=Path.Combine(scratch.Parent,State,"00001.json");
-            // Move the now-closed original aside so its native file ID cannot
-            // be immediately recycled. Exact path may be reopened only as a
-            // distinct identity and must not pass the controller's old ID.
-            File.Move(eventPath,eventPath+".retained");
-            File.WriteAllText(eventPath,"invented new event");
-            using(var replacement=scope.OpenRead("00001.json"))
-                Assert.NotEqual(original,scope.AssertFile("00001.json",replacement));
+            // Actual NTFS directory-list pins also deny this closed child's
+            // rename: the journal cannot be substituted during a live scope.
+            Refused(()=>File.Move(eventPath,eventPath+".retained"));
+            using(var unchanged=scope.OpenRead("00001.json"))
+                Assert.Equal(original,scope.AssertFile("00001.json",unchanged));
+            Assert.Equal(new[]{"00001.json"},scope.Names());
             scope.AssertDirectories();
         }
+        // Once all pins are released, replacement is possible. Retain the
+        // original under another name so its native ID cannot be recycled;
+        // recreate the exact same bytes under the original name. Independent
+        // native observations must distinguish this same-name substitution,
+        // and a fresh scope must refuse adoption of the old controller state.
+        File.Move(eventPath,eventPath+".retained");
+        File.WriteAllText(eventPath,"invented event");
+        Assert.Equal(File.ReadAllBytes(eventPath+".retained"),File.ReadAllBytes(eventPath));
+        Assert.Equal(original,ObserveIdentity(eventPath+".retained"));
+        Assert.NotEqual(original,ObserveIdentity(eventPath));
+        using(var reopened=new WindowsRecoveryControllerScope(scratch.Parent))
+            Assert.Throws<IOException>(()=>reopened.CreateState(State));
         // All namespace holds release; normal isolated scratch cleanup works.
         Directory.Move(Path.Combine(scratch.Root,"ancestor"),Path.Combine(scratch.Root,"released"));
     }
+
+    // Independent native observation for the offline replacement regression;
+    // no production scope internals or caller-supplied identity reused.
+    static WindowsRecoveryControllerScope.FileIdentity ObserveIdentity(string path)
+    {
+        using var file=File.OpenRead(path);
+        Assert.True(GetFileInformationByHandle(file.SafeFileHandle,out var info));
+        return new(info.Volume,info.IndexHigh,info.IndexLow);
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeFileInfo
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;
+        public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle,out NativeFileInfo information);
 
     [Fact]
     public void WindowsPreexistingStateNeverAdoptedAndSymlinkRefused()
