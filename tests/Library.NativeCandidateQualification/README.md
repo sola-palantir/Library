@@ -37,3 +37,59 @@ It creates a fresh uniquely named test directory under the approved test parent.
 This source is part of Library and distributed under its project license. An extracted package can rebuild its harness with `dotnet build source/Rf20Harness.csproj -c Release` using the packaged worker assemblies; to reproduce those assemblies from source use the Git checkout packager above.
 
 The telemetry qualification verifies the exact preflight frame denominator, monotonically increasing measured frame counts within an invocation, phase/milestone sequence, no FPS/ETA outside encoding, ETA equal to remaining frames divided by measured positive FPS, and 11/11 only for the journal-ready candidate. The CPU's deliberate interrupted validation/publication and recovery calls are separately measured (no false continuous progress, no second encode). The optional twenty-second mode must exhibit a positive mid-encode FPS and ETA for **both** CPU and GPU; the four-second mode may report null rates for a sub-second encoder. Missing rate is not a fabricated ETA. Both modes retain all ten original safety checks. Evidence JSON contains `telemetryChecks`, exact duration, expectedFrames and per-profile snapshots. A telemetry assertion failure retains all candidates and is not success.
+
+## Offline unspecified-color AVC source proof
+
+The separate **invented-source proof** entry point generates conservative AVC
+fixtures with omitted/explicit code2 color metadata; it does not encode a
+candidate from these sources. It verifies the exact source proof and the
+non-executable preview contract. Run only on an isolated NTFS test parent
+with the pinned tools and after checking the exact package manifest:
+
+```powershell
+pwsh -NoProfile -File ./run-avc-proof.ps1 -TestParent C:/isolated/qualifications -ToolsRoot C:/path/to/9.0.2-essentials
+```
+
+A separate **read-only source-specific proof** entry point may be used only
+after the invented-source qualification and exact source-specific authorization.
+It never selects media automatically, creates a staging file, changes metadata,
+or runs an encoder. The invocation JSON must be supplied by the local operator
+and contain the already approved exact source SHA-256, current NTFS
+observation (bytes, ticks, identity), reviewed stream roles, and explicit
+non-overlapping source/state/tool roots. Only one source/library root is
+accepted, no staging root. Its filename and media paths are never packaged or
+committed. The following is an illustrative **invented** invocation shape;
+replace all placeholders with separately verified local values:
+
+```json
+{
+  "configuration": {
+    "stateRoot": "C:\\isolated\\proof-state",
+    "roots": [{"id":"source","path":"C:\\invented-source","role":"source"}]
+  },
+  "review": {
+    "source":{"rootId":"source","relativePath":"invented.mkv","observation":{"bytes":123456,"ticks":123456789,"identity":"verified-NTFS-identity"},"sha256":"<64 lowercase hex>"},
+    "sourceAssetId":1,"sourceCopyId":1,
+    "originalLanguages":["eng"],
+    "tracks":[{"index":1,"language":"eng","role":"main"},{"index":2,"language":"eng","role":"subtitle"}],
+    "confirmSourceComplete":true
+  },
+  "toolsRoot":"C:\\isolated\\pinned-tools"
+}
+```
+
+```powershell
+pwsh -NoProfile -File ./run-avc-readonly-proof.ps1 -InvocationJson C:/isolated/review.json -ShowDigest
+# After explicit approval of the exact invocation digest and source:
+pwsh -NoProfile -File ./run-avc-readonly-proof.ps1 -InvocationJson C:/isolated/review.json -ApprovedInvocationSha256 <approved_digest>
+```
+
+`-ShowDigest` reads only the invocation JSON, not media. The approved mode
+outputs a JSON proof to stdout; choose an isolated evidence destination if
+saving it. The proof includes source SHA/observation, exact package revision,
+pinned tool digests, container, whole Annex-B, video packet, decoded frame and
+copied-track evidence. It establishes only an admissible limited-range
+**signaling** interpretation where the codec's normative default applies;
+it never claims known primaries/transfer/matrix or absence of actual HDR
+colorimetry. The candidate remains non-executable and non-archive-eligible
+until a separate HEVC output proof/worker qualification.
