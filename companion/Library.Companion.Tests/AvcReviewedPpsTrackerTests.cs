@@ -162,12 +162,14 @@ public sealed class AvcReviewedPpsTrackerTests
         Assert.Equal(tracker.Complete(),pps);
     }
     [Fact]
-    public void OptInRequiresExactInitialParameterSetsAndNoPpsChangesInsidePicture()
+    public void OptInRefusesUnreviewedInitialParameterSetsAndPpsChangesInsidePicture()
     {
         byte[] s = Sps(), b = Pps(), a = Pps(weighted:true);
         foreach (byte[] data in new[]
         {
-            Annex(s,a,Slice()), Annex(Sps(level:42),b,Slice()), Annex(s,b,Slice(),Sps(level:42),Slice(false,1)),
+            Annex(s,Pps(cabac:false),Slice()), Annex(s,Pps(delta:1),Slice()), Annex(s,Pps(id:1),Slice()),
+            Annex(s,Pps(qp:26),Slice()), Annex(Sps(level:42),a,Slice()), Annex(s,Slice()),
+            Annex(a,Slice()), Annex(Sps(level:42),b,Slice()), Annex(s,b,Slice(),Sps(level:42),Slice(false,1)),
             Annex(s,b,Slice(),a,Slice(true,0,1)), Annex(s,b,Slice(),a,b,Slice(true,0,1))
         })
         {
@@ -175,5 +177,55 @@ public sealed class AvcReviewedPpsTrackerTests
             Assert.Throws<IOException>(() => { scanner.Write(data); scanner.Complete(); });
             Assert.Throws<InvalidOperationException>(() => scanner.GetReviewedPpsEvidence());
         }
+    }
+
+    [Fact]
+    public void FirstInBandPpsMayBeReviewedVariantAndBaselineHashRemainsExact()
+    {
+        byte[] s = Sps(), b = Pps(), a = Pps(weighted:true, qp:-23);
+        var data = Annex(s,a,Slice(),Slice(true,0,12),Slice(true,0,24),Slice(true,0,36),
+            s,b,Slice(false,1),Slice(false,1,12),Slice(false,1,24),Slice(false,1,36));
+        using var reviewed = new AvcUnspecifiedColourScanner(data.Length,s,b);
+        reviewed.Write(data);
+        var proof = reviewed.Complete();
+        var pps = reviewed.GetReviewedPpsEvidence();
+        Assert.Equal(Hash(b), proof.PpsSha256);
+        Assert.Equal(Hash(s.Concat(b).ToArray()), proof.ParameterSetSha256);
+        Assert.Equal(2,proof.Pictures); Assert.Equal(8,pps.VclNals);
+        Assert.Equal(2,pps.VariantCount); Assert.Equal(2,pps.Transitions);
+        Assert.Equal(Chain(Hash(b),Hash(a),Hash(b)),pps.TransitionSha256);
+        Assert.Equal(Chain(Hash(a),Hash(a),Hash(a),Hash(a),Hash(b),Hash(b),Hash(b),Hash(b)),pps.ActivePpsSequenceSha256);
+        using var direct = new AvcReviewedPpsTracker(b);
+        direct.ObservePps(a);
+        foreach (uint mb in new uint[]{0,12,24,36}) direct.ObserveVcl(Slice(true,0,mb));
+        direct.ObservePps(b);
+        foreach (uint mb in new uint[]{0,12,24,36}) direct.ObserveVcl(Slice(false,1,mb));
+        Assert.Equal(direct.Complete(),pps);
+        using var wrongBaseline = new AvcUnspecifiedColourScanner(data.Length,s,a);
+        wrongBaseline.Write(data);
+        wrongBaseline.Complete();
+        Assert.NotEqual(pps,wrongBaseline.GetReviewedPpsEvidence());
+        using var strict = new AvcUnspecifiedColourScanner(data.Length);
+        Assert.Throws<IOException>(() => { strict.Write(data); strict.Complete(); });
+
+        // No in-band instance of the exact avcC baseline is necessary;
+        // the first legal replacement still needs an actual observed SPS/PPS.
+        byte[] onlyVariant = Annex(s,a,Slice());
+        using var variantOnly = new AvcUnspecifiedColourScanner(onlyVariant.Length,s,b);
+        variantOnly.Write(onlyVariant);
+        Assert.Equal(Hash(b), variantOnly.Complete().PpsSha256);
+        var onlyProof = variantOnly.GetReviewedPpsEvidence();
+        Assert.Equal(2, onlyProof.VariantCount);
+        Assert.Equal(1, onlyProof.Transitions);
+        Assert.Equal(Chain(Hash(a)), onlyProof.ActivePpsSequenceSha256);
+    }
+
+    [Fact]
+    public void ReviewedBaselineIsIndependentlyValidatedBeforeReadingAnnexB()
+    {
+        Assert.Throws<IOException>(() => new AvcUnspecifiedColourScanner(4096,Sps()[..^1],Pps()));
+        Assert.Throws<IOException>(() => new AvcUnspecifiedColourScanner(4096,Pps(),Pps()));
+        Assert.Throws<IOException>(() => new AvcUnspecifiedColourScanner(4096,Sps(),Pps(sps:1)));
+        Assert.Throws<IOException>(() => new AvcUnspecifiedColourScanner(4096,Sps(),Pps(delta:1)[..^1]));
     }
 }

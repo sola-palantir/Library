@@ -118,6 +118,21 @@ original remux and encoded bytes remain untouched. V1 must refuse; explicit v2
 must prove both variants, one ordered change and 48 identical active VCL states.
 No source path input, encode worker or stage publication is enabled.
 
+Use the separate opt-in `-InitialVariant` switch to run the richer invented
+first-in-band PPS qualification. The existing default fixture and evidence
+shape are unchanged. The opt-in fixture generates 48 pictures with four
+slices each, VBR HRD buffering periods, picture timing and intra-refresh
+recovery points. A bounded synthetic-only copy changes *only* the exact avcC
+header PPS to the second legal variant (same byte length), while preserving
+the first actual in-band PPS and all packet bytes. V1 must refuse; v2 must
+bind the changed exact baseline, two ordered transitions and 192 independently
+matching active PPS states, with unchanged raw packet, frame timeline and
+copied-stream evidence:
+
+```powershell
+pwsh -NoProfile -File .\run-avc-reviewed-pps-proof.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools' -InitialVariant
+```
+
 For a separately authorized local read-only source review, use the same bounded
 invocation JSON shape as v1 but a **different v2 invocation approval**:
 

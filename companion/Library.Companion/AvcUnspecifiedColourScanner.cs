@@ -29,6 +29,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
     private PictureParameters? pictureParameters;
     private byte[]? spsBytes, ppsBytes;
     private readonly byte[]? reviewedBaselineSps, reviewedBaselinePps;
+    private readonly PictureParameters? reviewedBaselinePictureParameters;
     private readonly AvcReviewedPpsTracker? reviewedPps;
     private AvcReviewedPpsEvidence? reviewedPpsEvidence;
     private PictureIdentity? identity;
@@ -55,7 +56,22 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             "invalid reviewed baseline parameter set lengths");
         reviewedBaselineSps = baselineSps.ToArray();
         reviewedBaselinePps = baselinePps.ToArray();
+        // Validate the exact avcC baseline independently before observing any
+        // Annex-B NAL. The tracker starts in this reviewed PPS state even when
+        // the converter encounters an in-band replacement and injects no
+        // baseline PPS. Do not expose decoded configuration until actual
+        // in-band SPS/PPS have been observed (same ordering gate as v1).
+        var baselineSequence = ParseSps(BaselineRbsp(reviewedBaselineSps, 7));
+        reviewedBaselinePictureParameters = ParsePps(BaselineRbsp(reviewedBaselinePps, 8), baselineSequence);
         reviewedPps = new AvcReviewedPpsTracker(reviewedBaselinePps);
+    }
+    private static byte[] BaselineRbsp(ReadOnlySpan<byte> nal, int type)
+    {
+        byte header = nal[0];
+        Require((header & 0x80) == 0 && (header & 31) == type && (header & 0x60) != 0,
+            "invalid reviewed baseline NAL header");
+        var rbsp = new byte[nal.Length - 1];
+        return rbsp[..Unescape(nal[1..], rbsp, false)];
     }
     internal AvcReviewedPpsEvidence GetReviewedPpsEvidence()
     {
@@ -170,12 +186,16 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
                     }
                     else
                     {
+                        reviewedPps.ObservePps(raw);
                         if (ppsBytes == null)
                         {
-                            Require(raw.SequenceEqual(reviewedBaselinePps), "initial PPS differs from reviewed avcC baseline");
-                            pictureParameters = ParsePps(rbsp, sequence!); ppsBytes = raw.ToArray();
+                            // The first in-band PPS need not equal avcC. Its
+                            // complete syntax must still be accepted by the
+                            // already-seeded tracker, and only the reviewed
+                            // baseline contributes to the core proof hash.
+                            pictureParameters = reviewedBaselinePictureParameters!;
+                            ppsBytes = reviewedBaselinePps!;
                         }
-                        reviewedPps.ObservePps(raw);
                         // Tracker proves the complete immutable slice-prefix semantics (including PPS id,
                         // CABAC and bottom field order) across all allowed replacements.
                     }
