@@ -217,10 +217,13 @@ public sealed partial class NativeCandidateQueueStore
     {
         Require(TerminalEnabled,"terminal authority is disabled");
         Utc(now);challenge=Freeze(challenge);
-        Require(issuedTerminalSessions.ContainsKey(challenge.SessionId),"receipt verification session not issued by this live controller");
         using var witnessGuard=LockTerminalWitness();
         using var db=Connect();using var tx=db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
+        // Receipt acceptance consumes the ephemeral authorization under this
+        // same witness lock, even when a valid receipt is subsequently refused.
+        // A heartbeat waiting behind that attempt must not refresh contact.
+        Require(issuedTerminalSessions.ContainsKey(challenge.SessionId),"receipt verification session not issued by this live controller");
         var data=LoadTerminalChallenge(db,tx,challenge.SessionId);
         Require(!data.Consumed && NativeReceiptRoundtrip.Digest(challenge)==NativeReceiptRoundtrip.Digest(data.Challenge),
             "receipt verification differs from exact unconsumed challenge");

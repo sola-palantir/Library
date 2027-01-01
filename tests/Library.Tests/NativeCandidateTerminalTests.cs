@@ -735,6 +735,11 @@ public sealed class NativeCandidateTerminalTests
         Assert.Equal(Json(before),Json(after));
         // A refused authenticated receipt is never a retry/renewal authority.
         Refuse(()=>db.Store.AcceptTerminalReceipt(signed,after.State.Revision,at.AddSeconds(1)));
+        // Even though refusal rolls back the durable nonce consumption, the
+        // valid signed attempt consumed the live session. A subsequent
+        // otherwise-valid heartbeat must not refresh contact or revision.
+        Refuse(()=>db.Store.ReportReceiptVerification(c,Heartbeat(c,sequence+1,"receipt-hash-after"),at.AddSeconds(1)));
+        Assert.Equal(Json(after),Json(db.Open().Get(job)));
     }
 
     [Theory]
