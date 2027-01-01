@@ -13,7 +13,10 @@ namespace Library.Api;
 // follows a reparse point, short-name alias, hard link or arbitrary path.
 internal sealed class WindowsRecoveryControllerScope : IDisposable
 {
-    const uint ReadAttributes=0x80, GenericRead=0x80000000, GenericWrite=0x40000000;
+    // FILE_READ_ATTRIBUTES alone bypasses ordinary sharing enforcement:
+    // actually request FILE_LIST_DIRECTORY (read-data for a directory) on
+    // every held directory and alias check, without any write/delete access.
+    const uint DirectoryRead=0x81, GenericRead=0x80000000, GenericWrite=0x40000000;
     const uint ShareRead=1, OpenExisting=3, CreateNew=1;
     const uint DirectoryFlags=0x02200000, FileFlags=0x00200000, WriteThrough=0x80000000;
     const uint DirectoryAttribute=0x10, ReparseAttribute=0x400;
@@ -50,7 +53,7 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
         try
         {
             string root=Path.GetPathRoot(parent)!;
-            using var initial=OpenNative(root,ReadAttributes,ShareRead,OpenExisting,DirectoryFlags);
+            using var initial=OpenNative(root,DirectoryRead,ShareRead,OpenExisting,DirectoryFlags);
             var rootInfo=Info(initial);
             Require((rootInfo.Attributes&(DirectoryAttribute|ReparseAttribute))==DirectoryAttribute,"ordinary volume root");
             var volumePath=FinalPath(initial);
@@ -129,7 +132,7 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
     }
     HeldDirectory AddDirectory(string openPath,string expectedPath,FileIdentity? expectedIdentity)
     {
-        var handle=OpenNative(openPath,ReadAttributes,ShareRead,OpenExisting,DirectoryFlags);
+        var handle=OpenNative(openPath,DirectoryRead,ShareRead,OpenExisting,DirectoryFlags);
         try
         {
             var info=Info(handle);
@@ -154,12 +157,12 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
         }
         // The app and shared plan contract may still consult the DOS parent.
         // Re-resolve it while all physical directory identities are held.
-        using var lexicalRoot=OpenNative(Path.GetPathRoot(lexicalParent)!,ReadAttributes,ShareRead,OpenExisting,DirectoryFlags);
+        using var lexicalRoot=OpenNative(Path.GetPathRoot(lexicalParent)!,DirectoryRead,ShareRead,OpenExisting,DirectoryFlags);
         var rootInfo=Info(lexicalRoot);
         Require((rootInfo.Attributes&(DirectoryAttribute|ReparseAttribute))==DirectoryAttribute&&
             Identity(rootInfo)==directories[0].Identity&&EqualPath(FinalPath(lexicalRoot),directories[0].Path),
             "lexical drive no longer identifies pinned volume root");
-        using var lexical=OpenNative(lexicalParent,ReadAttributes,ShareRead,OpenExisting,DirectoryFlags);
+        using var lexical=OpenNative(lexicalParent,DirectoryRead,ShareRead,OpenExisting,DirectoryFlags);
         var observed=Info(lexical);
         Require((observed.Attributes&(DirectoryAttribute|ReparseAttribute))==DirectoryAttribute&&
             Identity(observed)==parent.Identity&&EqualPath(FinalPath(lexical),parent.Path),"lexical parent no longer identifies pinned directory");

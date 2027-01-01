@@ -6,7 +6,12 @@ namespace Library.Tests;
 public sealed class WindowsRecoveryControllerScopeTests
 {
     const string State="recovery-controller-state";
-    static void Refused(Action action)=>Assert.True(Record.Exception(action) is IOException or UnauthorizedAccessException);
+    static void Refused(Action action)
+    {
+        var error=Record.Exception(action);
+        Assert.True(error is IOException or UnauthorizedAccessException,
+            $"Expected namespace operation refusal, observed {(error is null?"successful operation":error.GetType().Name)}.");
+    }
     sealed class Scratch:IDisposable
     {
         public string Root {get;}=Path.Combine(Path.GetTempPath(),"library-recovery-scope-test-"+Guid.NewGuid().ToString("N"));
@@ -36,6 +41,7 @@ public sealed class WindowsRecoveryControllerScopeTests
             }
             Refused(()=>Directory.Move(Path.Combine(scratch.Root,"ancestor"),Path.Combine(scratch.Root,"moved-ancestor")));
             Refused(()=>Directory.Move(scratch.Parent,Path.Combine(scratch.Root,"ancestor","moved-parent")));
+            scope.AssertDirectories();
             Assert.Throws<IOException>(()=>scope.CreateState("../outside"));
             scope.CreateState(State);
             Assert.Throws<IOException>(()=>scope.CreateState(State));
