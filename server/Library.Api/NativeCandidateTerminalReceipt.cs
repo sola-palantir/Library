@@ -150,7 +150,7 @@ public sealed partial class NativeCandidateQueueStore
         CheckAuthorization(authorization,pairing,row,now);
         var challenge=new NativeReceiptChallenge(NativeReceiptRoundtrip.Version,Guid.NewGuid().ToString("N"),
             Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),authorization.InvocationSha256,
-            NativeReceiptRoundtrip.PublicKeyDigest(PairKey(pairing)),authorization.Binding,now,authorization.ExpiresUtc);
+            NativeReceiptRoundtrip.PublicKeyDigest(PairKey(pairing)),authorization.Binding,now,authorization.ExpiresUtc,pairing.InstallationTree);
         NativeReceiptRoundtrip.ValidateChallenge(challenge,now);
         Execute(db,tx,"""
             INSERT INTO terminal_authorizations(job_id,pairing_id,authorization_sha256,authorization_json)
@@ -197,7 +197,7 @@ public sealed partial class NativeCandidateQueueStore
         var pairing=LoadPairing(db,tx,pairingSha);
         Require(pairing.PairingId==pairingId && authorization.PairingSha256==pairingSha &&
             challenge.PublicKeySha256==NativeReceiptRoundtrip.PublicKeyDigest(PairKey(pairing)) &&
-            challenge.InvocationSha256==authorization.InvocationSha256 &&
+            challenge.InvocationSha256==authorization.InvocationSha256 && challenge.InstallationTree==pairing.InstallationTree &&
             ExecutionContract.Serialize(challenge.Binding)==ExecutionContract.Serialize(authorization.Binding) &&
             challenge.IssuedUtc>=authorization.IssuedUtc && challenge.ExpiresUtc<=authorization.ExpiresUtc,
             "terminal challenge is not bound to exact authorized pairing and invocation");

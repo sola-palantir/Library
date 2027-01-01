@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Library.Execution;
 
@@ -11,7 +12,8 @@ namespace Library.Execution;
 // execution or permit successful state, archive, execution, or slot release.
 public sealed record NativeReceiptChallenge(int Version, string SessionId, string Nonce,
     string InvocationSha256, string PublicKeySha256, NativeCandidateResultBinding Binding,
-    DateTimeOffset IssuedUtc, DateTimeOffset ExpiresUtc);
+    DateTimeOffset IssuedUtc, DateTimeOffset ExpiresUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InstallationTree = null);
 public sealed record NativeReceiptPayload(int Version, NativeReceiptChallenge Challenge,
     NativeCandidateResultProposal Proposal, string NativeResultJson, string FreshEvidenceJson);
 public sealed record NativeSignedReceipt(NativeReceiptPayload Payload, string Signature);
@@ -75,6 +77,8 @@ public static class NativeReceiptRoundtrip
         var b = challenge.Binding;
         Require(challenge.Version == Version && Id(challenge.SessionId) && Hash(challenge.Nonce) &&
             Hash(challenge.InvocationSha256) && Hash(challenge.PublicKeySha256) && b is not null &&
+            (challenge.InstallationTree is null || challenge.InstallationTree is {Length:40} tree &&
+                tree.All(c => "0123456789abcdef".Contains(c)) && tree.Any(c => c != '0')) &&
             Id(b.QueueInstanceId) && Id(b.ClaimId) && b.ClaimRevision > 0 &&
             challenge.IssuedUtc.Offset == TimeSpan.Zero && challenge.ExpiresUtc.Offset == TimeSpan.Zero &&
             now.Offset == TimeSpan.Zero && b.ClaimedUtc.Offset == TimeSpan.Zero && b.ExpiresUtc.Offset == TimeSpan.Zero &&
@@ -238,9 +242,12 @@ public static class NativeReceiptRoundtrip
     private static void MatchFreshEvidence(JsonElement fresh, NativeCandidateResultProposal p,
         NativeReceiptChallenge challenge)
     {
-        MatchKeys(fresh,"algorithm","invocationSha256","nativeResultSha256","source","candidate",
+        string[] keys = ["algorithm","invocationSha256","nativeResultSha256","source","candidate",
             "sourceProofSha256","originalOutputProofSha256","freshOutputProofSha256","ffmpegSha256","ffprobeSha256",
-            "fullDecodePerformed");
+            "fullDecodePerformed"];
+        MatchKeys(fresh, challenge.InstallationTree is null ? keys : [..keys,"installationTree"]);
+        Require(challenge.InstallationTree is null || Text(fresh,"installationTree") == challenge.InstallationTree,
+            "fresh evidence differs from paired installation tree");
         Require(Text(fresh,"algorithm") == FreshEvidenceAlgorithm &&
             Text(fresh,"invocationSha256") == challenge.InvocationSha256 &&
             Text(fresh,"nativeResultSha256") == p.NativeResultSha256 &&

@@ -43,8 +43,11 @@ and invocation digest as a separate bounded authorization. The store checks
 the current persisted source/profile/capability/grant/approval, fresh
 worker contact, active slot and original claim, and persists exactly one
 challenge/authorization per job. Challenge binds queue identity, nonce,
-session UUID, exact claim, source, reviewed invocation and pinned public
-key. There is no reissue or automatic retry.
+session UUID, exact claim, source, reviewed invocation, paired installation
+tree and pinned public key. The native exporter refuses a mismatched tree
+before reading or proving media, and signed fresh evidence must repeat the
+exact paired tree. Nonterminal quarantine challenges and evidence omit the
+optional tree field, preserving their original serialization. There is no reissue or automatic retry.
 
 The trusted qualification controller accepts the serialized signed receipt
 only against the **persisted** challenge and paired public key, after
@@ -108,7 +111,9 @@ receipt re-verification, exact administrator authorization, signed
 candidate-completed evidence and witness. The tests must show forgery/torn
 journal/replay refusal, unchanged generated source/stage/journal hashes,
 durable restart, permanent reservations, and a second genuinely distinct
-invented source claim without encoding it. All runtime/package bytes are
+invented source claim from inside the original paired source directory
+without encoding it or remapping its opaque root. Both invented source files
+are included in the initial and final unchanged-byte baseline. All runtime/package bytes are
 manifest hashed. No real title, user PC configuration, production state,
 credential, media or release is needed.
 

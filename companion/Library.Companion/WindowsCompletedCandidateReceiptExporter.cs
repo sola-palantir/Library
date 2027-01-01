@@ -16,7 +16,8 @@ public sealed record NativeReceiptLocalInvocation(WindowsWorkerConfiguration Con
     ReviewedPpsCandidateCommand Command, string ToolsRoot);
 public sealed record NativeReceiptFreshEvidence(string Algorithm,string InvocationSha256,string NativeResultSha256,
     WorkerSource Source,WorkerSource Candidate,string SourceProofSha256,string OriginalOutputProofSha256,
-    string FreshOutputProofSha256,string FfmpegSha256,string FfprobeSha256,bool FullDecodePerformed);
+    string FreshOutputProofSha256,string FfmpegSha256,string FfprobeSha256,bool FullDecodePerformed,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InstallationTree = null);
 
 public sealed partial class WindowsHevcUnspecifiedOutputInspector
 {
@@ -109,7 +110,8 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         var now=DateTimeOffset.UtcNow;
         NativeReceiptRoundtrip.ValidateChallenge(challenge,now);
         ReceiptRequire(ReceiptCommit(expectedInstallationCommit) && ReceiptCommit(expectedInstallationTree) &&
-            expectedInstallationCommit==challenge.Binding.Capability.InstallationCommit,
+            expectedInstallationCommit==challenge.Binding.Capability.InstallationCommit &&
+            (challenge.InstallationTree is null || expectedInstallationTree==challenge.InstallationTree),
             "exact expected installation provenance does not match challenge");
         ExecutionContract.Hash(approvedInvocationSha256);ExecutionContract.Hash(approvedCommandSha256);
         ReceiptRequire(challenge.InvocationSha256==approvedInvocationSha256 &&
@@ -269,7 +271,7 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         var outputSha=AvcUnspecifiedProofPolicy.Digest(result.OutputProof);
         var freshEvidence=new NativeReceiptFreshEvidence(ReceiptFreshEvidenceAlgorithm,invocationSha,completedSha,
             source,final,command.SourceProofSha256,outputSha,AvcUnspecifiedProofPolicy.Digest(freshOutput),
-            NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,true);
+            NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,true,challenge.InstallationTree is null ? null : expectedInstallationTree);
         string freshJson=ExecutionContract.Serialize(freshEvidence);
         var binding=challenge.Binding;
         var proposal=new NativeCandidateResultProposal(NativeCandidateResultContract.Version,Guid.NewGuid().ToString("N"),

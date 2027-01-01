@@ -177,7 +177,16 @@ internal static class NativeReceiptQualification
                 proof.Core.Source.RootId == "source" && proof.Core.Source.Sha256 == Hash(fixture) && proof.Core.Frames.Count == 48 &&
                 proof.ContainerPps.VariantCount == 2 && proof.ContainerPps == proof.AnnexBPps && !proof.ArchiveEligible && !proof.Executable,
                 "Exact freshly generated dynamic PPS proof required.");
+            string nextPath = Path.Combine(source, "invented-next.mkv");
+            if (terminal)
+            {
+                using var fixtureScope = new Scope(source);
+                using var read = fixtureScope.Read("invented.mkv");
+                using var copy = new FileStream(nextPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                await read.CopyToAsync(copy, ct); copy.Flush(true);
+            }
             var sourceFiles = Files(source);
+            Require(!terminal || sourceFiles.ContainsKey("invented-next.mkv"), "Second source must be inside original paired root before baseline.");
             var review = new AvcUnspecifiedSourceReview(proof.Core.Source, 1, 1, ["eng"], [new(1,"eng","main"),new(2,"eng","subtitle")], true);
             var reviewV2 = new AvcReviewedPpsSourceReview(review, ReviewedPpsCandidateContract.SourceAlgorithm);
             Require(Digest(reviewV2) == proof.ReviewSha256, "Generated exact source review changed.");
@@ -287,6 +296,19 @@ internal static class NativeReceiptQualification
                     QualificationProvenance.Commit, QualificationProvenance.Tree, invocationSha256, commandSha256,
                     challenge, key!, ct, Phase);
 
+            if (terminal)
+            {
+                Require(challenge.InstallationTree == QualificationProvenance.Tree, "Challenge omitted exact paired installation tree.");
+                var wrongTree = QualificationProvenance.Tree == new string('a',40) ? new string('b',40) : new string('a',40);
+                bool refused = false;
+                try { await signer!.ExportAsync(invocationPath, QualificationProvenance.Commit, wrongTree,
+                    invocationSha256, commandSha256, challenge, ct, Phase); }
+                catch (IOException e) when (e.Message.Contains("installation provenance", StringComparison.Ordinal)) { refused = true; }
+                Require(refused && phases.Count == 0 && store.Get(command.JobId).State == running.State,
+                    "Native exporter accepted wrong paired installation tree or began proof.");
+                checks.Add("paired installation tree mismatch refused before native proof");
+            }
+
             // An invented torn-journal marker is the only deliberately
             // created invalid state. Existing journals/media remain untouched.
             var marker = Path.Combine(state, "receipt-invented.journal.partial");
@@ -388,14 +410,10 @@ internal static class NativeReceiptQualification
                 // Independently observed second invented file identity and
                 // fresh native source proof. This is a claim-only test; do
                 // not run a second worker or manufacture a second result.
-                string nextSource = Directory.CreateDirectory(Path.Combine(home, "receipt-next-source")).FullName;
                 string nextState = Directory.CreateDirectory(Path.Combine(home, "receipt-next-proof-state")).FullName;
-                string nextPath = Path.Combine(nextSource, "invented-next.mkv");
-                using (var fixtureScope = new Scope(source))
-                using (var read = fixtureScope.Read("invented.mkv"))
-                using (var copy = new FileStream(nextPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { await read.CopyToAsync(copy, ct); copy.Flush(true); }
-                var nextConfiguration = new WindowsWorkerConfiguration(nextState, [new("source", nextSource, "source")]);
+                var nextConfiguration = new WindowsWorkerConfiguration(nextState, configuration.Roots);
+                Require(nextConfiguration.Roots.SequenceEqual(configuration.Roots) &&
+                    sourceFiles["invented-next.mkv"] == Hash(nextPath), "Second source must retain exact original paired root mapping.");
                 var nextObserved = await new WindowsMediaWorker(nextConfiguration).InspectAsync("source", "invented-next.mkv", ct);
                 Require(nextObserved.Observation.Identity != proof.Core.Source.Observation.Identity &&
                     nextObserved.Sha256 == proof.Core.Source.Sha256 && nextObserved.Sha256 == Hash(nextPath),

@@ -146,6 +146,8 @@ public sealed class NativeCandidateTerminalTests
         var b=challenge.Binding;
         var node=JsonNode.Parse(p.FreshEvidenceJson)!;
         node["invocationSha256"]=challenge.InvocationSha256;
+        if (challenge.InstallationTree is not null) node["installationTree"]=challenge.InstallationTree;
+        else node.AsObject().Remove("installationTree");
         var fresh=Json(node);
         return p with { Challenge=challenge,FreshEvidenceJson=fresh,Proposal=p.Proposal with {
             QueueInstanceId=b.QueueInstanceId,ClaimId=b.ClaimId,ClaimRevision=b.ClaimRevision,
@@ -162,6 +164,28 @@ public sealed class NativeCandidateTerminalTests
         var auth=Authorization(pairing,b,p);
         var challenge=store.AuthorizeTerminalReceipt(auth,D(auth),Now);
         return (pairing,b,auth,ForChallenge(p,challenge));
+    }
+
+    [Fact]
+    public void TerminalReceiptBindsPairedTreeEvenWithValidSignatureAndFreshDigests()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var (pairing,b,_,p)=Prepare(db.Store,Fixture(key),key);
+        Assert.Equal(pairing.InstallationTree,p.Challenge.InstallationTree);
+        var wrongTree=new string('d',40);
+        foreach (var tree in new string?[] {null, wrongTree, "invalid"})
+        {
+            var changed=ForChallenge(p,p.Challenge with {InstallationTree=tree});
+            Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(changed,key),b.ClaimRevision,Now));
+            var node=JsonNode.Parse(p.FreshEvidenceJson)!;
+            if(tree is null) node.AsObject().Remove("installationTree");
+            else node["installationTree"]=tree;
+            var fresh=Json(node);
+            changed=p with {FreshEvidenceJson=fresh,Proposal=p.Proposal with {FullDecodeEvidenceSha256=Raw(fresh)}};
+            Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(changed,key),b.ClaimRevision,Now));
+            Assert.Equal("running",db.Store.Get(b.Command.JobId).State.Status);
+        }
+        Assert.Equal("candidate-completed",db.Store.AcceptTerminalReceipt(SignedJson(p,key),b.ClaimRevision,Now).State.Status);
     }
 
     [Fact]
