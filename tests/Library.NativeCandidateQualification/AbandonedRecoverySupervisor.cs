@@ -16,6 +16,9 @@ public static class AbandonedRecoverySupervisor
 {
     const string Algorithm="reviewed-pps-abandoned-supervised-observation-v1";
     const string ChildName="run-reviewed-pps-abandoned-verification.ps1";
+    const string CompletionAlgorithm="reviewed-pps-abandoned-staging-completion-supervised-v1";
+    const string CompletionChildName="run-reviewed-pps-abandoned-completion.ps1";
+    const string CompletionSupervisorName="run-reviewed-pps-abandoned-completion-supervised.ps1";
     const long MaxStdout=2L<<20,MaxStderr=256L<<10;
     const int MaxInput=524288;
     static void Require([DoesNotReturnIf(false)] bool pass,string message)
@@ -85,6 +88,41 @@ public static class AbandonedRecoverySupervisor
             False(value,"terminalReceiptEligible")&&False(value,"executable")&&False(value,"archiveEligible"),
             "exact approved recovery envelope and provenance differ");
     }
+    static void MatchCompletionApproval(JsonElement value,string[] approvals,bool reconcile)
+    {
+        string[] fields=["invocationSha256","reviewSha256","historicalInvocationSha256","historicalCommandSha256","sourceProofSha256","candidateSha256","approvedRecoveryEvidenceSha256"];
+        Require(fields.Select(f=>Text(value,f)).SequenceEqual(approvals)&&
+            Text(value,"algorithm")==AbandonedReviewedPpsCompletionPolicy.Algorithm&&
+            Text(value,"sourceCommit")==QualificationProvenance.Commit&&Text(value,"tree")==QualificationProvenance.Tree&&
+            value.GetProperty("reconcile").GetBoolean()==reconcile&&
+            False(value,"terminalReceiptEligible")&&False(value,"executable")&&False(value,"archiveEligible"),
+            "exact approved staging-completion envelope, provenance or reconcile disposition differs");
+    }
+
+    static string ValidateActualCompletion(byte[] bytes,JsonElement preview,string[] approvals,bool reconcile,
+        AbandonedReviewedPpsCompletionHarness.Invocation input)
+    {
+        using var doc=JsonDocument.Parse(bytes,new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=64});
+        var root=doc.RootElement;
+        MatchCompletionApproval(root,approvals,reconcile);
+        Require(Text(root,"invocationBytesSha256")==Text(preview,"invocationBytesSha256"),"child completion invocation bytes differ");
+        var resultElement=root.GetProperty("result");string resultSha=Text(root,"resultSha256");
+        ExecutionContract.Hash(resultSha);
+        var strict=new JsonSerializerOptions(ExecutionContract.Json){
+            PropertyNameCaseInsensitive=false,UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+            AllowDuplicateProperties=false,MaxDepth=64};
+        var result=resultElement.Deserialize<AbandonedReviewedPpsCompletionEvidence>(strict)
+            ??throw new IOException("Missing actual recovered staging result.");
+        Require(ExecutionContract.Serialize(result)==resultElement.GetRawText()&&
+            AbandonedReviewedPpsCompletionPolicy.ValidateResultStructure(input.Review,input.Recovery,result,approvals[1])==resultSha&&
+            result.ApprovedRecoveryEvidenceSha256==approvals[6]&&result.SourceProofSha256==approvals[4]&&
+            result.HistoricalCandidate.Sha256==approvals[5]&&result.FinalCandidate.Sha256==approvals[5]&&
+            result.Review.RecoveryReview.HistoricalInvocationSha256==approvals[2]&&result.Review.RecoveryReview.HistoricalCommandSha256==approvals[3]&&
+            result.FullDecodePerformed&&!result.TerminalReceiptEligible&&!result.Executable&&!result.ArchiveEligible,
+            "actual staged completion evidence or authority changed");
+        return resultSha;
+    }
+
     // The evidence is never authoritative outside this read-only verification
     // contract. Re-validate all immutable typed bindings independently of the
     // exit code, including the exact review, historical intent, source/output
@@ -180,9 +218,23 @@ public static class AbandonedRecoverySupervisor
             [approvedInvocationSha256,approvedReviewSha256,approvedHistoricalInvocationSha256,approvedHistoricalCommandSha256,
             approvedSourceProofSha256,approvedCandidateSha256]).GetAwaiter().GetResult();
     }
-    static async Task<string> RunAsync(string packageRoot,string invocationPath,string evidenceDirectory,string manifestSha,string[] approvals)
+    public static string RunCompletion(string packageRoot,string invocationPath,string evidenceDirectory,string approvedManifestSha256,
+        string approvedInvocationSha256,string approvedReviewSha256,string approvedHistoricalInvocationSha256,
+        string approvedHistoricalCommandSha256,string approvedSourceProofSha256,string approvedCandidateSha256,
+        string approvedRecoveryEvidenceSha256,bool reconcile)
+    {
+        return RunAsync(packageRoot,invocationPath,evidenceDirectory,approvedManifestSha256,
+            [approvedInvocationSha256,approvedReviewSha256,approvedHistoricalInvocationSha256,approvedHistoricalCommandSha256,
+                approvedSourceProofSha256,approvedCandidateSha256,approvedRecoveryEvidenceSha256],
+            completion:true,reconcile:reconcile).GetAwaiter().GetResult();
+    }
+    static async Task<string> RunAsync(string packageRoot,string invocationPath,string evidenceDirectory,string manifestSha,string[] approvals,
+        bool completion=false,bool reconcile=false)
     {
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Windows x64 required");
+        Require(approvals.Length==(completion?7:6)&&(!reconcile||completion),"exact fixed supervisor scope required");
+        string algorithm=completion?CompletionAlgorithm:Algorithm;
+        string childName=completion?CompletionChildName:ChildName;
         ExecutionContract.Hash(manifestSha);foreach(var digest in approvals)ExecutionContract.Hash(digest);
         packageRoot=Absolute(packageRoot);invocationPath=Absolute(invocationPath);evidenceDirectory=Absolute(evidenceDirectory);
         using var package=new Scope(packageRoot);using var invocationScope=new Scope(Path.GetDirectoryName(invocationPath)!);
@@ -190,10 +242,22 @@ public static class AbandonedRecoverySupervisor
         Require(!Directory.EnumerateFileSystemEntries(evidence.Root).Any(),"fresh empty evidence directory required");
         using var inv=invocationScope.Read(Path.GetFileName(invocationPath));var invocationObservation=WindowsPublication.Observe(inv,true);
         var invBytes=Read(inv,MaxInput);string rawSha=HashBytes(invBytes);
-        using var preview=JsonDocument.Parse(AbandonedReviewedPpsRecoveryHarness.ShowDigest(invocationPath));
-        var p=preview.RootElement;MatchApproval(p,approvals);
+        using var preview=JsonDocument.Parse(completion?AbandonedReviewedPpsCompletionHarness.ShowDigest(invocationPath,reconcile):
+            AbandonedReviewedPpsRecoveryHarness.ShowDigest(invocationPath));
+        var p=preview.RootElement;
+        AbandonedReviewedPpsCompletionHarness.Invocation? completionInput=null;
+        if(completion)
+        {
+            MatchCompletionApproval(p,approvals,reconcile);
+            completionInput=JsonSerializer.Deserialize<AbandonedReviewedPpsCompletionHarness.Invocation>(invBytes,ExecutionContract.Json)
+                ??throw new IOException("Missing approved completion request.");
+        }
+        else MatchApproval(p,approvals);
         Require(Text(p,"invocationBytesSha256")==rawSha,"approved invocation bytes differ");
+        string ValidatePinnedOutput(byte[] output)=>completion?
+            ValidateActualCompletion(output,p,approvals,reconcile,completionInput!):ValidateActualEvidence(output,p,approvals);
         var config=p.GetProperty("configuration");var reviewed=p.GetProperty("review");
+        if(completion)reviewed=reviewed.GetProperty("recoveryReview");
         // Ensure evidence writes cannot land inside any media, worker, tools,
         // invocation or package path, including aliases to the same NTFS volume.
         var paths=config.GetProperty("roots").EnumerateArray().Select(x=>Text(x,"path"))
@@ -212,7 +276,8 @@ public static class AbandonedRecoverySupervisor
         var m=manifestDoc.RootElement;
         Require(Text(m,"source_commit")==QualificationProvenance.Commit&&Text(m,"git_tree")==QualificationProvenance.Tree,
             "approved manifest provenance differs");
-        string[] names=[ChildName,"run-reviewed-pps-abandoned-supervised.ps1","Rf20Harness.dll","Library.Companion.dll","Library.Execution.dll"];
+        string[] names=[childName,completion?CompletionSupervisorName:"run-reviewed-pps-abandoned-supervised.ps1",
+            "Rf20Harness.dll","Library.Companion.dll","Library.Execution.dll"];
         var pins=new List<(string Name,FileStream File,FileObservation Observation,string Sha)>();
         try
         {
@@ -245,26 +310,40 @@ public static class AbandonedRecoverySupervisor
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
                 WorkingDirectory=evidence.Root
             };
-            foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",package.Resolve(ChildName),"-InvocationJson",invocationPath,
+            foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",package.Resolve(childName),"-InvocationJson",invocationPath,
                 "-ApprovedInvocationSha256",approvals[0],"-ApprovedReviewSha256",approvals[1],
                 "-ApprovedHistoricalInvocationSha256",approvals[2],"-ApprovedHistoricalCommandSha256",approvals[3],
                 "-ApprovedSourceProofSha256",approvals[4],"-ApprovedCandidateSha256",approvals[5]})
                 psi.ArgumentList.Add(arg);
+            if(completion)
+            {
+                psi.ArgumentList.Add("-ApprovedRecoveryEvidenceSha256");psi.ArgumentList.Add(approvals[6]);
+                if(reconcile)psi.ArgumentList.Add("-Reconcile");
+            }
             // The launch marker is written before spawning. A missing exit
             // marker, even if logs look promising, is not successful proof.
             using var stdout=Log(evidence,"stdout.json");using var stderr=Log(evidence,"stderr.log");
             var initialOut=WindowsPublication.Observe(stdout,true);var initialErr=WindowsPublication.Observe(stderr,true);
-            WriteNew(evidence,"launch.json",new{algorithm=Algorithm,startedUtc=DateTimeOffset.UtcNow,
+            var launchRecord=new{algorithm,startedUtc=DateTimeOffset.UtcNow,
                 sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,manifestSha256=manifestSha,
                 invocationBytesSha256=rawSha,invocationSha256=approvals[0],reviewSha256=approvals[1],
                 historicalInvocationSha256=approvals[2],historicalCommandSha256=approvals[3],
                 sourceProofSha256=approvals[4],candidateSha256=approvals[5],supervisorProcessId=Environment.ProcessId,
                 packageMembers=pins.Select(x=>new{name=x.Name,sha256=x.Sha}).ToArray(),
-                terminalReceiptEligible=false,executable=false,archiveEligible=false});
+                terminalReceiptEligible=false,executable=false,archiveEligible=false};
+            if(completion)
+            {
+                // Separate, durable immutable scope; the historical read-only
+                // supervisor's launch envelope stays byte-shape compatible.
+                WriteNew(evidence,"completion-approval.json",new{algorithm,reconcile,
+                    approvedRecoveryEvidenceSha256=approvals[6],invocationSha256=approvals[0],
+                    terminalReceiptEligible=false,executable=false,archiveEligible=false});
+            }
+            WriteNew(evidence,"launch.json",launchRecord);
             using var child=Process.Start(psi)??throw new IOException("Fixed recovery child process unavailable.");
             try
             {
-                WriteNew(evidence,"child.json",new{algorithm=Algorithm,childProcessId=child.Id,startedUtc=DateTimeOffset.UtcNow,
+                WriteNew(evidence,"child.json",new{algorithm,childProcessId=child.Id,startedUtc=DateTimeOffset.UtcNow,
                     invocationSha256=approvals[0],terminalReceiptEligible=false,executable=false,archiveEligible=false});
             }
             catch
@@ -296,8 +375,8 @@ public static class AbandonedRecoverySupervisor
                 {
                     // All child pumps are drained and the original log handles
                     // still deny write/delete. Parse these very same bytes.
-                    evidenceSha=ValidateActualEvidence(Read(stdout,(int)MaxStdout),p,approvals);
-                    completed=true;category="readonly-proof-observed";
+                    evidenceSha=ValidatePinnedOutput(Read(stdout,(int)MaxStdout));
+                    completed=true;category=completion?"recovered-staging-completion-observed":"readonly-proof-observed";
                 }
             }
             catch(Exception e) when(e is IOException or OperationCanceledException or JsonException or InvalidOperationException or ArgumentException)
@@ -334,11 +413,15 @@ public static class AbandonedRecoverySupervisor
             if(completed)
             {
                 // Revalidate the exact same pinned bytes used for the marker.
-                Require(ValidateActualEvidence(Read(stdout,(int)MaxStdout),p,approvals)==evidenceSha,"pinned result evidence changed");
+                Require(ValidatePinnedOutput(Read(stdout,(int)MaxStdout))==evidenceSha,"pinned result evidence changed");
                 CheckPins();
             }
             CheckFinalLogs();
-            var receipt=new{algorithm=Algorithm,completed,category,observedExitCode=exitCode,observedUtc=DateTimeOffset.UtcNow,
+            object receipt=completion?new{algorithm,completed,category,reconcile,observedExitCode=exitCode,observedUtc=DateTimeOffset.UtcNow,
+                childProcessId=child.Id,invocationSha256=approvals[0],reviewSha256=approvals[1],approvedRecoveryEvidenceSha256=approvals[6],
+                stdoutBytes=finalOut.Bytes,stdoutSha256=finalOutSha,stderrBytes=finalErr.Bytes,stderrSha256=finalErrSha,
+                recoveredStagingResultSha256=completed?evidenceSha:null,terminalReceiptEligible=false,executable=false,archiveEligible=false}:
+                new{algorithm,completed,category,observedExitCode=exitCode,observedUtc=DateTimeOffset.UtcNow,
                 childProcessId=child.Id,invocationSha256=approvals[0],reviewSha256=approvals[1],
                 stdoutBytes=finalOut.Bytes,stdoutSha256=finalOutSha,stderrBytes=finalErr.Bytes,stderrSha256=finalErrSha,
                 recoveryEvidenceSha256=completed?evidenceSha:null,terminalReceiptEligible=false,executable=false,archiveEligible=false};
