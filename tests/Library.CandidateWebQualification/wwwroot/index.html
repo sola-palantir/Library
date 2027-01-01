@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Library · Candidate qualification</title>
+  <link rel="stylesheet" href="/qualification.css">
+  <script type="module" src="/qualification.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#jobs">Skip to candidate jobs</a>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">L</span><div><strong>Library</strong><span>Qualification lab</span></div></div>
+    <span class="isolation-badge">TEST ONLY · LOOPBACK</span>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <div class="eyebrow">Protected candidate workflow</div>
+        <h1>Encoding queue</h1>
+        <p id="mode-label">Connecting to the isolated qualification fixture…</p>
+      </div>
+      <div class="mode-panel">
+        <span id="mode-badge" class="mode-badge">Loading</span>
+        <span id="connection" class="connection" role="status">Connecting</span>
+        <button id="refresh" type="button" aria-label="Refresh qualification state">Refresh</button>
+      </div>
+    </section>
+    <aside id="mode-notice" class="notice" aria-label="Qualification restrictions">
+      <strong>Isolated qualification only.</strong> No production encoding, source changes, catalog import, or archive authorization.
+    </aside>
+    <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+    <section id="summary" class="summary" aria-label="Queue summary"></section>
+    <section id="jobs" aria-labelledby="job-heading">
+      <div class="section-head"><h2 id="job-heading">Candidate jobs</h2><span id="job-count" class="muted"></span></div>
+      <div id="job-list" class="job-list"><p class="empty">Loading qualification state…</p></div>
+    </section>
+  </main>
+  <footer>Local qualification surface · Candidate evidence never grants permission to replace, delete, or archive source media.</footer>
+</body>
+</html>
