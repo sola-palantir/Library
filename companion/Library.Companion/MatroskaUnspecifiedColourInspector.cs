@@ -77,6 +77,26 @@ internal static class MatroskaUnspecifiedColourInspector
         finally { pinned.Position = before; }
     }
 
+    // V2 is an explicitly selected, offline proof path, not a relaxation
+    // of the established v1 inspector. Raw configuration is returned only
+    // internally so the pinned Annex-B scanner can seed the identical state.
+    internal static (MatroskaColourProof Container, AvcReviewedPpsEvidence PpsEvidence,
+        byte[] BaselineSps, byte[] BaselinePps) InspectReviewedPps(Stream pinned, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(pinned);
+        if (!pinned.CanRead || !pinned.CanSeek || pinned.Length <= 0 || pinned.Length > MaximumFile)
+            throw new IOException("A bounded, seekable, finalized reviewed-PPS Matroska source is required.");
+        var before = pinned.Position;
+        try
+        {
+            pinned.Position = 0;
+            using var parser = new Parser(pinned, cancellation, hevc: false, reviewedPps: true);
+            var container = parser.Inspect();
+            return (container, parser.ReviewedPpsEvidence(), parser.BaselineSps(), parser.BaselinePps());
+        }
+        finally { pinned.Position = before; }
+    }
+
     private readonly record struct Element(uint Id, long Start, long Data, long End)
     {
         public long Length => End - Data;
@@ -85,7 +105,7 @@ internal static class MatroskaUnspecifiedColourInspector
     private sealed record Track(long Number, ulong Uid, ulong Type, string Codec,
         byte[]? Private, int Width, int Height, string Range, string Triplet);
 
-    private sealed class Parser(Stream stream, CancellationToken cancellation, bool hevc) : IDisposable
+    private sealed class Parser(Stream stream, CancellationToken cancellation, bool hevc, bool reviewedPps = false) : IDisposable
     {
         private readonly IncrementalHash metadata = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private readonly IncrementalHash payloads = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -93,7 +113,12 @@ internal static class MatroskaUnspecifiedColourInspector
         private readonly IncrementalHash blockHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private readonly IncrementalHash nalHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private readonly byte[] payloadBuffer = new byte[65536];
-        private (string Sps, string Pps, int NaluLength) avcConfig;
+        private (string Sps, string Pps, int NaluLength, byte[]? RawSps, byte[]? RawPps) avcConfig;
+        private AvcReviewedPpsTracker? ppsTracker;
+        public AvcReviewedPpsEvidence ReviewedPpsEvidence() =>
+            (ppsTracker ?? throw Refuse("reviewed PPS baseline unavailable.")).Complete();
+        public byte[] BaselineSps() => (avcConfig.RawSps ?? throw Refuse("reviewed SPS baseline unavailable.")).ToArray();
+        public byte[] BaselinePps() => (avcConfig.RawPps ?? throw Refuse("reviewed PPS baseline unavailable.")).ToArray();
         private string vpsHash = "";
         public string VpsHash => vpsHash;
         public string ChromaSitingEvidence { get; private set; } = "absent";
@@ -111,7 +136,7 @@ internal static class MatroskaUnspecifiedColourInspector
         public void Dispose()
         {
             metadata.Dispose(); payloads.Dispose(); nonConfig.Dispose();
-            blockHash.Dispose(); nalHash.Dispose();
+            blockHash.Dispose(); nalHash.Dispose(); ppsTracker?.Dispose();
         }
 
         private static IOException Refuse(string message) => new("Matroska colour proof refused: " + message);
@@ -266,7 +291,7 @@ internal static class MatroskaUnspecifiedColourInspector
                 throw Refuse("incomplete finalized single-video source.");
             var track = videoTrack;
             var config = track.Private ?? throw Refuse("missing AVC codec configuration.");
-            var (sps, pps, naluLength) = avcConfig;
+            var (sps, pps, naluLength, _, _) = avcConfig;
             if (videoPayloadBytes <= 0 || nonConfigNals <= 0) throw Refuse("missing AVC video payload evidence.");
             return new(track.Number, track.Uid, track.Codec, Hash(config), sps, pps, naluLength,
                 track.Width, track.Height, track.Range, track.Triplet, Convert.ToHexStringLower(metadata.GetHashAndReset()),
@@ -370,9 +395,14 @@ internal static class MatroskaUnspecifiedColourInspector
                     {
                         var hvcC = HevcConfiguration(configuration);
                         vpsHash = hvcC.Vps;
-                        avcConfig = (hvcC.Sps, hvcC.Pps, hvcC.NaluLength);
+                        avcConfig = (hvcC.Sps, hvcC.Pps, hvcC.NaluLength, null, null);
                     }
-                    else avcConfig = AvcConfiguration(configuration);
+                    else
+                    {
+                        avcConfig = AvcConfiguration(configuration, reviewedPps);
+                        if (reviewedPps) ppsTracker = new AvcReviewedPpsTracker(avcConfig.RawPps ??
+                            throw Refuse("missing reviewed PPS baseline."));
+                    }
                 }
             }
             if (videoTrack is null) throw Refuse(hevc ? "no HEVC video track." : "no AVC video track.");
@@ -646,6 +676,19 @@ internal static class MatroskaUnspecifiedColourInspector
                             type = bytes[0] & 0x1F;
                             if ((bytes[0] & 0x80) != 0 || type is not (1 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12))
                                 throw Refuse("unsupported AVC NAL header.");
+                            if (ppsTracker is not null)
+                            {
+                                if (type == 8)
+                                {
+                                    // PPS records are independently bounded, and
+                                    // never allocate a frame-sized buffer.
+                                    if (length > payloadBuffer.Length)
+                                        throw Refuse("reviewed PPS exceeds bounded raw NAL buffer.");
+                                    ppsTracker.ObservePps(bytes);
+                                }
+                                else if (type is 1 or 5)
+                                    ppsTracker.ObserveVcl(bytes[..Math.Min(bytes.Length, 64)]);
+                            }
                         }
                     }
                     blockHash.AppendData(bytes);
@@ -658,7 +701,7 @@ internal static class MatroskaUnspecifiedColourInspector
                     var expected = hevc
                         ? type switch { 32 => vpsHash, 33 => avcConfig.Sps, _ => avcConfig.Pps }
                         : type == 7 ? avcConfig.Sps : avcConfig.Pps;
-                    if (digest != expected)
+                    if ((hevc || type == 7 || !reviewedPps) && digest != expected)
                         throw Refuse(hevc ? "in-band HEVC configuration NAL differs from hvcC." : "in-band AVC configuration NAL differs from avcC.");
                 }
                 else
@@ -802,7 +845,7 @@ internal static class MatroskaUnspecifiedColourInspector
     // Strict, bounded AVCDecoderConfigurationRecord (avcC). This validates the
     // framing and captures full raw NAL hashes; the independent AVC scanner
     // parses SPS/PPS syntax and proves their exact in-band correspondence.
-    private static (string Sps, string Pps, int NaluLength) AvcConfiguration(byte[] bytes)
+    private static (string Sps, string Pps, int NaluLength, byte[]? RawSps, byte[]? RawPps) AvcConfiguration(byte[] bytes, bool captureBaseline)
     {
         if (bytes.Length < 11 || bytes[0] != 1 || bytes[1] is not (66 or 77 or 88 or 100) ||
             (bytes[4] & 0xFC) != 0xFC || (bytes[4] & 3) == 2 || bytes[5] != 0xE1)
@@ -831,6 +874,6 @@ internal static class MatroskaUnspecifiedColourInspector
                 bytes[offset + 1] != 0xF8 || bytes[offset + 2] != 0xF8 || bytes[offset + 3] != 0)
                 throw new IOException("Matroska colour proof refused: unsupported AVC configuration extension.");
         }
-        return (Hash(sps), Hash(pps), (bytes[4] & 3) + 1);
+        return (Hash(sps), Hash(pps), (bytes[4] & 3) + 1, captureBaseline ? sps.ToArray() : null, captureBaseline ? pps.ToArray() : null);
     }
 }

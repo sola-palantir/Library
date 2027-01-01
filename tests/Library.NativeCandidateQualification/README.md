@@ -103,3 +103,29 @@ pwsh -NoProfile -File .\run-hevc-proof.ps1 -TestParent 'C:\isolated-existing-NTF
 ```
 
 The harness creates one invented 1080p AVC source with silent PCM, an invented forced SRT cue and two chapters, then bounded HEVC output fixtures using pinned FFmpeg/x265. It validates the valid output and rejects fabricated BT.709, full range, missing chapters, absent approval, altered source-proof SHA and altered output SHA. Direct parser tests cover unknown/malformed SEI, HDR10+ registered payloads, Dolby Vision/unknown NALs and malformed container metadata. Generated media remains in the unique isolated test directory for controlled cleanup, not production storage. No existing source is used, and no candidate-worker execution, archive eligibility, publication, catalog, Plex or UI/API activation is implemented.
+
+### Explicit reviewed-PPS v2 source proof
+
+```powershell
+pwsh -NoProfile -File .\run-avc-reviewed-pps-proof.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools'
+```
+
+Invented-only dynamic-PPS test. Two generated AVC segments have identical SPS,
+different legal weighted prediction PPS values, then are remuxed with silent PCM
+and SRT. If the invented CRC-free remux has the exact unique left-siting Colour
+pair, a separate same-size fixture copy sets its two fields to unspecified;
+original remux and encoded bytes remain untouched. V1 must refuse; explicit v2
+must prove both variants, one ordered change and 48 identical active VCL states.
+No source path input, encode worker or stage publication is enabled.
+
+For a separately authorized local read-only source review, use the same bounded
+invocation JSON shape as v1 but a **different v2 invocation approval**:
+
+```powershell
+pwsh -NoProfile -File .\run-avc-reviewed-pps-readonly-proof.ps1 -InvocationJson 'C:\isolated\review.json' -ShowDigest
+pwsh -NoProfile -File .\run-avc-reviewed-pps-readonly-proof.ps1 -InvocationJson 'C:\isolated\review.json' -ApprovedInvocationSha256 '<exact-v2-digest>'
+```
+
+The digest includes the explicit v2 algorithm; a v1 approval cannot authorize
+this path. It opens the exact approved source read-only only; no output or
+candidate approval. Verify exact artifact and generated qualification first.

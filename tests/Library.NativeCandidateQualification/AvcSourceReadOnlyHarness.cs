@@ -33,6 +33,32 @@ public static class AvcSourceReadOnlyHarness
     public static string ReviewDigest(string invocationPath) => Digest(Read(invocationPath));
     public static string Run(string invocationPath, string approvedInvocationSha256) =>
         RunAsync(invocationPath, approvedInvocationSha256).GetAwaiter().GetResult();
+    // A distinct v2 invocation combines the exact v1 source/root/tool review with
+    // a fixed algorithm identity; existing v1 digest and execution stay unchanged.
+    const string ReviewedPpsAlgorithm = "avc-unspecified-colour-reviewed-pps-whole-title-v2";
+    static string ReviewedPpsDigest(Invocation value) =>
+        DerivedMedia.Digest(ExecutionContract.Serialize(new { algorithm = ReviewedPpsAlgorithm, invocation = value }));
+    public static string ReviewedPpsReviewDigest(string invocationPath) => ReviewedPpsDigest(Read(invocationPath));
+    public static string RunReviewedPps(string invocationPath, string approvedInvocationSha256) =>
+        RunReviewedPpsAsync(invocationPath, approvedInvocationSha256).GetAwaiter().GetResult();
+    static async Task<string> RunReviewedPpsAsync(string invocationPath, string approvedInvocationSha256)
+    {
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException("Windows x64 only.");
+        var invocation = Read(invocationPath); ExecutionContract.Hash(approvedInvocationSha256);
+        if (ReviewedPpsDigest(invocation) != approvedInvocationSha256)
+            throw new IOException("Exact source/root/tool and reviewed-PPS v2 invocation approval differs.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromHours(12));
+        var inspector = new WindowsAvcUnspecifiedSourceInspector(invocation.Configuration, invocation.ToolsRoot);
+        var review = new AvcReviewedPpsSourceReview(invocation.Review, ReviewedPpsAlgorithm);
+        var proof = await inspector.InspectReviewedPpsAsync(review,
+            new HashSet<string>(StringComparer.Ordinal) { DerivedMedia.Digest(ExecutionContract.Serialize(review)) }, deadline.Token);
+        return ExecutionContract.Serialize(new {
+            scope = "read-only reviewed-PPS v2 source proof; not a candidate execution approval",
+            sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree,
+            invocationSha256 = approvedInvocationSha256, proofSha256 = DerivedMedia.Digest(ExecutionContract.Serialize(proof)),
+            proof, executable = false, archiveEligible = false
+        });
+    }
     static async Task<string> RunAsync(string invocationPath, string approvedInvocationSha256)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException("Windows x64 only.");

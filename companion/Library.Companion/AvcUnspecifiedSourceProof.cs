@@ -14,6 +14,12 @@ public record AvcUnspecifiedSourceProof(string Algorithm, string ReviewSha256, W
     int VideoStreamIndex, SelectedStream[] SelectedStreams, int StreamCount, string SampleAspectRatio,
     MatroskaColourProof Container, AvcBitstreamProof Bitstream, AvcVideoPacketProof VideoPackets,
     AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets);
+// Explicit, independently approved v2 read-only review. It can never supply a
+// v1 candidate plan; the v1 proof shape and default policy remain unchanged.
+public record AvcReviewedPpsSourceReview(AvcUnspecifiedSourceReview Review, string Algorithm);
+public record AvcReviewedPpsSourceProof(string Algorithm, string ReviewSha256, AvcUnspecifiedSourceProof Core,
+    AvcReviewedPpsEvidence ContainerPps, AvcReviewedPpsEvidence AnnexBPps,
+    bool Executable = false, bool ArchiveEligible = false);
 public record AvcUnspecifiedCandidateRequest(AvcUnspecifiedSourceReview Review, string ProofSha256,
     string Profile, string JobId, string TargetRootId, bool ConfirmFullTitle);
 public record AvcUnspecifiedCandidatePlan(string CommandSha256, string ProofSha256, string Profile,
@@ -24,6 +30,7 @@ public record AvcUnspecifiedCandidatePlan(string CommandSha256, string ProofSha2
 internal static class AvcUnspecifiedProofPolicy
 {
     internal const string Algorithm = "avc-unspecified-colour-whole-title-v1";
+    internal const string ReviewedPpsAlgorithm = "avc-unspecified-colour-reviewed-pps-whole-title-v2";
     // These are explicit planned candidate identities, NOT recognized by the
     // existing native encoder. Separate output-parser qualification is required.
     internal const string CpuPreview = "protected-proof-bound-avc-unspecified-rf20-preview-v1";
@@ -112,11 +119,14 @@ internal static class AvcUnspecifiedProofPolicy
         return DerivedMedia.Select(probe, request);
     }
 
-    internal static void MatchProof(AvcUnspecifiedSourceReview review, AvcUnspecifiedSourceProof proof)
+    internal static void MatchProof(AvcUnspecifiedSourceReview review, AvcUnspecifiedSourceProof proof) =>
+        MatchProofCore(review, proof, Algorithm);
+
+    private static void MatchProofCore(AvcUnspecifiedSourceReview review, AvcUnspecifiedSourceProof proof, string algorithm)
     {
         ValidateReview(review);
         if (proof is null || proof.Source != review.Source || proof.ReviewSha256 != Digest(review) ||
-            proof.Algorithm != Algorithm || proof.FfmpegSha256 != NativeMediaProcessor.FfmpegSha256 ||
+            proof.Algorithm != algorithm || proof.FfmpegSha256 != NativeMediaProcessor.FfmpegSha256 ||
             proof.FfprobeSha256 != NativeMediaProcessor.FfprobeSha256 || proof.SelectedStreams is null ||
             proof.Container is null || proof.Bitstream is null || proof.VideoPackets is null || proof.Frames is null || proof.CopiedPackets is null ||
             proof.StreamCount != proof.Container.TrackCount || proof.StreamCount is < 1 or > 256 ||
@@ -153,6 +163,32 @@ internal static class AvcUnspecifiedProofPolicy
             proof.Container.NonConfigNalSha256, proof.Bitstream.NonConfigNalSha256, proof.Frames.RawSha256, proof.Frames.SemanticSha256 })
             ExecutionContract.Hash(digest);
         foreach (var proofPacket in proof.CopiedPackets) ExecutionContract.Hash(proofPacket.Sha256);
+    }
+
+    internal static void ValidateReviewedPpsReview(AvcReviewedPpsSourceReview review, IReadOnlySet<string> approvals)
+    {
+        if (review is null || review.Algorithm != ReviewedPpsAlgorithm || !approvals.Contains(Digest(review)))
+            throw new IOException("Exact locally approved reviewed-PPS v2 source review required.");
+        ValidateReview(review.Review);
+    }
+
+    internal static void MatchReviewedPpsProof(AvcReviewedPpsSourceReview review, AvcReviewedPpsSourceProof proof,
+        IReadOnlySet<string> approvals)
+    {
+        ValidateReviewedPpsReview(review, approvals);
+        if (proof is null || proof.Algorithm != ReviewedPpsAlgorithm || proof.ReviewSha256 != Digest(review) ||
+            proof.Core is null || proof.ContainerPps is null || proof.AnnexBPps is null || proof.Executable || proof.ArchiveEligible)
+            throw new IOException("Incomplete non-executable reviewed-PPS v2 proof.");
+        MatchProofCore(review.Review, proof.Core, ReviewedPpsAlgorithm);
+        var p = proof.ContainerPps;
+        if (p != proof.AnnexBPps || p.BaselinePpsSha256 != proof.Core.Container.PpsSha256 ||
+            p.BaselinePpsSha256 != proof.Core.Bitstream.PpsSha256 ||
+            p.VariantCount is < 1 or > 104 || p.Transitions < p.VariantCount - 1 ||
+            p.Transitions > proof.Core.Bitstream.Pps || p.VclNals < proof.Core.Frames.Count ||
+            p.VclNals > proof.Core.Bitstream.NonConfigNals)
+            throw new IOException("Independent Matroska and Annex-B reviewed-PPS histories do not match.");
+        foreach (var hash in new[] { p.BaselinePpsSha256, p.VariantSetSha256, p.TransitionSha256, p.ActivePpsSequenceSha256 })
+            ExecutionContract.Hash(hash);
     }
 
     internal static void ValidateCandidate(AvcUnspecifiedCandidateRequest request, IReadOnlySet<string> approvals)
@@ -216,7 +252,24 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
         var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct));
         file.Position = 0; return hash;
     }
-    public async Task<AvcUnspecifiedSourceProof> InspectAsync(AvcUnspecifiedSourceReview input, CancellationToken cancellation)
+    public async Task<AvcUnspecifiedSourceProof> InspectAsync(AvcUnspecifiedSourceReview input, CancellationToken cancellation) =>
+        (await InspectCoreAsync(input, false, cancellation)).Core;
+
+    public async Task<AvcReviewedPpsSourceProof> InspectReviewedPpsAsync(AvcReviewedPpsSourceReview input,
+        IReadOnlySet<string> approvedReviewDigests, CancellationToken cancellation)
+    {
+        var review = JsonSerializer.Deserialize<AvcReviewedPpsSourceReview>(ExecutionContract.Serialize(input), ExecutionContract.Json)!;
+        var approvals = approvedReviewDigests.ToHashSet(StringComparer.Ordinal);
+        AvcUnspecifiedProofPolicy.ValidateReviewedPpsReview(review, approvals);
+        var result = await InspectCoreAsync(review.Review, true, cancellation);
+        var proof = new AvcReviewedPpsSourceProof(AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm,
+            AvcUnspecifiedProofPolicy.Digest(review), result.Core, result.ContainerPps!, result.AnnexBPps!);
+        AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(review, proof, approvals);
+        return proof;
+    }
+
+    private async Task<(AvcUnspecifiedSourceProof Core, AvcReviewedPpsEvidence? ContainerPps, AvcReviewedPpsEvidence? AnnexBPps)>
+        InspectCoreAsync(AvcUnspecifiedSourceReview input, bool reviewedPps, CancellationToken cancellation)
     {
         var review = JsonSerializer.Deserialize<AvcUnspecifiedSourceReview>(ExecutionContract.Serialize(input), ExecutionContract.Json)!;
         AvcUnspecifiedProofPolicy.ValidateReview(review);
@@ -240,7 +293,12 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
         using var ffmpeg = tools.Read("bin/ffmpeg.exe"); using var ffprobe = tools.Read("bin/ffprobe.exe");
         if (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256)
             throw new IOException("Only the pinned native media tools are accepted.");
-        var container = MatroskaUnspecifiedColourInspector.Inspect(original, ct);
+        MatroskaColourProof container;
+        AvcReviewedPpsEvidence? containerPps = null, annexBPps = null;
+        byte[]? baselineSps = null, baselinePps = null;
+        if (reviewedPps)
+            (container, containerPps, baselineSps, baselinePps) = MatroskaUnspecifiedColourInspector.InspectReviewedPps(original, ct);
+        else container = MatroskaUnspecifiedColourInspector.Inspect(original, ct);
         string[] ProbeArgs(string[] args) => ["-v", "error", "-max_alloc", "67108864", "-threads", "2",
             "-protocol_whitelist", "fd", "-format_whitelist", "matroska,webm", .. args];
         async Task Probe(string[] args, Stream sink, long bound)
@@ -263,13 +321,16 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
         var sar = DerivedMedia.Text(video, "sample_aspect_ratio");
 
         AvcBitstreamProof bits;
-        using (var scanner = new AvcUnspecifiedColourScanner(review.Source.Observation.Bytes))
+        using (var scanner = reviewedPps
+            ? new AvcUnspecifiedColourScanner(review.Source.Observation.Bytes, baselineSps!, baselinePps!)
+            : new AvcUnspecifiedColourScanner(review.Source.Observation.Bytes))
         {
             var result = await NativeProcess.RunAvcUnspecifiedProof(tools.Resolve("bin/ffmpeg.exe"), original, scanner,
                 review.Source.Observation.Bytes, ct);
             if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.Stderr))
                 throw new IOException(WindowsRf20CandidateWorker.NativeFailure("AVC Annex-B proof", result));
             bits = scanner.Complete();
+            if (reviewedPps) annexBPps = scanner.GetReviewedPpsEvidence();
             if (result.OutputBytes != bits.Bytes) throw new IOException("Incomplete Annex-B proof byte accounting.");
         }
         AvcFrameProof frames;
@@ -292,12 +353,13 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
             copied = copiedSink.Complete();
         }
         await CheckOriginal();
-        var proof = new AvcUnspecifiedSourceProof(AvcUnspecifiedProofPolicy.Algorithm, AvcUnspecifiedProofPolicy.Digest(review),
+        var proof = new AvcUnspecifiedSourceProof(reviewedPps ? AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm : AvcUnspecifiedProofPolicy.Algorithm,
+            AvcUnspecifiedProofPolicy.Digest(review),
             review.Source, NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256,
             AvcUnspecifiedProofPolicy.Digest(probe), streamSignature, videoIndex, selected, probe.GetProperty("streams").GetArrayLength(),
             sar, container, bits, packets, frames, copied);
-        AvcUnspecifiedProofPolicy.MatchProof(review, proof);
-        return proof;
+        if (!reviewedPps) AvcUnspecifiedProofPolicy.MatchProof(review, proof);
+        return (proof, containerPps, annexBPps);
     }
 
     public async Task<AvcUnspecifiedCandidatePlan> PrepareCandidateAsync(AvcUnspecifiedCandidateRequest input,
