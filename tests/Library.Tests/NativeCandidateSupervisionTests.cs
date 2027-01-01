@@ -141,6 +141,23 @@ public sealed class NativeCandidateSupervisionTests
     }
 
     [Fact]
+    public void FreshApprovalForOptionalEditorialClockIsQualifiedOnlyWithExactGpuProfile()
+    {
+        var gpu = Create(Gpu);
+        var optional = gpu.Command with { SourceReview = gpu.Command.SourceReview with
+            { EditorialClockPolicy = ReviewedPpsCandidateContract.OptionalEditorialClockPolicy } };
+        var approvedGpu = WithCommand(gpu, optional);
+        Assert.Equal("running", Claim(approvedGpu, Admit(approvedGpu)).Status);
+        var cpu = WithCommand(Create(Cpu), optional with { Profile = Cpu });
+        // Even a freshly constructed exact digest and valid trusted grant cannot
+        // extend qualification to the CPU optional editorial-clock combination.
+        Assert.Equal(NativeCandidateSupervision.Digest(cpu.Command), cpu.Approval.CommandSha256);
+        ReviewedPpsCandidateContract.Validate(cpu.Command); // legacy shape unchanged
+        Refuses(() => Validate(cpu));
+        Refuses(() => Admit(cpu));
+    }
+
+    [Fact]
     public void OnlyWholeTitlePinnedNativeProofOfHdrAbsenceCanAuthorizeEitherProfile()
     {
         foreach(var profile in new[]{Cpu,Gpu})

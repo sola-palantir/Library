@@ -64,6 +64,9 @@ public static class NativeCandidateSupervision
         ArgumentNullException.ThrowIfNull(grant);
         ArgumentNullException.ThrowIfNull(approval);
         ReviewedPpsCandidateContract.Validate(command);
+        Require(command.SourceReview.EditorialClockPolicy is null ||
+            command.Profile == ReviewedPpsCandidateContract.Gpu,
+            "optional editorial clock omission is qualified only for the exact GPU profile");
         var source = command.SourceReview.Review.Source;
         Require(Id(command.JobId) && Root(source.RootId) && Root(command.TargetRootId) &&
             !string.Equals(source.RootId, command.TargetRootId, StringComparison.OrdinalIgnoreCase) &&
