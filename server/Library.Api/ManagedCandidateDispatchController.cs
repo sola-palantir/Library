@@ -124,21 +124,21 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
             "One exact durable approved strict-profile claim required.");
         store.ValidateReceiptChallengeClaim(binding,DateTimeOffset.UtcNow);
         started=true;
-        var progress=new List<NativeCandidateProgress>();
+        var progress=new NativeCandidateProgressHistory(binding.Command.SourceReview.Review.Source.Observation.Bytes);
         try
         {
             await channel.SendAsync("start",new DispatchStart(binding,commandSha,invocationSha),ct);
             while(true)
             {
                 var frame=await ReadUntilStopAsync(store,claim,ct);
-                if(frame is null)return(null,progress.ToArray());
+                if(frame is null)return(null,progress.Snapshot());
                 if(frame.Kind=="progress")
                 {
                     var p=frame.Read<NativeCandidateProgress>();
-                    Require(progress.Count<1024,"Bounded native progress count exceeded.");
+                    progress.ValidateNext(p);
                     var row=store.ReportProgress(claim.JobId,claim.ClaimId,claim.WorkerId,p,DateTimeOffset.UtcNow);
                     Require(row.Progress==p&&row.State.Status is "running" or "cancel-requested","Unexpected durable worker progress.");
-                    progress.Add(p);
+                    progress.Append(p);
                     var control=row.State.Status=="cancel-requested"?ManagedDispatchControl.Cancel:
                         localControl?.Invoke(row)??ManagedDispatchControl.Continue;
                     Require(control is ManagedDispatchControl.Continue or ManagedDispatchControl.Cancel or ManagedDispatchControl.Disconnect,
@@ -148,18 +148,18 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
                         if(control==ManagedDispatchControl.Cancel&&row.State.Status=="running")
                             store.Control(claim.JobId,row.State.Revision,"cancel",DateTimeOffset.UtcNow);
                         await StopClaimAsync(store,claim,control,null,ct);
-                        return(null,progress.ToArray());
+                        return(null,progress.Snapshot());
                     }
                 }
                 else if(frame.Kind=="result")
                 {
                     if(store.Get(claim.JobId).State.Status=="cancel-requested")
-                    {await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,null,ct);return(null,progress.ToArray());}
-                    Require(progress.Count>=2&&progress[^1].Phase=="candidate-ready"&&
+                    {await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,null,ct);return(null,progress.Snapshot());}
+                    Require(progress.Count>=2&&progress.Last?.Phase=="candidate-ready"&&
                         store.Get(claim.JobId).State.Status=="running","Unexpected native result before verified observations or after stop.");
                     var result=frame.Read<TResult>();
                     nativeResultSha=NativeReceiptRoundtrip.Digest(result);
-                    return(result,progress.ToArray());
+                    return(result,progress.Snapshot());
                 }
                 else if(frame.Kind is "refusal" or "review")throw new IOException("Native child refused or retained candidate.");
                 else throw new IOException("Unexpected native dispatch event.");

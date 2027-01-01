@@ -413,6 +413,42 @@ public sealed class NativeCandidateQueueStoreTests
     }
 
     [Fact]
+    public void ActualPersistedProgressSurvivesFormerTransportHistoryLimitAndCanStillCancel()
+    {
+        using var db=new TempDb();var store=db.Create();var f=Create();Admit(store,f);var claim=Claim(store,f);
+        const int count=1030;
+        var history=new NativeCandidateProgressHistory(123456);
+        var first=new NativeCandidateProgress(1,"hashing-source",0,123456,0,11);
+        history.ValidateNext(first);
+        store.ReportProgress(claim.JobId,claim.ClaimId,claim.WorkerId,first,Now.AddSeconds(1));history.Append(first);
+        for(int i=2;i<=count;i++)
+        {
+            var p=new NativeCandidateProgress(i,"encoding",i,123456,4,11,i,2000,10,(2000-i)/10d);
+            history.ValidateNext(p);
+            var accepted=store.ReportProgress(claim.JobId,claim.ClaimId,claim.WorkerId,p,Now.AddSeconds(i*2));
+            Assert.Equal(p,accepted.Progress);
+            history.Append(p);
+        }
+        Assert.Equal(count,history.Count);
+        Assert.Equal(NativeCandidateProgressHistory.RetentionCapacity,history.Snapshot().Length);
+        store=db.Open();var latest=store.Get(claim.JobId);
+        Assert.Equal(history.Last,latest.Progress);
+        Assert.Equal(count+1,latest.State.Revision);
+        Assert.Null(latest.CompletedCandidate);
+        var when=Now.AddSeconds(count*2+1);
+        var stop=store.Control(claim.JobId,latest.State.Revision,"cancel",when);
+        Assert.Equal("cancel-requested",stop.State.Status);
+        Assert.Equal(history.Last,stop.Progress);
+        var review=store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,"cancelled-unconfirmed",when);
+        Assert.Equal("review-required",review.State.Status);
+        Assert.Equal(history.Last,review.Progress);
+        Assert.Equal(claim.ClaimId,review.Claim!.ClaimId);
+        Assert.Null(review.CompletedCandidate);
+        var other=Create(33,44,target:"stage2");Admit(store,other,when);
+        Refuses(()=>Claim(store,other,now:when)); // unresolved first claim retains exact global slot
+    }
+
+    [Fact]
     public void ProgressMustBeAuthenticatedCorrelatedMonotonicAndNeverBecomesSuccess()
     {
         using var db=new TempDb();var store=db.Create();var f=Create();Admit(store,f);var claim=Claim(store,f);
