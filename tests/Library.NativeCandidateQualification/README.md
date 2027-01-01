@@ -364,3 +364,74 @@ audio packet/frame evidence in bounded streaming channels. It never encodes,
 renames, writes media, publishes, returns executable status or marks archive
 eligible. Source/candidate byte hashes and original raw packet digests remain
 distinct. No native qualification claimed by package compilation.
+
+
+### Retained reviewed-PPS full requalification (read-only, no promotion)
+
+For a new individually approved candidate job the command may supply
+`dtsDurationPolicy` only as the exact value
+`diagnostic-dts-hdma-matroska-default-duration-v1`. Null/default stays strict
+and opt-in requires a new exact command digest; a strict successful output
+does not need or acquire normalization evidence. The native local invocation
+invented tests verify invalid/changed policy approvals, preserve the existing
+strict CPU/GPU checks, and require no normalization proof for the PCM fixture.
+The normalization comparator's invented row tests must be byte-identical to
+the independently qualified pairwise proof, including strict raw digests. No
+generated DTS-HD MA native positive is claimed (pinned FFmpeg only creates DTS
+core), and no generic duration tolerance is authorized.
+
+A separate retained-output review can requalify the exact **historical**
+strict command's unvalidated partial read-only: the prior command remains
+unchanged, the existing isolated historical state directory must hold the
+original intent and existing worker lock, and validated/completed/final
+output must be absent. Pin both these state files read-only, blocking a
+concurrent worker without creating or writing a lease. Fresh independently
+pinned source and output proofs, exact sequential normalization evidence
+equal to the prior approved diagnostic, and full output decode plus final
+source/candidate/tool/journal checks are mandatory. This returns evidence
+only: never WorkerResult, candidate-ready, encode, retry, rename, publication,
+archive, live catalog or Plex action.
+
+Prepare bounded strict JSON outside media/state/tool roots:
+
+```text
+{
+  "configuration": {
+    "stateRoot": "<original historical isolated state directory>",
+    "roots": [
+      { "id": "<exact source rootId>", "path": "<existing source directory>", "role": "source" },
+      { "id": "<exact retained stage rootId>", "path": "<historical stage directory>", "role": "staging" }
+    ]
+  },
+  "review": {
+    "algorithm": "reviewed-pps-retained-readonly-dts-requalification-v1",
+    "historicalCommand": <exact original strict ReviewedPpsCandidateCommand, unchanged>,
+    "historicalCommandSha256": "<exact original approved command digest>",
+    "candidate": <exact observed retained WorkerSource with .mkv.partial path, observation and SHA>,
+    "sourceProofSha256": "<exact previously approved source proof digest>",
+    "strictDiagnosticSha256": "<exact approved retained HEVC strict diagnostic digest>",
+    "dtsNormalizationSha256": "<exact approved prior DTS diagnostic digest>",
+    "dtsDurationPolicy": "diagnostic-dts-hdma-matroska-default-duration-v1"
+  },
+  "sourceProof": <exact prior non-executable AvcReviewedPpsSourceProof>,
+  "strictDiagnostic": <exact prior non-executable HevcReviewedPpsDiagnosticEvidence>,
+  "dtsNormalization": <exact prior non-executable DtsDurationDiagnostic>,
+  "toolsRoot": "<existing separate pinned tools root>"
+}
+```
+
+Verify exact package checksum and manifest, independently preserve the
+previous command/source/diagnostic/DTS digests, then inspect the digest-only
+preview and approve all six exact values. The entry point never accepts an
+arbitrarily refreshed approval without the existing exact historical intent
+and independently matching prior evidence.
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-retained-requalification.ps1 -InvocationJson 'C:\isolated\retained-review.json' -ShowDigest
+pwsh -NoProfile -File .\run-reviewed-pps-retained-requalification.ps1 -InvocationJson 'C:\isolated\retained-review.json' -ApprovedInvocationSha256 '<new invocation>' -ApprovedReviewSha256 '<new review>' -ApprovedHistoricalCommandSha256 '<prior command>' -ApprovedSourceProofSha256 '<prior source proof>' -ApprovedStrictDiagnosticSha256 '<prior HEVC diagnostic>' -ApprovedDtsNormalizationSha256 '<prior DTS proof>'
+```
+
+The result has FullDecodePerformed true only after all gates; both
+Executable and ArchiveEligible remain false. Keep the result and existing
+partial/state for a separately authorized, separately qualified promotion
+decision. This runner cannot publish even a fully requalified candidate.

@@ -16,6 +16,7 @@ public static class ReviewedPpsLocalInvocation
 {
     const string Algorithm = "reviewed-pps-local-full-title-invocation-v1";
     const string SourceAlgorithm = "avc-unspecified-colour-reviewed-pps-whole-title-v2";
+    const string DtsDurationPolicy = "diagnostic-dts-hdma-matroska-default-duration-v1";
     const string OptionalClock = "discard-validated-progressive-avc-editorial-clock-v1";
     const string Cpu = "protected-reviewed-pps-v2-1080-rf20-slow-v1";
     const string Gpu = "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
@@ -73,6 +74,8 @@ public static class ReviewedPpsLocalInvocation
         Require(command.SourceReview.EditorialClockPolicy is null ||
             command.SourceReview.EditorialClockPolicy == OptionalClock && command.Profile == Gpu,
             "Only the exact reviewed optional editorial clock policy with the GPU profile is qualified by this runner.");
+        Require(command.DtsDurationPolicy is null or DtsDurationPolicy,
+            "Only the exact reviewed DTS DefaultDuration normalization policy is qualified.");
         ExecutionContract.Hash(command.SourceProofSha256); ExecutionContract.Hash(review.Source.Sha256);
         Scope.Relative(review.Source.RelativePath);
         Require(!string.IsNullOrWhiteSpace(command.TargetRootId) && !string.IsNullOrWhiteSpace(review.Source.RootId) &&
@@ -173,6 +176,7 @@ public static class ReviewedPpsLocalInvocation
                 invocationBytesSha256 = reviewed.InvocationBytesSha256,
                 invocationSha256 = approvedInvocationSha256, commandSha256 = approvedCommandSha256,
                 editorialClockDisposition = optionalClock ? "approved-discard-validated-editorial-clock" : "strict-no-editorial-clock",
+                dtsDurationDisposition = result.OutputProof.DtsNormalization is null ? "strict-copied-packet-digests" : "approved-dts-default-duration-normalization",
                 resultSha256 = Digest(result), result, progress = finalProgress, archiveEligible = false
             });
         }
