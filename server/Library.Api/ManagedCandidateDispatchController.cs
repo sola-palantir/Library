@@ -185,6 +185,17 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
         store.ValidateReceiptChallengeClaim(challenge.Binding,DateTimeOffset.UtcNow);
         exported=true;
         await channel.SendAsync("challenge",challenge,ct);
+        DispatchHeartbeat? previousHeartbeat=null;
+        async Task RequireStillRunning()
+        {
+            var row=store.Get(claim.JobId);
+            if(row.State.Status=="cancel-requested")
+            {
+                await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,null,ct);
+                throw new OperationCanceledException("Managed candidate stop acknowledged; review required.");
+            }
+            Require(row.State.Status=="running","Receipt verification claim no longer running.");
+        }
         while(true)
         {
             var frame=await ReadUntilStopAsync(store,claim,ct);
@@ -192,21 +203,38 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
             if(frame.Kind=="heartbeat")
             {
                 var h=frame.Read<DispatchHeartbeat>();
-                Require(h.ClaimId==challenge.Binding.ClaimId&&h.CommandSha256==commandSha&&
-                    h.Phase is {Length:>0 and <=128},"Invalid signed native proof phase.");
-                phase(h.Phase);
+                // Frame was authenticated by the exact private channel. The
+                // durable transaction independently rechecks current authority,
+                // exact challenge, ordering and stop state; no contact renewal.
+                await RequireStillRunning();
+                NativeReceiptVerificationContract.Validate(h,previousHeartbeat,challenge);
+                NativeCandidateQueueSnapshot updated;
+                var observed=DateTimeOffset.UtcNow;
+                try{updated=store.ReportReceiptVerification(challenge,h,observed);}
+                catch(Exception) when(store.Get(claim.JobId).State.Status=="cancel-requested")
+                {
+                    await RequireStillRunning();
+                    throw;
+                }
+                Require(updated.State.Status=="running"&&updated.LastContactUtc==observed&&
+                    updated.ReceiptVerification==new NativeReceiptVerificationState(challenge.SessionId,h.Sequence!.Value,h.Phase,observed,challenge.ExpiresUtc),
+                    "Receipt verification heartbeat changed job authority or durable observation.");
+                if(previousHeartbeat?.Phase!=h.Phase)phase(h.Phase);
+                previousHeartbeat=h;
                 continue;
             }
             Require(frame.Kind=="receipt","Child did not return exact independently proofed receipt.");
             var receipt=frame.Read<NativeSignedReceipt>();
-            if(store.Get(claim.JobId).State.Status=="cancel-requested")
-            {await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,null,ct);throw new OperationCanceledException("Managed candidate stop acknowledged; review required.");}
+            await RequireStillRunning();
+            Require(previousHeartbeat?.Phase==NativeReceiptVerificationContract.LastPhase,"Receipt arrived before final actual verification heartbeat.");
             NativeReceiptRoundtrip.Verify(receipt,challenge,ReceiptKey,DateTimeOffset.UtcNow);
-            Require(receipt.Payload.Proposal.NativeResultSha256==nativeResultSha&&
-                store.Get(claim.JobId).State.Status=="running","Signed receipt differs from the actual observed native result or job was stopped.");
+            Require(receipt.Payload.Proposal.NativeResultSha256==nativeResultSha,
+                "Signed receipt differs from the actual observed native result.");
+            await RequireStillRunning();
             await channel.SendAsync("finish",new DispatchCancel(challenge.Binding.ClaimId,commandSha),ct);
             await WaitChildAsync(ct,true);
             await CaptureDiagnosticsAsync();
+            Require(store.Get(claim.JobId).State.Status=="running","Receipt claim stopped before local acceptance.");
             return receipt;
         }
         }

@@ -5,9 +5,10 @@ import {
   type Page,
 } from "@playwright/test";
 
-// Actual product routes: no route.fulfill, synthetic client state, native
-// dispatch, real media, or production catalog. The fixture is only started by
-// the dedicated qualification launcher in a new per-run scratch catalog.
+// Actual product routes and durable controls; no native dispatch, real media,
+// or production catalog. One explicitly invented browser-presentation test
+// projects a read-only receipt observation onto a fetched fixture response.
+// It never creates a signed native receipt or writes the fixture queue.
 const enabled =
   process.env.LIBRARY_CANDIDATE_PRODUCT_QUALIFICATION === "enabled";
 const root = "/api/native-candidates";
@@ -30,6 +31,8 @@ type CandidateJob = {
     };
     claim?: { claimId: string } | null;
     progress?: unknown;
+    receiptVerification?: unknown;
+    lastContactUtc?: string | null;
     completedCandidate?: unknown;
     quarantinedResult?: unknown;
   };
@@ -222,6 +225,107 @@ test("actual product API qualification enforces exact revisions and refuses unau
     expect(latest.commandSha256).toBe(gpu.commandSha256);
     expect(latest.sourceProofSha256).toBe(gpu.sourceProofSha256);
   }
+});
+
+test("actual React renders explicitly invented receipt re-verification without native success or mutation", async ({
+  page,
+  request,
+}) => {
+  test.skip(!enabled, "Requires explicit isolated invented fixture");
+  const before = await state(request);
+  const running = find(before, "Invented running CPU");
+  expect(running.snapshot.state.status).toBe("running");
+  let projectedStatus = "running";
+  let mutations = 0;
+  await page.route("**/*", (route) => {
+    if (new URL(route.request().url()).origin !== uiOrigin)
+      return route.abort();
+    if (
+      route.request().method() !== "GET" &&
+      new URL(route.request().url()).pathname.startsWith(root)
+    ) {
+      mutations++;
+      return route.abort();
+    }
+    return route.continue();
+  });
+  // This is a browser-only rendering projection of a real GET response, not
+  // an actual native heartbeat or accepted receipt. Keep invented mode and
+  // label the projection explicitly; no backend state/action is fabricated.
+  await page.route("**/api/native-candidates", async (route) => {
+    const response = await route.fetch();
+    const view = (await response.json()) as CandidateState;
+    expect(view.mode).toBe("invented-queue");
+    view.label =
+      "Invented browser receipt observation projection (no native proof or encoding)";
+    const projected = find(view, running.sourceLabel);
+    const observed = new Date().toISOString();
+    projected.snapshot.state.status = projectedStatus;
+    projected.snapshot.progress = {
+      sequence: 3,
+      phase: "candidate-ready",
+      candidateBytes: 100000,
+      maximumBytes: 2000000,
+      completedMilestones: 11,
+      totalMilestones: 11,
+    };
+    projected.snapshot.receiptVerification = {
+      sessionId: "1".repeat(32),
+      sequence: 7,
+      phase: "verify-packets",
+      observedUtc: observed,
+      expiresUtc: new Date(Date.now() + 240000).toISOString(),
+    };
+    projected.snapshot.lastContactUtc = observed;
+    // No accepted candidate or quarantined proposal is supplied by either
+    // the actual fixture or this presentation-only projection.
+    await route.fulfill({ response, json: view });
+  });
+  await navigate(page);
+  await page
+    .getByRole("button", { name: "Candidate jobs", exact: true })
+    .click();
+  await expect(page.getByTestId("candidate-mode")).toContainText(/invented/i);
+  const active = card(page, running);
+  await expect(active.getByTestId("job-status")).toHaveText("Running");
+  await expect(active.getByTestId("job-milestones")).toContainText(
+    /11\s*\/\s*11/,
+  );
+  const verification = active.getByTestId("receipt-verification");
+  await expect(
+    verification.getByTestId("receipt-verification-title"),
+  ).toHaveText("Invented receipt re-verification observation");
+  await expect(
+    verification.getByTestId("receipt-verification-phase"),
+  ).toHaveText("Rechecking copied candidate packets");
+  await expect(
+    verification.getByTestId("receipt-verification-contact"),
+  ).toContainText(/no authenticated native/i);
+  await expect(verification).toContainText(/no percent or ETA/i);
+  await expect(active.getByTestId("job-fps")).toHaveCount(0);
+  await expect(active.getByTestId("job-eta")).toHaveCount(0);
+  await expect(
+    active.getByRole("button", { name: "Pause", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    active.getByRole("button", { name: "Request cancel", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByTestId("completed-evidence")).toHaveCount(0);
+
+  projectedStatus = "cancel-requested";
+  await page
+    .getByRole("button", { name: "Refresh candidate queue", exact: true })
+    .click();
+  await expect(active.getByTestId("job-status")).toHaveText("Cancel requested");
+  await expect(
+    verification.getByTestId("receipt-verification-title"),
+  ).toHaveText("Invented historical receipt re-verification observation");
+  await expect(
+    active.getByRole("button", { name: "Request cancel", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByTestId("completed-evidence")).toHaveCount(0);
+  expect(mutations).toBe(0);
+  expect(await state(request)).toEqual(before);
 });
 
 test("actual product browser renders durable controls and truthful candidate progress", async ({

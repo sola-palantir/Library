@@ -267,25 +267,63 @@ public static class ManagedCandidateDispatchWorker
                     "challenge differs from exact local command, claim, installation or signer");
                 NativeReceiptRoundtrip.ValidateChallenge(challenge,DateTimeOffset.UtcNow);
                 reason="retained-partial";
-                int phases=0;
-                void ReportPhase(string nativePhase)
+                // Heartbeats share the EXISTING challenge expiry and active
+                // claim lifetime. They are contact only; never renew authority.
+                using var exportLifetime=CancellationTokenSource.CreateLinkedTokenSource(workCt);
+                var remaining=challenge.ExpiresUtc-DateTimeOffset.UtcNow;
+                if(remaining<=TimeSpan.Zero)throw new IOException("Receipt challenge expired.");
+                exportLifetime.CancelAfter(remaining);
+                using var timerStop=CancellationTokenSource.CreateLinkedTokenSource(exportLifetime.Token);
+                var heartbeat=new NativeReceiptHeartbeatReporter(challenge,
+                    h=>channel.SendAsync("heartbeat",h,exportLifetime.Token).GetAwaiter().GetResult(),exportLifetime.Token);
+                async Task KeepContact()
                 {
-                    workCt.ThrowIfCancellationRequested();
-                    Require(Interlocked.Increment(ref phases)<=128,"actual reproof phase budget exceeded");
-                    channel.SendAsync("heartbeat",new DispatchHeartbeat(binding.ClaimId,commandSha,nativePhase),workCt).GetAwaiter().GetResult();
+                    try{await heartbeat.RepeatUntilStoppedAsync(timerStop.Token);}
+                    catch{exportLifetime.Cancel();throw;}
                 }
+                // One pending signed controller receive throughout native
+                // proof and finish. Join the timer before any receipt/review.
                 var stop=channel.ReceiveAsync(workCt);
                 phase="native-receipt-reproof";
+                var periodic=Task.Run(KeepContact);
                 var exporting=signer.ExportAsync(invocationPath,installationCommit,installationTree,
-                    invocationSha,commandSha,challenge,workCt,ReportPhase);
-                if(await Task.WhenAny(exporting,stop)==stop||stop.IsCompleted)
+                    invocationSha,commandSha,challenge,exportLifetime.Token,heartbeat.ReportPhase);
+                NativeSignedReceipt signed;
+                bool periodicJoined=false;
+                async Task JoinHeartbeat(bool ignoreFailure)
                 {
-                    reason="disconnected";
-                    try{ValidateCancel(await stop,binding,commandSha);reason="cancelled-unconfirmed";}
-                    finally{active.Cancel();try{await exporting;}catch{/* no receipt is emitted */}}
-                    await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,reason),ct);return 3;
+                    timerStop.Cancel();
+                    try{await periodic;}
+                    catch when(ignoreFailure){/* uncertainty already prevents receipt */}
+                    finally{periodicJoined=true;heartbeat.Stop();}
                 }
-                var signed=await exporting;CheckInputs();workCt.ThrowIfCancellationRequested();
+                try
+                {
+                    var first=await Task.WhenAny(exporting,stop,periodic);
+                    if(first==stop||stop.IsCompleted)
+                    {
+                        reason="disconnected";
+                        try{ValidateCancel(await stop,binding,commandSha);reason="cancelled-unconfirmed";}
+                        finally{active.Cancel();try{await exporting;}catch{/* no receipt is emitted */}}
+                        await JoinHeartbeat(ignoreFailure:true);
+                        await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,reason),ct);return 3;
+                    }
+                    if(first==periodic&&!exporting.IsCompleted)
+                    {
+                        exportLifetime.Cancel();
+                        try{await exporting;}catch{/* preserve periodic or expiry refusal */}
+                        await periodic;
+                        throw new IOException("Receipt verification heartbeat ended before native proof.");
+                    }
+                    signed=await exporting;
+                    await JoinHeartbeat(ignoreFailure:false);
+                    Require(heartbeat.Last?.Phase==NativeReceiptVerificationContract.LastPhase,"Final actual receipt hash verification phase missing.");
+                }
+                finally
+                {
+                    if(!periodicJoined)await JoinHeartbeat(ignoreFailure:true);
+                }
+                CheckInputs();workCt.ThrowIfCancellationRequested();exportLifetime.Token.ThrowIfCancellationRequested();
                 if(stop.IsCompleted)
                 {
                     reason="disconnected";ValidateCancel(await stop,binding,commandSha);active.Cancel();
@@ -293,7 +331,8 @@ public static class ManagedCandidateDispatchWorker
                 }
                 Require(signed.Payload.Proposal.NativeResultSha256==Digest(result),"fresh signed receipt does not bind exact native result");
                 phase="write-signed-receipt";
-                await channel.SendAsync("receipt",signed,workCt);
+                NativeReceiptRoundtrip.ValidateChallenge(challenge,DateTimeOffset.UtcNow);
+                await channel.SendAsync("receipt",signed,exportLifetime.Token);
                 // No native work after receipt flush. Require the exact signed
                 // controller acknowledgement before a clean child exit.
                 reason="disconnected";

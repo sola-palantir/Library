@@ -11,6 +11,7 @@ import {
   completedCandidate,
   encodeDuration,
   parseCandidateQueue,
+  receiptVerificationView,
 } from "./candidateQueue.ts";
 import type {
   CandidateJob,
@@ -532,4 +533,245 @@ test("managed long-title queue pause and running cancellation remain separate", 
   assert.deepEqual(candidateActions("managed-native", stopping), []);
   assert.deepEqual(candidateStatus(stopping), ["Cancel requested", "warning"]);
   assert.equal(completedCandidate(stopping), false);
+});
+
+// Invented read-model observations for the browser selector only. No actual
+// native proof or signature is created, and no terminal result is asserted.
+const observationTime = Date.parse("2026-12-31T18:00:00Z");
+const receiptPending: CandidateSnapshot = {
+  ...state("running"),
+  claim: {
+    claimId: "c".repeat(32),
+    claimedUtc: "2026-12-31T17:55:00Z",
+    expiresUtc: "2026-12-31T19:00:00Z",
+    command: fixture().jobs[0].command,
+  },
+  lastContactUtc: "2026-12-31T18:00:00Z",
+  progress: {
+    sequence: 100,
+    phase: "candidate-ready",
+    completedMilestones: 11,
+    totalMilestones: 11,
+    candidateBytes: 9_500_000_000,
+    maximumBytes: longTitleSourceBytes,
+  },
+  receiptVerification: {
+    sessionId: id,
+    sequence: 8,
+    phase: "verify-packets",
+    observedUtc: "2026-12-31T18:00:00.0000000+00:00",
+    expiresUtc: "2026-12-31T18:05:00+00:00",
+  },
+};
+test("managed receipt observations show distinct authenticated contact without completion, percent or ETA", () => {
+  const view = receiptVerificationView(
+    receiptPending,
+    "managed-native",
+    true,
+    observationTime + 1000,
+  );
+  assert.equal(view?.title, "Re-verifying signed receipt");
+  assert.equal(view?.live, true);
+  assert.equal(view?.phaseLabel, "Rechecking copied candidate packets");
+  assert.equal(view?.sequence, 8);
+  assert.match(view!.contact, /awaiting accepted receipt/i);
+  assert.equal(Object.hasOwn(view!, "eta"), false);
+  assert.equal(Object.hasOwn(view!, "percent"), false);
+  assert.deepEqual(candidateStatus(receiptPending), ["Running", "active"]);
+  assert.deepEqual(candidateActions("managed-native", receiptPending), [
+    "cancel",
+  ]);
+  assert.equal(candidateProgress(receiptPending).eta, null);
+  assert.equal(candidateProgress(receiptPending).fps, null);
+  assert.equal(completedCandidate(receiptPending), false);
+  const lastHash = {
+    ...receiptPending,
+    receiptVerification: {
+      ...receiptPending.receiptVerification!,
+      sequence: 10,
+      phase: "receipt-hash-after",
+    },
+  };
+  assert.equal(
+    receiptVerificationView(
+      lastHash,
+      "managed-native",
+      true,
+      observationTime + 1000,
+    )?.title,
+    "Re-verifying signed receipt",
+  );
+  assert.equal(completedCandidate(lastHash), false);
+});
+
+test("cancel, review, offline, expiry and historical evidence cannot imply live reproof", () => {
+  for (const status of [
+    "cancel-requested",
+    "review-required",
+    "candidate-completed",
+  ]) {
+    const snapshot = {
+      ...receiptPending,
+      state: { ...receiptPending.state, status },
+    };
+    const view = receiptVerificationView(
+      snapshot,
+      "managed-native",
+      true,
+      observationTime + 1000,
+    );
+    assert.equal(view?.live, false);
+    assert.match(view!.title, /historical/i);
+    assert.deepEqual(candidateActions("managed-native", snapshot), []);
+  }
+  assert.equal(
+    receiptVerificationView(
+      receiptPending,
+      "native-evidence",
+      true,
+      observationTime + 1000,
+    )?.live,
+    false,
+  );
+  assert.equal(
+    receiptVerificationView(
+      receiptPending,
+      "managed-native",
+      false,
+      observationTime + 1000,
+    )?.live,
+    false,
+  );
+  const stale = receiptVerificationView(
+    receiptPending,
+    "managed-native",
+    true,
+    observationTime + 90_000,
+  );
+  assert.equal(stale?.live, false);
+  assert.match(stale!.contact, /no current liveness claim/i);
+  const expired = receiptVerificationView(
+    receiptPending,
+    "managed-native",
+    true,
+    observationTime + 300_000,
+  );
+  assert.equal(expired?.live, false);
+  assert.match(expired!.contact, /deadline passed/i);
+  assert.equal(candidateStatus(receiptPending)[0], "Running");
+  const simulated = receiptVerificationView(
+    receiptPending,
+    "invented-queue",
+    true,
+    observationTime + 1000,
+  );
+  assert.equal(simulated?.live, false);
+  assert.match(simulated!.title, /invented/i);
+  assert.match(simulated!.contact, /no authenticated native/i);
+});
+
+test("receipt verification read model rejects malformed, unqualified or inconsistent observations", () => {
+  const base = fixture();
+  const withSnapshot = (snapshot: CandidateSnapshot) => ({
+    ...base,
+    mode: "managed-native",
+    jobs: [{ ...base.jobs[0], snapshot }],
+  });
+  assert.deepEqual(
+    parseCandidateQueue(withSnapshot(receiptPending)).jobs[0].snapshot
+      .receiptVerification,
+    receiptPending.receiptVerification,
+  );
+  for (const bad of [
+    { phase: "verify-dts-packets" },
+    { phase: "arbitrary" },
+    { sequence: 0 },
+    { sequence: 2049 },
+    { sequence: 2 },
+    { sessionId: "0".repeat(32) },
+    { observedUtc: "2026-12-31T12:00:00-06:00" },
+    { observedUtc: "2026-02-30T18:00:00Z" },
+    { expiresUtc: "2026-12-31T18:00:00Z" },
+    { expiresUtc: "2027-01-01T18:00:00Z" },
+  ]) {
+    const snapshot = {
+      ...receiptPending,
+      receiptVerification: { ...receiptPending.receiptVerification!, ...bad },
+    };
+    assert.throws(() => parseCandidateQueue(withSnapshot(snapshot)));
+    assert.equal(
+      receiptVerificationView(
+        snapshot,
+        "managed-native",
+        true,
+        observationTime + 1000,
+      ),
+      null,
+    );
+  }
+  for (const inconsistent of [
+    { ...receiptPending, claim: null },
+    { ...receiptPending, claim: { ...receiptPending.claim!, claimId: "bad" } },
+    {
+      ...receiptPending,
+      claim: { ...receiptPending.claim!, expiresUtc: "2026-12-31T18:01:00Z" },
+    },
+    { ...receiptPending, lastContactUtc: null },
+    { ...receiptPending, lastContactUtc: "2026-12-31T18:00:01Z" },
+    { ...receiptPending, lastContactUtc: "2026-12-31T12:00:00-06:00" },
+    {
+      ...receiptPending,
+      state: state("candidate-completed").state,
+      completedCandidate: {
+        version: 1,
+        pairingSha256: hash,
+        authorizationSha256: hash,
+        signedReceiptSha256: hash,
+        proposalSha256: hash,
+        nativeResultSha256: hash,
+        sessionId: "d".repeat(32),
+        candidate: {
+          ...source,
+          rootId: "stage",
+          relativePath: "invented-candidate.mkv",
+        },
+        acceptedUtc: "2026-12-31T18:01:00Z",
+        archiveEligible: false,
+        executable: false,
+      },
+    },
+  ])
+    assert.throws(() => parseCandidateQueue(withSnapshot(inconsistent)));
+  const wrongPhase = {
+    ...receiptPending,
+    progress: {
+      ...receiptPending.progress!,
+      phase: "encoding",
+      completedMilestones: 4,
+    },
+  };
+  assert.throws(() => parseCandidateQueue(withSnapshot(wrongPhase)));
+  assert.equal(
+    receiptVerificationView(
+      wrongPhase,
+      "managed-native",
+      true,
+      observationTime + 1000,
+    ),
+    null,
+  );
+  assert.throws(() =>
+    parseCandidateQueue(
+      withSnapshot({ ...receiptPending, state: state("queued").state }),
+    ),
+  );
+  assert.equal(
+    receiptVerificationView(
+      { ...receiptPending, receiptVerification: undefined },
+      "managed-native",
+      true,
+      observationTime + 1000,
+    ),
+    null,
+  );
 });

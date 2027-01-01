@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovedPlanSha256,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [ValidateRange(1024,65535)][int]$Port = 5097,
-    [ValidateSet('complete','cancel')][string]$Disposition = 'complete'
+    [ValidateSet('complete','cancel','cancel-reproof')][string]$Disposition = 'complete'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -192,8 +192,10 @@ function Observe($View) {
     $job = $View.jobs[0]; $snapshot = $job.snapshot
     $safeStatus = if ($snapshot.state.status -cin @('queued','running','cancel-requested','cancelled','review-required','candidate-completed','paused')) { $snapshot.state.status } else { 'unknown' }
     $safePhase = if ($null -eq $snapshot.progress) { $null } elseif ($snapshot.progress.phase -cin @('hashing-source','preflight-inventory','preflight-frames','preflight-packets','encoding','verify-inventory','verify-frames','verify-packets','verify-dts-packets','verify-dts-frames','verify-decode','verify-hashes','publishing','reconciling','candidate-ready')) { $snapshot.progress.phase } else { 'other-native-phase' }
-    $script:lastObservation = [ordered]@{ status=$safeStatus; revision=$snapshot.state.revision; nativePhase=$safePhase }
-    $record = [ordered]@{ utc=[DateTimeOffset]::UtcNow.ToString('o'); status=$snapshot.state.status; revision=$snapshot.state.revision; progress=$snapshot.progress; launchPending=$job.launchPending }
+    $receiptVerification = if ($null -ne $snapshot.PSObject.Properties['receiptVerification']) { $snapshot.receiptVerification } else { $null }
+    $safeReceiptPhase = if ($null -eq $receiptVerification) { $null } elseif ($receiptVerification.phase -cin @('receipt-hash-before','preflight-inventory','preflight-frames','preflight-packets','verify-inventory','verify-frames','verify-packets','verify-decode','verify-hashes','receipt-hash-after')) { $receiptVerification.phase } else { 'other-receipt-phase' }
+    $script:lastObservation = [ordered]@{ status=$safeStatus; revision=$snapshot.state.revision; nativePhase=$safePhase; receiptPhase=$safeReceiptPhase }
+    $record = [ordered]@{ utc=[DateTimeOffset]::UtcNow.ToString('o'); status=$snapshot.state.status; revision=$snapshot.state.revision; progress=$snapshot.progress; receiptVerification=$receiptVerification; launchPending=$job.launchPending }
     if ($observations.Count -eq 0 -or $observations[$observations.Count-1].revision -ne $record.revision) { $observations.Add($record) }
 }
 try {
@@ -236,19 +238,27 @@ try {
     $checks.Add('exact approved launch accepted once')
     $deadline = [DateTimeOffset]::UtcNow.AddMinutes(25)
     $completed = $null; $candidateSha = $null; $claimId = $null
-    if ($Disposition -eq 'cancel') {
-        $script:qualificationPhase = 'awaiting-native-progress'
-        # Wait for actual native, persisted progress; do not manufacture a
-        # cancellation disposition if the small fixture completes first.
+    if ($Disposition -in @('cancel','cancel-reproof')) {
+        $script:qualificationPhase = if ($Disposition -eq 'cancel-reproof') { 'awaiting-receipt-reproof' } else { 'awaiting-native-progress' }
+        # Wait for actual authenticated durable progress or reproof phase.
+        # Never manufacture cancellation if the small fixture completes first.
         do {
             Require (-not $proc.HasExited) 'Actual API exited during native qualification.'
             $view = State; Observe $view; $snapshot = $view.jobs[0].snapshot
             Require ($snapshot.state.status -ceq 'running') 'Cancellation gate raced completion/refusal before intent.'
-            if ($null -ne $snapshot.progress) { break }
+            if ($Disposition -eq 'cancel-reproof') {
+                if ($null -ne $snapshot.PSObject.Properties['receiptVerification'] -and $null -ne $snapshot.receiptVerification) { break }
+            } elseif ($null -ne $snapshot.progress) { break }
             Start-Sleep -Milliseconds 50
         } while ([DateTimeOffset]::UtcNow -lt $deadline)
         Require ($null -ne $snapshot.progress -and $null -ne $snapshot.claim) 'No real native progress/claim observed before cancellation.'
         $claimId = $snapshot.claim.claimId
+        if ($Disposition -eq 'cancel-reproof') {
+            Require ($null -ne $snapshot.PSObject.Properties['receiptVerification'] -and $null -ne $snapshot.receiptVerification -and
+                $snapshot.progress.phase -ceq 'candidate-ready' -and $snapshot.progress.completedMilestones -eq 11 -and
+                $snapshot.receiptVerification.sequence -gt 0 -and $null -eq $snapshot.completedCandidate) 'No actual nonterminal receipt reproof observed before cancellation.'
+            $checks.Add('actual witnessed nonterminal receipt reproof observed before exact cancellation')
+        }
         $script:qualificationPhase = 'cancel-intent'
         $cancelAccepted = $false
         for ($attempt=0; $attempt -lt 5; $attempt++) {
@@ -271,6 +281,9 @@ try {
             Start-Sleep -Milliseconds 100
         } while ([DateTimeOffset]::UtcNow -lt $deadline)
         Require ($snapshot.state.status -ceq 'review-required' -and $snapshot.reviewReason -ceq 'cancelled-unconfirmed' -and $snapshot.claim.claimId -ceq $claimId -and $null -eq $snapshot.completedCandidate -and $null -eq $snapshot.quarantinedResult) 'Authenticated cancellation did not retain the exact claim and refuse terminal receipt.'
+        if ($Disposition -eq 'cancel-reproof') {
+            Require ($null -ne $snapshot.PSObject.Properties['receiptVerification'] -and $null -ne $snapshot.receiptVerification) 'Cancelled reproof lost historical verification evidence.'
+        }
         $checks.Add('authenticated cancelled-unconfirmed review retained; no completed or quarantined receipt')
     } else {
         $script:qualificationPhase = 'awaiting-completion'
@@ -288,6 +301,11 @@ try {
         $claimId = $snapshot.claim.claimId
         Require ($completed.archiveEligible -eq $false -and $completed.executable -eq $false -and $completed.signedReceiptSha256 -cmatch '^[a-f0-9]{64}$' -and $completed.nativeResultSha256 -cmatch '^[a-f0-9]{64}$') 'Candidate receipt must remain non-archive/non-executable.'
         Require ($snapshot.progress.phase -ceq 'candidate-ready' -and $snapshot.progress.completedMilestones -eq 11 -and $snapshot.progress.totalMilestones -eq 11) 'Final native milestones differ.'
+        Require ($null -ne $snapshot.PSObject.Properties['receiptVerification'] -and
+            $null -ne $snapshot.receiptVerification -and $snapshot.receiptVerification.phase -ceq 'receipt-hash-after' -and
+            $snapshot.receiptVerification.sessionId -ceq $completed.sessionId -and
+            $snapshot.receiptVerification.observedUtc -ceq $snapshot.lastContactUtc) 'Actual witnessed final reproof phase is missing or differs from signed receipt.'
+        $checks.Add('actual authenticated receipt reproof phase and last contact persisted without terminal inference')
         $candidate = $completed.candidate
         Require ($candidate.rootId -ceq 'stage' -and $candidate.relativePath -cmatch '^.*\.mkv$' -and $candidate.relativePath -notmatch '[\\/:]') 'Exact local staging candidate path required.'
         $candidateFile = Join-Path $stage $candidate.relativePath
@@ -307,11 +325,12 @@ try {
     $diagnosticDeadline = [DateTimeOffset]::UtcNow.AddSeconds(10)
     do { $finalView = State; if ($null -ne $finalView.childDiagnostics) { break }; Start-Sleep -Milliseconds 100 } while ([DateTimeOffset]::UtcNow -lt $diagnosticDeadline)
     Require ($null -ne $finalView.childDiagnostics -and $null -ne $finalView.childDiagnostics.exitCode) 'Exact native child exit code unavailable.'
-    if ($Disposition -eq 'cancel') { Require ($finalView.childDiagnostics.exitCode -ne 0) 'Authenticated cancellation requires nonzero child exit.' }
+    if ($Disposition -in @('cancel','cancel-reproof')) { Require ($finalView.childDiagnostics.exitCode -ne 0) 'Authenticated cancellation requires nonzero child exit.' }
     else { Require ($finalView.childDiagnostics.exitCode -eq 0) 'Completed native candidate requires clean child exit.' }
     Require ($observedChildren.manager.Count -eq 1 -and $observedChildren.companion.Count -eq 1 -and $observedChildren.manager.Contains($finalView.childDiagnostics.processId)) 'Expected exactly one observed path-verified Manager and Companion PID, tied to native exit evidence.'
     $checks.Add('exact packaged Manager and Companion children observed and exited with expected disposition code')
-    $summary = [ordered]@{ passed=$true; browserTested=$false; sourceCommit=$manifest.source_commit; gitTree=$manifest.git_tree; planSha256=$ApprovedPlanSha256; commandSha256=$plan.commandSha256; originalSha256=$sourceSha; candidateSha256=$candidateSha; disposition=$Disposition; claimId=$claimId; reviewReason=$snapshot.reviewReason; childExitCode=$finalView.childDiagnostics.exitCode; managerPids=@($observedChildren.manager); companionPids=@($observedChildren.companion); completed=$completed; progress=$snapshot.progress; sourceInventory=($sourceInventory | ConvertFrom-Json); checks=$checks; observations=$observations }
+    $finalReceiptObservation = if ($null -ne $snapshot.PSObject.Properties['receiptVerification']) { $snapshot.receiptVerification } else { $null }
+    $summary = [ordered]@{ passed=$true; browserTested=$false; sourceCommit=$manifest.source_commit; gitTree=$manifest.git_tree; planSha256=$ApprovedPlanSha256; commandSha256=$plan.commandSha256; originalSha256=$sourceSha; candidateSha256=$candidateSha; disposition=$Disposition; claimId=$claimId; reviewReason=$snapshot.reviewReason; childExitCode=$finalView.childDiagnostics.exitCode; managerPids=@($observedChildren.manager); companionPids=@($observedChildren.companion); completed=$completed; progress=$snapshot.progress; receiptVerification=$finalReceiptObservation; sourceInventory=($sourceInventory | ConvertFrom-Json); checks=$checks; observations=$observations }
 } catch {
     MarkFailure $_.Exception
     throw "Managed qualification failed in phase $($script:failure.phase); see sanitized failure evidence."
@@ -357,10 +376,10 @@ try {
 try {
 $script:qualificationPhase = 'slot-verification'
 Require ($terminal -and $hostStopped -and $null -ne $summary) 'Disposable host did not stop after verified terminal candidate; no passing evidence recorded.'
-$slotMode = if ($Disposition -eq 'cancel') { 'retained' } else { 'completed' }
+$slotMode = if ($Disposition -in @('cancel','cancel-reproof')) { 'retained' } else { 'completed' }
 $slot = & "$Package\prep\NativeReceiptQualification.exe" --verify-managed-slot $Parent $ApprovedPlanSha256 $slotMode 2>$null
 Require ($LASTEXITCODE -eq 0) 'Independent read-only durable active-slot verification refused.'
-$expectedSlot = if ($Disposition -eq 'cancel') { 'MANAGED_SLOT=retained;terminal_receipts=0;source_reservations=preserved' } else { 'MANAGED_SLOT=released;terminal_receipts=1;source_reservations=preserved' }
+$expectedSlot = if ($Disposition -in @('cancel','cancel-reproof')) { 'MANAGED_SLOT=retained;terminal_receipts=0;source_reservations=preserved' } else { 'MANAGED_SLOT=released;terminal_receipts=1;source_reservations=preserved' }
 Require ($slot -ceq $expectedSlot) 'Independent read-only active-slot evidence differs.'
 $summary['durableSlotEvidence'] = $slot
 $summary['externalWitnessMarkerMatched'] = $true

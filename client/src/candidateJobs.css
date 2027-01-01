@@ -344,3 +344,25 @@
     transition: none;
   }
 }
+.candidate-receipt-observation {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 7px;
+  border: 1px solid #3d495b;
+  border-left: 3px solid #758399;
+  background: #151b23;
+}
+.candidate-receipt-observation.recent {
+  border-color: #3c5a7c;
+  border-left-color: #a1cbef;
+  background: #1a2737;
+}
+.candidate-receipt-observation h4 {
+  margin: 0 0 6px;
+}
+.candidate-receipt-phase {
+  margin: 0;
+  color: #d8e4f3;
+  font-weight: 600;
+  font-size: 12px;
+}

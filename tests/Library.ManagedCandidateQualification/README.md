@@ -65,6 +65,16 @@ retained. If the encode finishes first it fails the cancellation test rather
 than pretending cancellation happened. The successful complete mode similarly
 checks exactly one terminal receipt and released active slot in read-only SQLite. Both modes independently cross-check the external witness marker, generation, state digest and lock instance against the durable SQLite marker. A passing JSON is written only after those read-only checks and host exit; this marker cross-check is not a replacement for the product’s full receipt/witness ledger validation.
 
+For receipt-phase cancellation qualification, use another fresh generated and
+independently reviewed CPU fixture and `-Disposition cancel-reproof`. It waits
+for actual authenticated durable receipt reproof after native candidate-ready,
+then requests exact revision-bound cancellation. It fails if completion races
+the intent, retains the last reproof phase and unresolved slot, refuses any
+terminal receipt, and verifies source hashes/clean cooperative nonzero exit.
+Complete runs require the final observed receipt hash phase bound to the signed
+session and durable last contact before passing. No fixture deadline or grant
+extension is selected by either mode.
+
 If the actual app fails, the runner writes `managed-qualification-failure.json`
 with the first failed phase, last observed durable revision/native phase, bounded
 128-entry HTTP tail (route class, method, numeric status, fixed classification),

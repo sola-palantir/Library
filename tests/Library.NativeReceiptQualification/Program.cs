@@ -141,9 +141,9 @@ internal static partial class NativeReceiptQualification
         if(args.Length>0&&args[0]=="--prepare-managed-app")return PrepareManagedApp(args);
         if(args.Length>0&&args[0]=="--verify-managed-slot")return VerifyManagedSlot(args);
         if (args.Length is < 2 or > 4 || args.Length >= 3 && args[2] is not ("CPU" or "GPU") ||
-            args.Length == 4 && args[3] is not ("TERMINAL" or "DISPATCH" or "DISPATCH-CANCEL" or "DISPATCH-DISCONNECT"))
+            args.Length == 4 && args[3] is not ("TERMINAL" or "DISPATCH" or "DISPATCH-CANCEL" or "DISPATCH-DISCONNECT" or "DISPATCH-CANCEL-REPROOF"))
         {
-            Console.Error.WriteLine("Usage: NativeReceiptQualification <isolated NTFS test parent> <pinned native tools root> [CPU|GPU] [TERMINAL|DISPATCH|DISPATCH-CANCEL|DISPATCH-DISCONNECT]");
+            Console.Error.WriteLine("Usage: NativeReceiptQualification <isolated NTFS test parent> <pinned native tools root> [CPU|GPU] [TERMINAL|DISPATCH|DISPATCH-CANCEL|DISPATCH-DISCONNECT|DISPATCH-CANCEL-REPROOF]");
             return 2;
         }
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException("Windows x64 only.");
@@ -269,7 +269,7 @@ internal static partial class NativeReceiptQualification
                     mode=="DISPATCH-DISCONNECT"&&row.Progress?.Phase=="hashing-source"?ManagedDispatchControl.Disconnect:
                     ManagedDispatchControl.Continue,ct);
                 actualProgress=execution.Progress;
-                if(mode!="DISPATCH")
+                if(mode is "DISPATCH-CANCEL" or "DISPATCH-DISCONNECT")
                 {
                     var unresolved=store.Get(command.JobId);
                     Require(execution.Result is null&&unresolved.State.Status=="review-required"&&
@@ -332,7 +332,22 @@ internal static partial class NativeReceiptQualification
             }
             else challenge = session!.Challenge;
             var phases = new List<string>();
-            void Phase(string phase) { if (phases.Count >= 128) throw new IOException("Receipt phase budget exceeded."); phases.Add(phase); }
+            void Phase(string phase)
+            {
+                if(phases.Count>=128)throw new IOException("Receipt phase budget exceeded.");
+                phases.Add(phase);
+                // Deterministic cancellation in the same controller callback
+                // which follows first actual authenticated persisted phase.
+                // No sleep, injected delay, native mutation, or fake phase.
+                if(mode=="DISPATCH-CANCEL-REPROOF"&&phases.Count==1)
+                {
+                    var observed=store.Get(command.JobId);
+                    Require(phase==NativeReceiptVerificationContract.FirstPhase&&observed.State.Status=="running"&&
+                        observed.ReceiptVerification is {Sequence:1,Phase:NativeReceiptVerificationContract.FirstPhase}&&
+                        observed.CompletedCandidate is null,"Actual first receipt verification observation required before cancel.");
+                    store.Control(command.JobId,observed.State.Revision,"cancel",DateTimeOffset.UtcNow);
+                }
+            }
             async Task<NativeSignedReceipt> Export() => dispatch is not null
                 ? await dispatch.ExportAsync(store,claim,challenge,Phase,ct)
                 : terminal ? await signer!.ExportAsync(invocationPath, QualificationProvenance.Commit, QualificationProvenance.Tree,
@@ -374,7 +389,46 @@ internal static partial class NativeReceiptQualification
             phases.Clear();
             }
 
+            if(mode=="DISPATCH-CANCEL-REPROOF")
+            {
+                bool cancelled=false;
+                try{_ = await Export();}
+                catch(OperationCanceledException){cancelled=true;}
+                var unresolved=store.Get(command.JobId);
+                Require(cancelled&&phases.Count==1&&unresolved.State.Status=="review-required"&&
+                    unresolved.ReviewReason=="cancelled-unconfirmed"&&unresolved.Claim?.ClaimId==claim.ClaimId&&
+                    unresolved.ReceiptVerification is {Sequence:1,Phase:NativeReceiptVerificationContract.FirstPhase} observed&&
+                    observed.SessionId==challenge.SessionId&&observed.ExpiresUtc==challenge.ExpiresUtc&&
+                    observed.ObservedUtc==unresolved.LastContactUtc&&unresolved.CompletedCandidate is null&&
+                    unresolved.QuarantinedResult is null&&dispatch!.ExitCode!=0&&
+                    Same(sourceFiles,Files(source))&&Same(stagedFiles,Files(stage))&&Same(journalFiles,Files(state)),
+                    "Exact authenticated reproof cancellation did not retain candidate, claim, source and journal bytes.");
+                AssertSlot(database,command.JobId);
+                var reopenedReproof=NativeCandidateQueueStore.OpenTerminalQualification(database,instance,witness!).Get(command.JobId);
+                Require(Digest(reopenedReproof)==Digest(unresolved),"Retained disposition or reproof observation changed after reopening.");
+                checks.Add("first actual witnessed receipt reproof phase triggered cooperative cancellation; source, completed staging candidate, original journals and active slot retained");
+                WriteNew(Path.Combine(home,"managed-dispatch-reproof-cancel-evidence.json"),ExecutionContract.Serialize(new{
+                    passed=true,syntheticOnly=true,mode,sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,
+                    commandSha256,invocationSha256,controllerProcessId=Environment.ProcessId,workerProcessId=dispatch.ProcessId,
+                    durableStatus=unresolved.State.Status,unresolved.ReviewReason,unresolved.ReceiptVerification,activeSlotRetained=true,
+                    archiveEligible=false,executable=false,actualProgress,sourceHashesUnchanged=true,stageAndJournalUnchanged=true,
+                    workerExitCode=dispatch.ExitCode,authenticatedCancelReview=true,noTerminalResult=true,checks,childDiagnostics=dispatch.Diagnostics}));
+                Console.WriteLine("PASS isolated dispatch receipt reproof cancellation: "+home);
+                return 0;
+            }
             var signed = await Export();
+            if(dispatched)
+            {
+                var observed=store.Get(command.JobId);
+                Require(observed.State.Status=="running"&&observed.State.Revision>running.State.Revision&&
+                    observed.Claim?.ClaimId==claim.ClaimId&&observed.Progress==actualProgress[^1]&&
+                    observed.ReceiptVerification is {Phase:NativeReceiptVerificationContract.LastPhase} reproof&&
+                    reproof.SessionId==challenge.SessionId&&reproof.ExpiresUtc==challenge.ExpiresUtc&&
+                    reproof.ObservedUtc==observed.LastContactUtc&&observed.CompletedCandidate is null,
+                    "Authenticated receipt re-verification must be durable, current, exact and nonterminal.");
+                running=observed;
+                checks.Add("actual signed receipt reproof phase history witnessed without extending challenge or completing candidate");
+            }
             var json = ExecutionContract.Serialize(signed);
             Require(Utf8.GetByteCount(json) <= 512 * 1024 && signed.Payload.Proposal.FullDecodePerformed &&
                 signed.Payload.Proposal.Candidate.Sha256 == result.Sha256 && signed.Payload.Proposal.Candidate.RelativePath == result.RelativePath &&

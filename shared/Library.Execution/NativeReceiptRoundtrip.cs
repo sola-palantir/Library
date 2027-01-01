@@ -13,7 +13,8 @@ namespace Library.Execution;
 public sealed record NativeReceiptChallenge(int Version, string SessionId, string Nonce,
     string InvocationSha256, string PublicKeySha256, NativeCandidateResultBinding Binding,
     DateTimeOffset IssuedUtc, DateTimeOffset ExpiresUtc,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InstallationTree = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InstallationTree = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiptLifetimePolicy = null);
 public sealed record NativeReceiptPayload(int Version, NativeReceiptChallenge Challenge,
     NativeCandidateResultProposal Proposal, string NativeResultJson, string FreshEvidenceJson);
 public sealed record NativeSignedReceipt(NativeReceiptPayload Payload, string Signature);
@@ -79,11 +80,12 @@ public static class NativeReceiptRoundtrip
             Hash(challenge.InvocationSha256) && Hash(challenge.PublicKeySha256) && b is not null &&
             (challenge.InstallationTree is null || challenge.InstallationTree is {Length:40} tree &&
                 tree.All(c => "0123456789abcdef".Contains(c)) && tree.Any(c => c != '0')) &&
+            (challenge.ReceiptLifetimePolicy!=NativeReceiptVerificationContract.LongLifetimePolicy || challenge.InstallationTree is not null) &&
             Id(b.QueueInstanceId) && Id(b.ClaimId) && b.ClaimRevision > 0 &&
             challenge.IssuedUtc.Offset == TimeSpan.Zero && challenge.ExpiresUtc.Offset == TimeSpan.Zero &&
             now.Offset == TimeSpan.Zero && b.ClaimedUtc.Offset == TimeSpan.Zero && b.ExpiresUtc.Offset == TimeSpan.Zero &&
             b.ClaimedUtc <= challenge.IssuedUtc && challenge.IssuedUtc <= now && now < challenge.ExpiresUtc &&
-            challenge.ExpiresUtc - challenge.IssuedUtc <= TimeSpan.FromMinutes(5) &&
+            challenge.ExpiresUtc - challenge.IssuedUtc <= NativeReceiptVerificationContract.MaximumDuration(challenge.ReceiptLifetimePolicy) &&
             challenge.ExpiresUtc <= b.ExpiresUtc && b.Approval is not null && b.ExpiresUtc == b.Approval.ExpiresUtc,
             "invalid challenge, claim binding, or expired UTC validity window");
         NativeCandidateSupervision.ValidateApproval(b!.Command, b.Capability, b.Grant, b.Approval, b.ClaimedUtc);

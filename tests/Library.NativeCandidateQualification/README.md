@@ -535,3 +535,14 @@ packet/frame structural tests therefore do not establish native DTS-HD MA
 output qualification. Normalized signed receipt export and terminal admission
 remain explicitly refused pending an actual independently approved completed
 normalized final-path native qualification.
+
+
+The existing self-contained receipt-roundtrip console also supports the
+generated-only `DISPATCH-CANCEL-REPROOF` mode. It uses the same actual private
+worker and controller; the callback following the **first independently
+authenticated and durably witnessed actual receipt phase** requests
+cancellation at that exact current revision, without timers, fake native
+progress or slowing the encoder. The signed stop disposition must preserve
+the original source, completed staging candidate and all native journals,
+retain the active slot and refuse any terminal receipt. This is distinct
+from cancellation before native result and does not exercise actual media.
