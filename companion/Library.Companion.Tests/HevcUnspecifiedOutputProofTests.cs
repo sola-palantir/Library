@@ -112,6 +112,124 @@ public sealed class HevcUnspecifiedOutputProofTests
     }
 
     [Fact]
+    public void ReviewedPpsReceiptBindsFullSourceProofAndDistinctNonArchiveOutput()
+    {
+        var sourceReview = new AvcReviewedPpsSourceReview(Review(), AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);
+        var coreSource = Source(Probe(false)) with { Algorithm = AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm };
+        var pps = new AvcReviewedPpsEvidence(coreSource.Container.PpsSha256, 2, H('a'), 1, H('b'), 24, H('c'));
+        var source = new AvcReviewedPpsSourceProof(AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm,
+            AvcUnspecifiedProofPolicy.Digest(sourceReview), coreSource, pps, pps);
+        var approved = AvcUnspecifiedProofPolicy.Digest(source);
+        var candidate = Candidate() with { RelativePath = "invented-hevc.mkv.partial" };
+        var review = new HevcUnspecifiedOutputReview(sourceReview.Review, approved, candidate);
+        var algorithm = HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm;
+        var reviewSha = AvcUnspecifiedProofPolicy.Digest(review);
+        var core = new HevcUnspecifiedOutputProof(algorithm, reviewSha, approved, coreSource.Source, candidate,
+            NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256, H('d'), H('e'), Container(), Bits(),
+            new(24,1000,H('a'),H('2')), new(24,H('b'),coreSource.Frames.SemanticSha256), coreSource.CopiedPackets);
+        var wrapper = new HevcReviewedPpsOutputProof(algorithm, reviewSha, approved, core);
+        void Match(HevcReviewedPpsOutputProof output) =>
+            HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(sourceReview, source, approved, candidate, output);
+        Match(wrapper);
+        foreach (var bad in new[] {
+            wrapper with { Algorithm = HevcUnspecifiedOutputPolicy.Algorithm },
+            wrapper with { ArchiveEligible = true }, wrapper with { Executable = true },
+            wrapper with { SourceProofSha256 = H('0') }, wrapper with { ReviewSha256 = H('0') },
+            wrapper with { Core = core with { Algorithm = HevcUnspecifiedOutputPolicy.Algorithm } },
+            wrapper with { Core = core with { SourceProofSha256 = H('0') } },
+            wrapper with { Core = core with { ReviewSha256 = H('0') } },
+            wrapper with { Core = core with { ArchiveEligible = true } },
+            wrapper with { Core = core with { Executable = true } },
+            wrapper with { Core = core with { FfmpegSha256 = H('0') } },
+            wrapper with { Core = core with { Candidate = candidate with { RelativePath = "invented-hevc.mkv" } } },
+            wrapper with { Core = core with { Candidate = candidate with { Sha256 = H('0') } } },
+            wrapper with { Core = core with { Frames = core.Frames with { SemanticSha256 = H('0') } } },
+            wrapper with { Core = core with { Bitstream = core.Bitstream with { ColourTripletEvidence = "omitted-unspecified" } } },
+            wrapper with { Core = core with { Container = core.Container with { VideoBlockCount = 23 } } }
+        }) Assert.Throws<IOException>(() => Match(bad));
+        Assert.Throws<IOException>(() => HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(sourceReview,
+            source with { ContainerPps = pps with { ActivePpsSequenceSha256 = H('0') } }, approved, candidate, wrapper));
+        Assert.Throws<IOException>(() => HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(sourceReview,
+            source, AvcUnspecifiedProofPolicy.Digest(coreSource), candidate, wrapper));
+    }
+
+    [Fact]
+    public void ReviewedPpsCandidateCommandsBindExactProfileAndProofAndRetainUnknownColour()
+    {
+        var review = new AvcReviewedPpsSourceReview(Review(), AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);
+        var core = Source(Probe(false)) with { Algorithm = review.Algorithm };
+        var pps = new AvcReviewedPpsEvidence(core.Container.PpsSha256, 2, H('a'), 1, H('b'), 24, H('c'));
+        var proof = new AvcReviewedPpsSourceProof(review.Algorithm, AvcUnspecifiedProofPolicy.Digest(review), core, pps, pps);
+        var cpu = new ReviewedPpsCandidateCommand(review, AvcUnspecifiedProofPolicy.Digest(proof),
+            Guid.NewGuid().ToString("N"), "stage", ReviewedPpsCandidatePolicy.Cpu, true);
+        var gpu = cpu with { Profile = ReviewedPpsCandidatePolicy.Gpu };
+        HashSet<string> Approved(ReviewedPpsCandidateCommand c) => [ReviewedPpsCandidatePolicy.Digest(c)];
+        ReviewedPpsCandidatePolicy.Validate(cpu, Approved(cpu));
+        ReviewedPpsCandidatePolicy.Validate(gpu, Approved(gpu));
+        Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.Validate(gpu, Approved(cpu)));
+        Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.Validate(cpu with { ConfirmFullTitle = false }, Approved(cpu)));
+        foreach (var bad in new[] { cpu with { Profile = Rf20CandidatePolicy.Profile },
+            cpu with { Profile = AvcUnspecifiedProofPolicy.CpuPreview }, cpu with { TargetRootId = "source" } })
+            Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.Validate(bad, Approved(bad)));
+        Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.Arguments(cpu with { SourceProofSha256 = H('0') }, proof));
+        Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.Arguments(cpu, proof with { AnnexBPps = pps with { ActivePpsSequenceSha256 = H('0') } }));
+        ReviewedPpsCandidatePolicy.CheckSourceInventory(proof, Probe(false));
+        Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.CheckSourceInventory(proof, Probe(false,chroma:"center")));
+        var conflicting = Probe(false,chroma:"center");
+        var internallyMatched = proof with { Core = proof.Core with { ProbeSha256 = AvcUnspecifiedProofPolicy.Digest(conflicting) } };
+        Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.CheckSourceInventory(internallyMatched, conflicting));
+        foreach (var c in new[] { cpu, gpu })
+        {
+            var args = ReviewedPpsCandidatePolicy.Arguments(c, proof);
+            Assert.Equal("fd:", args.Last()); Assert.Equal(2, args.Count(a => a == "fd:"));
+            Assert.Contains("hevc_metadata=video_full_range_flag=0:colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2", args);
+            Assert.Contains("passthrough", args); Assert.Contains("demux", args); Assert.Contains("-copyts", args);
+            Assert.Equal("copy", args[Array.IndexOf(args, "-c") + 1]); Assert.Equal("0", args[Array.IndexOf(args, "-map_chapters") + 1]);
+            Assert.DoesNotContain("bt709", args); Assert.DoesNotContain("bt2020", args);
+            Assert.DoesNotContain("invented.mkv", args); Assert.Contains("4096", args);
+            Assert.Equal("2", args[Array.IndexOf(args, "-color_primaries") + 1]);
+            Assert.Equal("2", args[Array.IndexOf(args, "-color_trc") + 1]);
+            Assert.Equal("2", args[Array.IndexOf(args, "-colorspace") + 1]);
+        }
+        var cpuArgs = ReviewedPpsCandidatePolicy.Arguments(cpu, proof);
+        Assert.Contains("libx265", cpuArgs); Assert.Contains("20", cpuArgs); Assert.Contains("slow", cpuArgs);
+        Assert.Contains(cpuArgs, a => a.Contains("colorprim=2:transfer=2:colormatrix=2:info=0", StringComparison.Ordinal));
+        var gpuArgs = ReviewedPpsCandidatePolicy.Arguments(gpu, proof);
+        Assert.Contains("hevc_nvenc", gpuArgs); Assert.Contains("p7", gpuArgs); Assert.Contains("hq", gpuArgs); Assert.Contains("24", gpuArgs);
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.GpuQuality(cpu.Profile));
+        Assert.Throws<IOException>(() => Rf20CandidatePolicy.GpuQuality(gpu.Profile));
+    }
+
+    [Fact]
+    public void ReviewedPpsCandidateReceiptCannotSubstituteApprovalProfileOrProof()
+    {
+        var review = new AvcReviewedPpsSourceReview(Review(), AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);
+        var core = Source(Probe(false)) with { Algorithm = review.Algorithm };
+        var pps = new AvcReviewedPpsEvidence(core.Container.PpsSha256, 2, H('a'), 1, H('b'), 24, H('c'));
+        var proof = new AvcReviewedPpsSourceProof(review.Algorithm, AvcUnspecifiedProofPolicy.Digest(review), core, pps, pps);
+        var command = new ReviewedPpsCandidateCommand(review, AvcUnspecifiedProofPolicy.Digest(proof),
+            Guid.NewGuid().ToString("N"), "stage", ReviewedPpsCandidatePolicy.Cpu, true);
+        var final = ReviewedPpsCandidatePolicy.Destination(command);
+        var candidate = Candidate() with { RelativePath = final + ".partial" };
+        var outputReview = new HevcUnspecifiedOutputReview(review.Review, command.SourceProofSha256, candidate);
+        var sha = AvcUnspecifiedProofPolicy.Digest(outputReview); var algorithm = HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm;
+        var output = new HevcUnspecifiedOutputProof(algorithm, sha, command.SourceProofSha256, core.Source, candidate,
+            NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256, H('d'), H('e'), Container(), Bits(),
+            new(24,1000,H('a'),H('2')), new(24,H('b'),core.Frames.SemanticSha256), core.CopiedPackets);
+        var wrapper = new HevcReviewedPpsOutputProof(algorithm, sha, command.SourceProofSha256, output);
+        var receipt = new ReviewedPpsCandidateResult(ReviewedPpsCandidatePolicy.Digest(command), command.Profile, core.Source,
+            "stage", final, candidate.Observation, candidate.Sha256, proof, wrapper, 1024);
+        ReviewedPpsCandidatePolicy.Match(command, receipt);
+        foreach (var bad in new[] { receipt with { ArchiveEligible = true }, receipt with { Profile = ReviewedPpsCandidatePolicy.Gpu },
+            receipt with { CommandSha256 = H('0') }, receipt with { RelativePath = "wrong.mkv" },
+            receipt with { TargetRootId = "source" }, receipt with { Sha256 = H('0') }, receipt with { PeakCommittedBytes = 0 },
+            receipt with { Output = receipt.Output with { Identity = core.Source.Observation.Identity } },
+            receipt with { SourceProof = proof with { ArchiveEligible = true } },
+            receipt with { OutputProof = wrapper with { Core = output with { Frames = output.Frames with { Count = 23 } } } } })
+            Assert.Throws<IOException>(() => ReviewedPpsCandidatePolicy.Match(command, bad));
+    }
+
+    [Fact]
     public void EveryOutputDecodedFrameMustExplicitlyReportLimitedRangeAndNoOpaqueSideData()
     {
         const string row="frame|best_effort_timestamp_time=0.000000|width=1920|height=1080|pix_fmt=yuv420p|sample_aspect_ratio=1:1|interlaced_frame=0";

@@ -13,17 +13,32 @@ public record HevcUnspecifiedOutputProof(string Algorithm, string ReviewSha256, 
     AvcVideoPacketProof VideoPackets, AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets,
     bool ArchiveEligible = false, bool Executable = false);
 
+// Separate v2 wrapper. It binds the exact full reviewed-PPS source proof
+// (including parameter-set history), not just its reusable core observations.
+public record HevcReviewedPpsOutputProof(string Algorithm, string ReviewSha256, string SourceProofSha256,
+    HevcUnspecifiedOutputProof Core, bool ArchiveEligible = false, bool Executable = false);
+
 internal static class HevcUnspecifiedOutputPolicy
 {
     internal const string Algorithm = "hevc-unspecified-colour-output-proof-v1";
+    internal const string ReviewedPpsAlgorithm = "hevc-unspecified-colour-reviewed-pps-output-proof-v2";
 
     internal static void ValidateReview(HevcUnspecifiedOutputReview review, IReadOnlySet<string> approvals)
+    {
+        if (review is null || !approvals.Contains(AvcUnspecifiedProofPolicy.Digest(review)))
+            throw new IOException("Exact locally approved read-only HEVC verification review required.");
+        ValidateReviewEnvelope(review);
+    }
+
+    // The v2 worker already checked its immutable candidate command approval,
+    // and holds the freshly created reserved handle. No synthetic output
+    // approval is manufactured from its newly observed candidate.
+    internal static void ValidateReviewEnvelope(HevcUnspecifiedOutputReview review)
     {
         if (review is null || review.Candidate is null || review.Candidate.Observation is null ||
             review.SourceReview is null || string.IsNullOrWhiteSpace(review.Candidate.RootId) ||
             string.IsNullOrWhiteSpace(review.Candidate.RelativePath) || string.IsNullOrEmpty(review.Candidate.Observation.Identity) ||
-            review.Candidate.Observation.Bytes <= 0 || review.Candidate.Observation.Bytes > Rf20CandidatePolicy.MaximumSourceBytes ||
-            !approvals.Contains(AvcUnspecifiedProofPolicy.Digest(review)))
+            review.Candidate.Observation.Bytes <= 0 || review.Candidate.Observation.Bytes > Rf20CandidatePolicy.MaximumSourceBytes)
             throw new IOException("Exact locally approved read-only HEVC verification review required.");
         AvcUnspecifiedProofPolicy.ValidateReview(review.SourceReview);
         ExecutionContract.Hash(review.SourceProofSha256); ExecutionContract.Hash(review.Candidate.Sha256);
@@ -126,6 +141,41 @@ internal static class HevcUnspecifiedOutputPolicy
             bits.AnnexBSha256, bits.ParameterSetSha256, bits.NonConfigNalSha256, frames.RawSha256, frames.SemanticSha256,
             packets.PayloadSha256, packets.Sha256 }) ExecutionContract.Hash(hash);
     }
+
+    // Durable receipt/reconciliation check. The exact original reservation
+    // path and candidate observation are part of the immutable review digest.
+    // The caller separately checks that the published name still identifies
+    // that same file and the complete receipt/command has exact approval.
+    internal static void MatchReviewedPpsOutput(AvcReviewedPpsSourceReview sourceReview,
+        AvcReviewedPpsSourceProof freshSourceProof, string approvedSourceProofSha256,
+        WorkerSource candidate, HevcReviewedPpsOutputProof wrapper)
+    {
+        ExecutionContract.Hash(approvedSourceProofSha256);
+        if (sourceReview is null || freshSourceProof is null ||
+            AvcUnspecifiedProofPolicy.Digest(freshSourceProof) != approvedSourceProofSha256)
+            throw new IOException("Reviewed-PPS output receipt source proof differs from exact approval.");
+        AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(sourceReview, freshSourceProof,
+            new HashSet<string>(StringComparer.Ordinal) { AvcUnspecifiedProofPolicy.Digest(sourceReview) });
+        var review = new HevcUnspecifiedOutputReview(sourceReview.Review, approvedSourceProofSha256, candidate);
+        ValidateReviewEnvelope(review);
+        var reviewSha = AvcUnspecifiedProofPolicy.Digest(review);
+        if (wrapper is null || wrapper.Algorithm != ReviewedPpsAlgorithm ||
+            wrapper.ArchiveEligible || wrapper.Executable || wrapper.ReviewSha256 != reviewSha ||
+            wrapper.SourceProofSha256 != approvedSourceProofSha256 || wrapper.Core is null)
+            throw new IOException("Invalid reviewed-PPS output wrapper or immutable review digest.");
+        var core = wrapper.Core;
+        if (core.Algorithm != ReviewedPpsAlgorithm || core.ReviewSha256 != reviewSha ||
+            core.SourceProofSha256 != approvedSourceProofSha256 || core.ArchiveEligible || core.Executable ||
+            core.Source != freshSourceProof.Core.Source || core.Candidate != candidate ||
+            core.FfmpegSha256 != NativeMediaProcessor.FfmpegSha256 || core.FfprobeSha256 != NativeMediaProcessor.FfprobeSha256 ||
+            core.Container is null || core.Bitstream is null || core.VideoPackets is null || core.Frames is null || core.CopiedPackets is null ||
+            core.Bitstream.ColourTripletEvidence != "explicit-unspecified")
+            throw new IOException("Invalid reviewed-PPS candidate output proof or unqualified output metadata.");
+        Match(freshSourceProof.Core, candidate, core.Container, core.Bitstream, core.VideoPackets, core.Frames, core.CopiedPackets);
+        ExecutionContract.Hash(core.ProbeSha256); ExecutionContract.Hash(core.ChapterSha256);
+        foreach (var copied in core.CopiedPackets) ExecutionContract.Hash(copied.Sha256);
+    }
+
 }
 
 // Isolated read-only verification. No encoding, approval of candidate creation,
@@ -150,6 +200,14 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
         file.Position = 0; return hash;
     }
 
+    static async Task Check(FileStream file, WorkerSource expected, bool singleLink, CancellationToken ct)
+    {
+        if (WindowsPublication.Observe(file, singleLink) != expected.Observation ||
+            await Hash(file, ct) != expected.Sha256 ||
+            WindowsPublication.Observe(file, singleLink) != expected.Observation)
+            throw new IOException("Pinned source/output differs from exact approved SHA and observation.");
+    }
+
     public async Task<HevcUnspecifiedOutputProof> VerifyAsync(HevcUnspecifiedOutputReview input,
         IReadOnlySet<string> approvedReviewDigests, CancellationToken cancellation)
     {
@@ -166,22 +224,77 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
         using var original = sourceScope.Read(review.SourceReview.Source.RelativePath);
         using var stage = new Scope(root.Path);
         using var candidate = stage.Read(review.Candidate.RelativePath);
-        async Task Check(FileStream file, WorkerSource expected, bool singleLink)
-        {
-            if (WindowsPublication.Observe(file, singleLink) != expected.Observation ||
-                await Hash(file, ct) != expected.Sha256 ||
-                WindowsPublication.Observe(file, singleLink) != expected.Observation)
-                throw new IOException("Pinned source/output differs from exact approved SHA and observation.");
-        }
-        await Check(original, review.SourceReview.Source, false);
-        await Check(candidate, review.Candidate, true);
+        await Check(original, review.SourceReview.Source, false, ct);
+        await Check(candidate, review.Candidate, true, ct);
         var proof = await sourceInspector.InspectAsync(review.SourceReview, ct);
         if (AvcUnspecifiedProofPolicy.Digest(proof) != review.SourceProofSha256)
             throw new IOException("Fresh source proof differs from exact review.");
         using var tools = new Scope(toolsRoot);
         using var ffmpeg = tools.Read("bin/ffmpeg.exe"); using var ffprobe = tools.Read("bin/ffprobe.exe");
+        return await VerifyPinnedCoreAsync(review, proof, HevcUnspecifiedOutputPolicy.Algorithm,
+            original, candidate, tools, ffmpeg, ffprobe, ct);
+    }
+
+    // Trusted worker-only entry point. The caller owns (and retains) all
+    // handles and both source and staging directory chains for the job.
+    // Candidate is observed from the original reservation, not opened by path.
+    internal async Task<HevcReviewedPpsOutputProof> VerifyReviewedPpsPinnedAsync(
+        AvcReviewedPpsSourceReview sourceReview, AvcReviewedPpsSourceProof freshSourceProof,
+        string approvedSourceProofSha256, WorkerSource candidate,
+        Scope sourceScope, FileStream original, Scope targetScope, FileStream reservedCandidate,
+        Scope toolsScope, FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
+    {
+        // Freeze mutable caller-owned records/arrays before asynchronous work.
+        sourceReview = JsonSerializer.Deserialize<AvcReviewedPpsSourceReview>(
+            ExecutionContract.Serialize(sourceReview), ExecutionContract.Json)!;
+        freshSourceProof = JsonSerializer.Deserialize<AvcReviewedPpsSourceProof>(
+            ExecutionContract.Serialize(freshSourceProof), ExecutionContract.Json)!;
+        ExecutionContract.Hash(approvedSourceProofSha256);
+        if (AvcUnspecifiedProofPolicy.Digest(freshSourceProof) != approvedSourceProofSha256)
+            throw new IOException("Fresh pinned reviewed-PPS source proof differs from exact approved digest.");
+        // Approval of the full v2 source proof above binds its review digest.
+        AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(sourceReview, freshSourceProof,
+            new HashSet<string>(StringComparer.Ordinal) { AvcUnspecifiedProofPolicy.Digest(sourceReview) });
+        var review = new HevcUnspecifiedOutputReview(sourceReview.Review, approvedSourceProofSha256, candidate);
+        HevcUnspecifiedOutputPolicy.ValidateReviewEnvelope(review);
+        WindowsMediaWorker.ValidateRoots(configuration);
+        var sourceRoot = configuration.Roots.SingleOrDefault(r => r.Id == sourceReview.Review.Source.RootId && r.Role is "source" or "library")
+            ?? throw new IOException("Explicit source root required.");
+        var stagingRoot = configuration.Roots.SingleOrDefault(r => r.Id == candidate.RootId && r.Role == "staging")
+            ?? throw new IOException("Explicit separate staging root required.");
+        static bool SameRoot(string a, string b) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(a))
+            .Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
+        void AssertScopes()
+        {
+            if (!SameRoot(sourceScope.Root, sourceRoot.Path) || !SameRoot(targetScope.Root, stagingRoot.Path) ||
+                !SameRoot(toolsScope.Root, toolsRoot))
+                throw new IOException("Pinned source, staging or tool scope differs from worker configuration.");
+            sourceScope.AssertPinnedRead(sourceReview.Review.Source.RelativePath, original);
+            targetScope.AssertLive();
+            WindowsPublication.AssertReserved(targetScope, candidate.RelativePath, reservedCandidate);
+            toolsScope.AssertPinnedRead("bin/ffmpeg.exe", ffmpeg);
+            toolsScope.AssertPinnedRead("bin/ffprobe.exe", ffprobe);
+        }
+        AssertScopes();
+        await Check(original, sourceReview.Review.Source, false, ct);
+        await Check(reservedCandidate, candidate, true, ct);
+        var core = await VerifyPinnedCoreAsync(review, freshSourceProof.Core, HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
+            original, reservedCandidate, toolsScope, ffmpeg, ffprobe, ct, phase);
+        AssertScopes();
+        var wrapper = new HevcReviewedPpsOutputProof(HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
+            core.ReviewSha256, approvedSourceProofSha256, core);
+        HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(sourceReview, freshSourceProof,
+            approvedSourceProofSha256, candidate, wrapper);
+        return wrapper;
+    }
+
+    private async Task<HevcUnspecifiedOutputProof> VerifyPinnedCoreAsync(HevcUnspecifiedOutputReview review,
+        AvcUnspecifiedSourceProof proof, string algorithm, FileStream original, FileStream candidate,
+        Scope tools, FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
+    {
         if (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256)
             throw new IOException("Pinned output verification tools required.");
+        phase?.Invoke("verify-inventory");
         var container = MatroskaUnspecifiedColourInspector.InspectHevc(candidate, ct);
         async Task Probe(FileStream file, string[] args, Stream sink, long bound)
         {
@@ -210,12 +323,14 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
             bits = scanner.Complete();
             if (bits.Bytes != result.OutputBytes) throw new IOException("Incomplete HEVC Annex-B proof byte accounting.");
         }
+        phase?.Invoke("verify-frames");
         AvcFrameProof frames;
         using (var sink = new AvcUnspecifiedFramePacketProof(true, index, container.Width, container.Height, proof.SampleAspectRatio, requireExplicitLimited: true))
         {
             await Probe(candidate, AvcUnspecifiedFramePacketProof.Arguments(true), sink, Rf20CandidatePolicy.EvidenceBytes);
             frames = sink.CompleteFrames();
         }
+        phase?.Invoke("verify-packets");
         AvcVideoPacketProof packets;
         using (var sink = new AvcUnspecifiedFramePacketProof(false, index, container.Width, container.Height, proof.SampleAspectRatio, requireExplicitLimited: true))
         {
@@ -230,15 +345,20 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
             copied = sink.Complete();
         }
         HevcUnspecifiedOutputPolicy.Match(proof, review.Candidate, container, bits, packets, frames, copied);
+        phase?.Invoke("verify-decode");
         var decode = await NativeProcess.RunFullTitle(tools.Resolve("bin/ffmpeg.exe"),
             ["-nostdin", "-v", "error", "-xerror", "-max_alloc", "67108864", "-threads", "2", "-protocol_whitelist", "fd",
             "-format_whitelist", "matroska,webm", "-i", "fd:", "-map", "0:v", "-map", "0:a", "-threads", "2", "-f", "null", "-"],
             candidate, Stream.Null, 65536, ct);
         if (decode.ExitCode != 0 || !string.IsNullOrWhiteSpace(decode.Stderr))
             throw new IOException(WindowsRf20CandidateWorker.NativeFailure("HEVC decode proof", decode));
-        await Check(original, review.SourceReview.Source, false);
-        await Check(candidate, review.Candidate, true);
-        return new(HevcUnspecifiedOutputPolicy.Algorithm, AvcUnspecifiedProofPolicy.Digest(review), review.SourceProofSha256,
+        phase?.Invoke("verify-hashes");
+        await Check(original, review.SourceReview.Source, false, ct);
+        await Check(candidate, review.Candidate, true, ct);
+        if (algorithm == HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm &&
+            (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256))
+            throw new IOException("Pinned output verification tool digest changed.");
+        return new(algorithm, AvcUnspecifiedProofPolicy.Digest(review), review.SourceProofSha256,
             proof.Source, review.Candidate, NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256,
             AvcUnspecifiedProofPolicy.Digest(outputProbe), chapterSha, container, bits, packets, frames, copied);
     }
