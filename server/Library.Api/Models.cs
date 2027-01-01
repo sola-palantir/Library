@@ -129,6 +129,7 @@ public sealed class LibraryOptions
     // Explicit isolated qualification configuration only; no installed worker execution.
     public bool CandidateQueueFixture { get; set; }
     public bool CandidateFullTitleScope { get; set; }
+    public bool CandidateRecoveryScope { get; set; }
     public string? CandidateManagedPlanPath { get; set; }
     public string? CandidateManagedPlanSha256 { get; set; }
     public bool EnableSampleRemux { get; set; }

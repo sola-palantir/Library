@@ -14,11 +14,15 @@ import {
   encodeDuration,
   parseCandidateQueue,
   receiptVerificationView,
+  canRecoverCandidate,
+  recoveryRequest,
+  recoveryPhase,
 } from "./candidateQueue.ts";
 import type {
   CandidateJob,
   CandidateQueueView,
   CandidateSnapshot,
+  CandidateRecovery,
 } from "./candidateQueue.ts";
 
 const hash = "a".repeat(64);
@@ -851,4 +855,166 @@ test("full-title scope is separately validated and never renews the exact UTC ap
     },
   ])
     assert.throws(() => parseCandidateQueue(bad));
+});
+
+// Deliberately invented structural projections. No native execution or receipt.
+const recoveryFixture = (): CandidateQueueView => {
+  const base = fixture();
+  const command = {
+    ...base.jobs[0].command,
+    dtsDurationPolicy: "diagnostic-dts-hdma-matroska-default-duration-v1",
+  };
+  return {
+    mode: "managed-recovery",
+    label: "Invented recovery projection only",
+    controlToken: hash,
+    jobs: [],
+    recovery: {
+      jobId: id,
+      command,
+      commandSha256: hash,
+      recoveryPlanSha256: "c".repeat(64),
+      reviewSha256: hash,
+      approvedRecoveryEvidenceSha256: hash,
+      historicalCandidate: {
+        rootId: "stage",
+        relativePath: "reviewed-pps-nvenc-cq24-" + id + ".mkv.partial",
+        observation: {
+          bytes: 500,
+          ticks: 639344448000000000,
+          identity: "4:5:6",
+        },
+        sha256: "d".repeat(64),
+      },
+      reconcile: false,
+      approvedFromUtc: "2027-01-01T01:00:00Z",
+      approvedUntilUtc: "2027-01-01T03:00:00Z",
+      status: "queued",
+      revision: 1,
+      claimId: null,
+      phase: null,
+      sequence: null,
+      lastContactUtc: null,
+      completedCandidate: null,
+      resultSha256: null,
+      failureCategory: null,
+      launchAllowed: true,
+      cancelAllowed: true,
+      terminalReceiptEligible: false,
+      archiveEligible: false,
+      executable: false,
+    },
+  };
+};
+test("managed recovery exact projection enables only a one-use verification request", () => {
+  const view = parseCandidateQueue(recoveryFixture());
+  const row = view.recovery!;
+  const now = Date.parse("2027-01-01T02:00:00Z");
+  assert.equal(canRecoverCandidate(row, false, now), true);
+  assert.equal(canRecoverCandidate(row, true, now), false);
+  assert.equal(
+    canRecoverCandidate(row, false, Date.parse(row.approvedUntilUtc)),
+    false,
+  );
+  assert.deepEqual(recoveryRequest(row), {
+    expectedRevision: 1,
+    commandSha256: hash,
+    recoveryPlanSha256: "c".repeat(64),
+  });
+  assert.equal(
+    candidateModePresentation(view.mode).badge,
+    "Approved recovery · isolated",
+  );
+  assert.deepEqual(candidateActions(view.mode, state("running")), []);
+  assert.equal(canStartCandidate(view.mode, fixture().jobs[0]), false);
+});
+test("invented recovery observations never imply a percent, completion or fresh contact", () => {
+  const view = recoveryFixture(),
+    row = view.recovery!;
+  Object.assign(row, {
+    status: "running",
+    launchAllowed: false,
+    claimId: id,
+    phase: "verify-dts-frames",
+    sequence: 9,
+    lastContactUtc: "2027-01-01T02:00:00Z",
+  });
+  assert.equal(parseCandidateQueue(view).recovery?.status, "running");
+  const observation = recoveryPhase(
+    row,
+    true,
+    Date.parse("2027-01-01T02:00:30Z"),
+  );
+  assert.equal(observation.recent, true);
+  assert.match(observation.label, /DTS frame/);
+  assert.equal(
+    recoveryPhase(row, true, Date.parse("2027-01-01T02:01:01Z")).recent,
+    false,
+  );
+  assert.equal(
+    recoveryPhase(row, false, Date.parse("2027-01-01T02:00:30Z")).recent,
+    false,
+  );
+  assert.equal(
+    recoveryPhase(
+      { ...row, status: "review-required" },
+      true,
+      Date.parse("2027-01-01T02:00:30Z"),
+    ).recent,
+    false,
+  );
+  assert.equal(row.completedCandidate, null);
+});
+test("recovery completion requires exact final physical identity and nonauthority flags", () => {
+  const view = recoveryFixture(),
+    row = view.recovery!;
+  const final = {
+    ...row.historicalCandidate,
+    relativePath: row.historicalCandidate.relativePath.replace(
+      /\.partial$/,
+      "",
+    ),
+  };
+  Object.assign(row, {
+    status: "recovery-completed",
+    claimId: id,
+    phase: "recovery-completed",
+    sequence: 12,
+    lastContactUtc: "2027-01-01T02:00:00Z",
+    completedCandidate: final,
+    resultSha256: hash,
+    launchAllowed: false,
+    cancelAllowed: false,
+  });
+  assert.equal(
+    parseCandidateQueue(view).recovery?.completedCandidate?.sha256,
+    row.historicalCandidate.sha256,
+  );
+  for (const mutation of [
+    { status: "running" },
+    { archiveEligible: true },
+    { terminalReceiptEligible: true },
+    { executable: true },
+    { completedCandidate: null },
+    { resultSha256: null },
+    { completedCandidate: { ...final, sha256: hash } },
+    { completedCandidate: { ...final, relativePath: "wrong.mkv" } },
+    {
+      completedCandidate: {
+        ...final,
+        observation: { ...final.observation, ticks: 3 },
+      },
+    },
+    { phase: "encoding" },
+    { launchAllowed: true },
+    { cancelAllowed: true },
+  ])
+    assert.throws(() =>
+      parseCandidateQueue({ ...view, recovery: { ...row, ...mutation } }),
+    );
+  assert.throws(() => parseCandidateQueue({ ...view, jobs: fixture().jobs }));
+  assert.throws(() => parseCandidateQueue({ ...view, mode: "managed-native" }));
+  assert.throws(() =>
+    parseCandidateQueue({ ...view, recovery: { ...row, phase: "unknown" } }),
+  );
 });

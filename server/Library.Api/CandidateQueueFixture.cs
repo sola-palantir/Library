@@ -11,16 +11,19 @@ namespace Library.Api;
 // source path authority or production feature activation.
 internal sealed class CandidateQueueFixture
 {
-    readonly NativeCandidateQueueStore store;
+    readonly NativeCandidateQueueStore? store;
     readonly ManagedCandidateAppSession? managed;
+    readonly ManagedRecoveryAppSession? recovery;
     readonly string token=Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
     static readonly JsonSerializerOptions Strict = new(ExecutionContract.Json) {
         PropertyNameCaseInsensitive=false,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties=false,MaxDepth=16 };
     sealed record ControlRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string Action);
     internal CandidateQueueFixture(NativeCandidateQueueStore store,ManagedCandidateAppSession? managed=null)=>(this.store,this.managed)=(store,managed);
+    internal CandidateQueueFixture(ManagedRecoveryAppSession recovery)=>this.recovery=recovery;
+    sealed record RecoveryRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256,[property:JsonRequired] string RecoveryPlanSha256);
     sealed record StartRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256);
-    internal void Stop()=>managed?.Stop();
+    internal void Stop(){managed?.Stop();recovery?.Stop();}
     static string Id()=>Guid.NewGuid().ToString("N");
     static string Digest<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
     static void Require(bool ok,string message){if(!ok)throw new InvalidOperationException(message);}
@@ -42,14 +45,16 @@ internal sealed class CandidateQueueFixture
     // review connection is allowed. Never reuse/overwrite an existing queue.
     internal static CandidateQueueFixture? CreateIfRequested(LibraryOptions options,string environment)
     {
+        Require(!options.CandidateRecoveryScope||options.CandidateQueueFixture&&!options.CandidateFullTitleScope,
+            "Recovery scope requires its own explicit isolated candidate gate.");
         Require(!options.CandidateFullTitleScope || options.CandidateQueueFixture,
             "Full-title scope requires explicit isolated candidate gate.");
         if(!options.CandidateQueueFixture)
         {
-            Require(environment!="CandidateFullTitle","Full-title environment requires explicit isolated candidate gate.");
+            Require(environment is not ("CandidateFullTitle" or "CandidateRecovery"),"Full-title environment requires explicit isolated candidate gate.");
             return null;
         }
-        Require(environment==(options.CandidateFullTitleScope?"CandidateFullTitle":"CandidateQualification")&&options.ExecutionBackend==ExecutionMode.Windows&&
+        Require(environment==(options.CandidateRecoveryScope?"CandidateRecovery":options.CandidateFullTitleScope?"CandidateFullTitle":"CandidateQualification")&&options.ExecutionBackend==ExecutionMode.Windows&&
             options.Roots.Count==0&&options.WorkerQualification is null&&options.ReviewSession is null&&
             options.ReadOnlyConnection is null&&options.FfmpegPath is null&&options.FfprobePath is null&&
             !options.EnableSampleRemux&&!options.EnableSampleEncode&&!options.EnableSampleHandoff&&options.SampleHandoffGrant is null&&
@@ -60,6 +65,12 @@ internal sealed class CandidateQueueFixture
         Require(Path.IsPathFullyQualified(options.DataPath)&&data==options.DataPath&&Path.GetFileName(data)=="catalog",
             "Candidate fixture requires a canonical dedicated catalog path.");
         var parent=Directory.GetParent(data)??throw new InvalidOperationException("Dedicated fixture parent required.");
+        if(options.CandidateRecoveryScope)
+        {
+            Require(options.CandidateManagedPlanPath is not null&&options.CandidateManagedPlanSha256 is not null,
+                "Recovery scope requires an exact independently approved recovery plan.");
+            return new(ManagedRecoveryAppSession.Create(options,parent.FullName));
+        }
         Require(!options.CandidateFullTitleScope || (options.CandidateManagedPlanPath is not null && options.CandidateManagedPlanSha256 is not null),
             "Full-title scope requires an exact administrator-approved plan and digest.");
         if(options.CandidateManagedPlanPath is not null||options.CandidateManagedPlanSha256 is not null)
@@ -101,9 +112,9 @@ internal sealed class CandidateQueueFixture
         }
         return new(NativeCandidateQueueStore.Open(database,store.InstanceId));
     }
-    object View()=>managed is not null?managed.View(token):new {
+    object View()=>recovery is not null?recovery.View(token):managed is not null?managed.View(token):new {
         mode="invented-queue",label="Invented queue qualification (no real encoding)",controlToken=token,
-        jobs=store.ListReviews().Select(j=>new {
+        jobs=store!.ListReviews().Select(j=>new {
             jobId=j.Command.JobId,
             sourceLabel=j.Command.SourceReview.Review.SourceAssetId switch {
                 1=>"Invented running CPU",2=>"Invented queued GPU",3=>"Invented queued CPU",_=>"Unexpected invented source"},
@@ -175,6 +186,30 @@ internal sealed class CandidateQueueFixture
             }
             catch(JsonException){return Results.BadRequest();}
         });
+        app.MapPost("/api/native-candidates/{jobId}/recover",async (HttpContext context,string jobId)=>{
+            if(fixture?.recovery is null)return Results.NotFound();
+            if(!Local(context)||!fixture.Token(context))return Results.StatusCode(403);
+            if(context.Request.ContentType!="application/json")return Results.StatusCode(415);
+            try
+            {
+                var bytes=new byte[1025];int used=0;
+                while(used<bytes.Length)
+                {
+                    int count=await context.Request.Body.ReadAsync(bytes.AsMemory(used),context.RequestAborted);
+                    if(count==0)break;used+=count;
+                }
+                if(used is <1 or >1024)return Results.BadRequest();
+                var request=JsonSerializer.Deserialize<RecoveryRequest>(bytes.AsSpan(0,used),Strict);
+                if(request is null||request.ExpectedRevision<0||request.CommandSha256 is null||request.RecoveryPlanSha256 is null||
+                    !Guid.TryParseExact(jobId,"N",out _))return Results.BadRequest();
+                fixture.recovery.Start(jobId,request.ExpectedRevision,request.CommandSha256,request.RecoveryPlanSha256);
+                context.Response.Headers.CacheControl="no-store";
+                return Results.Json(fixture.View(),ExecutionContract.Json,statusCode:202);
+            }
+            catch(JsonException){return Results.BadRequest();}
+            catch(Exception e) when(e is IOException or InvalidOperationException or ArgumentException)
+            {return Results.Json(new{category="recovery-state-refused"},statusCode:409);}
+        });
         app.MapPost("/api/native-candidates/{jobId}/control",async (HttpContext context,string jobId)=>{
             if(fixture is null)return Results.NotFound();
             if(!Local(context)||!fixture.Token(context))return Results.StatusCode(403);
@@ -194,7 +229,14 @@ internal sealed class CandidateQueueFixture
                 if(control is null||control.ExpectedRevision<0||control.Action is null||
                     !Guid.TryParseExact(jobId,"N",out _))return Results.BadRequest();
                 if(control.Action is not ("pause" or "resume" or "cancel"))return Results.Conflict();
-                fixture.store.Control(jobId,control.ExpectedRevision,control.Action,DateTimeOffset.UtcNow);
+                if(fixture.recovery is not null)
+                {
+                    if(control.Action!="cancel")return Results.Conflict();
+                    try{fixture.recovery.Cancel(jobId,control.ExpectedRevision);}
+                    catch(Exception e) when(e is IOException or InvalidOperationException or ArgumentException)
+                    {return Results.Json(new{category="recovery-state-refused"},statusCode:409);}
+                }
+                else fixture.store!.Control(jobId,control.ExpectedRevision,control.Action,DateTimeOffset.UtcNow);
                 context.Response.Headers.CacheControl="no-store";
                 return Results.Json(fixture.View(),ExecutionContract.Json);
             }

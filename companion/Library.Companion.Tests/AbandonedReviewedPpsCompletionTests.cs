@@ -204,4 +204,37 @@ public sealed class AbandonedReviewedPpsCompletionTests
             f.Final with{ArchiveEligible=true},f.Final with{Executable=true}})
             Assert.Throws<IOException>(()=>AbandonedReviewedPpsCompletionPolicy.Complete(i,v,f.Prior,changed));
     }
+
+    [Fact]
+    public void ManagedRecoveryWorkerReadsOnlyExactCanonicalReviewedInvocationAndBoundClaim()
+    {
+        // Pure invented structural proof only; no media, native worker,
+        // receipt signature or successful staging operation is fabricated.
+        var f=CompletionFixture();
+        var cmd=f.Review.RecoveryReview.HistoricalCommand;
+        var inv=new ManagedRecoveryWorkerEntry.Invocation(new WindowsWorkerConfiguration(
+            Path.Combine(Path.GetTempPath(),"no-recovery-state"),[new("source",Path.Combine(Path.GetTempPath(),"no-source"),"source"),
+                new("stage",Path.Combine(Path.GetTempPath(),"no-stage"),"staging")]),f.Review,f.Prior,Path.Combine(Path.GetTempPath(),"no-tools"));
+        byte[] raw=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(inv));
+        string sha=Convert.ToHexStringLower(SHA256.HashData(raw));
+        var now=DateTimeOffset.UtcNow;
+        var plan=new ManagedRecoveryPlan(1,new string('a',40),new string('b',40),"invented",sha,D(f.Review),D(f.Prior),
+            cmd,D(cmd),f.Review.RecoveryReview.Candidate,"invented-manager",H('c'),"invented-companion",H('d'),
+            now.AddMinutes(-1),now.AddMinutes(1),false);
+        var typed=ManagedRecoveryWorkerEntry.ReadInvocation(raw,plan);
+        Assert.Equal(ExecutionContract.Serialize(inv),ExecutionContract.Serialize(typed));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ReadInvocation(raw,plan with{InvocationBytesSha256=H('e')}));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ReadInvocation(raw,plan with{ReviewSha256=H('e')}));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ReadInvocation(raw,plan with{ApprovedRecoveryEvidenceSha256=H('e')}));
+        var changed=Encoding.UTF8.GetBytes(" "+Encoding.UTF8.GetString(raw));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ReadInvocation(changed,plan with
+            {InvocationBytesSha256=Convert.ToHexStringLower(SHA256.HashData(changed))}));
+        var start=new ManagedRecoveryStart(H('f'),new string('2',32),D(cmd),D(f.Review));
+        ManagedRecoveryWorkerEntry.ValidateStart(start,plan,H('f'));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ValidateStart(start with{CommandSha256=H('e')},plan,H('f')));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ValidateStart(start with{ReviewSha256=H('e')},plan,H('f')));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ValidateStart(start,plan,H('e')));
+        Assert.Throws<InvalidDataException>(()=>ManagedRecoveryWorkerEntry.ValidateStart(start,plan with
+            {ApprovedFromUtc=now.AddMinutes(-2),ApprovedUntilUtc=now.AddMinutes(-1)},H('f')));
+    }
 }

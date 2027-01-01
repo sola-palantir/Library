@@ -366,3 +366,12 @@
   font-weight: 600;
   font-size: 12px;
 }
+.candidate-recovery-approval {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.candidate-recovery-approval h4 {
+  margin-bottom: 8px;
+}

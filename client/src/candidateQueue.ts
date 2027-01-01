@@ -4,7 +4,8 @@
 export type CandidateMode =
   | "invented-queue"
   | "native-evidence"
-  | "managed-native";
+  | "managed-native"
+  | "managed-recovery";
 export const fullTitleScope = "admin-reviewed-strict-full-title-v1" as const;
 export type CandidateScope = typeof fullTitleScope;
 export type CandidateAction = "pause" | "resume" | "cancel";
@@ -109,6 +110,39 @@ export type CandidateJob = {
   launchAllowed?: boolean;
   launchPending?: boolean;
 };
+export type RecoveryStatus =
+  | "queued"
+  | "running"
+  | "cancel-requested"
+  | "review-required"
+  | "recovery-completed"
+  | "cancelled";
+export type CandidateRecovery = {
+  jobId: string;
+  command: CandidateCommand;
+  commandSha256: string;
+  recoveryPlanSha256: string;
+  reviewSha256: string;
+  approvedRecoveryEvidenceSha256: string;
+  historicalCandidate: Source;
+  reconcile: boolean;
+  approvedFromUtc: string;
+  approvedUntilUtc: string;
+  status: RecoveryStatus;
+  revision: number;
+  claimId: string | null;
+  phase: string | null;
+  sequence: number | null;
+  lastContactUtc: string | null;
+  completedCandidate: Source | null;
+  resultSha256: string | null;
+  failureCategory: string | null;
+  launchAllowed: boolean;
+  cancelAllowed: boolean;
+  terminalReceiptEligible: false;
+  executable: false;
+  archiveEligible: false;
+};
 export type CandidateQueueView = {
   mode: CandidateMode;
   label: string;
@@ -118,12 +152,14 @@ export type CandidateQueueView = {
   approvedFromUtc?: string | null;
   approvedUntilUtc?: string | null;
   approvedPlanSha256?: string | null;
+  recovery?: CandidateRecovery;
 };
 
 export const validMode = (value: unknown): value is CandidateMode =>
   value === "invented-queue" ||
   value === "native-evidence" ||
-  value === "managed-native";
+  value === "managed-native" ||
+  value === "managed-recovery";
 const nonnegativeInt = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const positiveInt = (value: unknown): value is number =>
@@ -257,6 +293,186 @@ function receiptSnapshotShape(snapshot: Record<string, unknown>) {
   );
 }
 
+// Recovery is a separate evidence-only state machine. It must never be
+// projected into the ordinary queue, encode metrics or receipt authority.
+const recoveryPhases: Record<string, string> = {
+  "recovery-hash-before":
+    "Checking pinned source, retained candidate and intent",
+  "preflight-inventory": "Rechecking source inventory",
+  "preflight-frames": "Rechecking source frames",
+  "preflight-packets": "Rechecking source packet evidence",
+  "verify-inventory": "Checking retained candidate inventory",
+  "verify-frames": "Checking retained candidate frames",
+  "verify-packets": "Checking copied packet evidence",
+  "verify-dts-packets": "Checking DTS packet representation",
+  "verify-dts-frames": "Checking decoded DTS frame evidence",
+  "verify-decode": "Decoding candidate for verification",
+  "verify-hashes": "Verifying source and candidate digests",
+  "recovery-hash-after":
+    "Final pinned source, candidate and journal hash checks",
+  "recovery-publishing": "Publishing verified staging candidate",
+  "recovery-intent": "Recovery intent checkpoint reported",
+  "recovery-verified": "Verified partial checkpoint reported",
+  "recovery-published": "Staging publication checkpoint reported",
+  "recovery-completed":
+    "Final recovery checkpoint reported · acceptance pending",
+};
+const recoveryStatuses: Record<RecoveryStatus, string> = {
+  queued: "Review required · ready for approved recovery",
+  running: "Verification active",
+  "cancel-requested": "Cancellation requested",
+  "review-required": "Review required",
+  "recovery-completed": "Recovered staging candidate",
+  cancelled: "Cancelled before verification",
+};
+function recoveryShape(value: unknown): value is CandidateRecovery {
+  if (!object(value)) return false;
+  const command = value.command;
+  const historical = value.historicalCandidate;
+  const final = value.completedCandidate;
+  const from = utcMilliseconds(value.approvedFromUtc);
+  const until = utcMilliseconds(value.approvedUntilUtc);
+  const contact = utcMilliseconds(value.lastContactUtc);
+  if (
+    !idShape(value.jobId) ||
+    ![
+      value.commandSha256,
+      value.recoveryPlanSha256,
+      value.reviewSha256,
+      value.approvedRecoveryEvidenceSha256,
+    ].every(digestShape) ||
+    !object(command) ||
+    command.jobId !== value.jobId ||
+    !knownProfile(command.profile) ||
+    !digestShape(command.sourceProofSha256) ||
+    command.confirmFullTitle !== true ||
+    command.dtsDurationPolicy !==
+      "diagnostic-dts-hdma-matroska-default-duration-v1" ||
+    !object(command.sourceReview) ||
+    !object(command.sourceReview.review) ||
+    command.sourceReview.review.confirmSourceComplete !== true ||
+    !sourceShape(command.sourceReview.review.source) ||
+    !object(historical) ||
+    !sourceShape(historical) ||
+    historical.rootId !== command.targetRootId ||
+    !object(historical.observation) ||
+    // Native NTFS ticks can exceed JS safe integer range. The controller
+    // validates the exact Int64 value; this display checks only represented values.
+    !finiteNonnegative(historical.observation.ticks) ||
+    !Number.isInteger(historical.observation.ticks) ||
+    typeof value.reconcile !== "boolean" ||
+    from === null ||
+    until === null ||
+    until <= from ||
+    until - from > 24 * 60 * 60 * 1000 ||
+    typeof value.status !== "string" ||
+    !Object.hasOwn(recoveryStatuses, value.status) ||
+    !nonnegativeInt(value.revision) ||
+    (value.sequence !== null && !positiveInt(value.sequence)) ||
+    (value.claimId !== null && !idShape(value.claimId)) ||
+    (value.phase !== null &&
+      (typeof value.phase !== "string" ||
+        !Object.hasOwn(recoveryPhases, value.phase))) ||
+    (value.lastContactUtc !== null && (contact === null || contact < from)) ||
+    !optionalString(value.failureCategory) ||
+    typeof value.launchAllowed !== "boolean" ||
+    typeof value.cancelAllowed !== "boolean" ||
+    value.terminalReceiptEligible !== false ||
+    value.executable !== false ||
+    value.archiveEligible !== false ||
+    (value.launchAllowed && value.status !== "queued") ||
+    (value.cancelAllowed && !["queued", "running"].includes(value.status))
+  )
+    return false;
+  if (
+    (value.phase === null) !== (value.sequence === null) ||
+    (value.phase === null) !== (value.lastContactUtc === null) ||
+    (value.phase !== null && value.claimId === null) ||
+    (["running", "cancel-requested", "recovery-completed"].includes(
+      value.status,
+    ) &&
+      value.claimId === null) ||
+    (["queued", "cancelled"].includes(value.status) && value.claimId !== null)
+  )
+    return false;
+  const prefix =
+    command.profile === "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1"
+      ? "reviewed-pps-nvenc-cq24"
+      : "reviewed-pps-rf20";
+  const destination = prefix + "-" + value.jobId + ".mkv";
+  if (historical.relativePath !== destination + ".partial") return false;
+  if (value.status !== "recovery-completed")
+    return final === null && value.resultSha256 === null;
+  return (
+    object(final) &&
+    sourceShape(final) &&
+    object(final.observation) &&
+    final.relativePath === destination &&
+    final.rootId === historical.rootId &&
+    final.sha256 === historical.sha256 &&
+    final.observation.identity === historical.observation.identity &&
+    final.observation.bytes === historical.observation.bytes &&
+    final.observation.ticks === historical.observation.ticks &&
+    digestShape(value.resultSha256) &&
+    !value.launchAllowed &&
+    !value.cancelAllowed
+  );
+}
+
+export function recoveryApprovalActive(
+  recovery: CandidateRecovery,
+  now = Date.now(),
+) {
+  const from = utcMilliseconds(recovery.approvedFromUtc);
+  const until = utcMilliseconds(recovery.approvedUntilUtc);
+  return from !== null && until !== null && from <= now && now < until;
+}
+export function canRecoverCandidate(
+  recovery: CandidateRecovery,
+  attempted: boolean,
+  now = Date.now(),
+) {
+  return (
+    recovery.status === "queued" &&
+    recovery.launchAllowed &&
+    !attempted &&
+    recoveryApprovalActive(recovery, now)
+  );
+}
+export function recoveryRequest(recovery: CandidateRecovery) {
+  return {
+    expectedRevision: recovery.revision,
+    commandSha256: recovery.commandSha256,
+    recoveryPlanSha256: recovery.recoveryPlanSha256,
+  };
+}
+export function recoveryStatus(recovery: CandidateRecovery) {
+  return recoveryStatuses[recovery.status];
+}
+export function recoveryPhase(
+  recovery: CandidateRecovery,
+  online: boolean,
+  now = Date.now(),
+) {
+  const contact = utcMilliseconds(recovery.lastContactUtc);
+  const recent =
+    online &&
+    recovery.status === "running" &&
+    contact !== null &&
+    now >= contact &&
+    now - contact <= 60_000 &&
+    recoveryApprovalActive(recovery, now);
+  return {
+    label: recovery.phase
+      ? recoveryPhases[recovery.phase]
+      : "No verification phase observed",
+    recent,
+    contact: recent
+      ? "Recent controller phase observation"
+      : "Last observation only · current liveness unconfirmed",
+  };
+}
+
 // Fail closed for an incorrect or inconsistent response envelope. This checks
 // presentation structure, not native proof validity or sender authority.
 export function parseCandidateQueue(value: unknown): CandidateQueueView {
@@ -272,6 +488,22 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       : value.controlToken !== null)
   )
     throw new Error("Candidate queue response unavailable or inconsistent.");
+  if (value.mode === "managed-recovery") {
+    if (
+      value.jobs.length !== 0 ||
+      value.scope != null ||
+      value.approvedPlanSha256 != null ||
+      value.approvedFromUtc != null ||
+      value.approvedUntilUtc != null ||
+      !recoveryShape(value.recovery)
+    )
+      throw new Error(
+        "Recovery evidence or controller state unavailable or inconsistent.",
+      );
+    return value as unknown as CandidateQueueView;
+  }
+  if (value.recovery != null)
+    throw new Error("Unexpected recovery disposition.");
   const from = utcMilliseconds(value.approvedFromUtc);
   const until = utcMilliseconds(value.approvedUntilUtc);
   if (value.scope === fullTitleScope) {
@@ -451,6 +683,19 @@ export function candidateModePresentation(
   mode: CandidateMode | undefined,
   scope?: CandidateScope | null,
 ) {
+  if (mode === "managed-recovery")
+    return {
+      badge: "Approved recovery · isolated",
+      title: "Resume verification of retained candidate",
+      notice:
+        "Only the exact preapproved recovery plan may run. No re-encode, automatic retry, archive, source replacement or deletion.",
+      origin:
+        "Abandoned verified-partial recovery · distinct from normal native receipt",
+      receiptTitle: "Recovered staging candidate",
+      receiptNote:
+        "Recovered staging evidence only. Not an ordinary terminal receipt, archive eligible, or executable.",
+      receiptCount: "Recovered staging candidates",
+    };
   if (mode === "managed-native" && scope === fullTitleScope)
     return {
       badge: "Approved full-title · isolated",
