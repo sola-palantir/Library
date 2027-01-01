@@ -160,7 +160,7 @@ internal static class NativeReceiptQualification
         string? home = null;
         NativeCandidateQueueStore? managedStore=null;
         NativeCandidateClaimReceipt? managedClaim=null;
-        ManagedDispatchController? managedDispatch=null;
+        ManagedCandidateDispatchController? managedDispatch=null;
         var checks = new List<string>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(25));
         var ct = timeout.Token;
@@ -262,7 +262,10 @@ internal static class NativeReceiptQualification
             NativeCandidateProgress[] actualProgress;
             if(dispatch is not null)
             {
-                var execution=await dispatch.RunAsync(store,claim,binding,mode,ct);
+                var execution=await dispatch.RunAsync<ReviewedPpsCandidateResult>(store,claim,binding,row=>
+                    mode=="DISPATCH-CANCEL"&&row.Progress?.Phase=="hashing-source"?ManagedDispatchControl.Cancel:
+                    mode=="DISPATCH-DISCONNECT"&&row.Progress?.Phase=="hashing-source"?ManagedDispatchControl.Disconnect:
+                    ManagedDispatchControl.Continue,ct);
                 actualProgress=execution.Progress;
                 if(mode!="DISPATCH")
                 {

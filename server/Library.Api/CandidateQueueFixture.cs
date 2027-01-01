@@ -1,0 +1,156 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Library.Execution;
+
+namespace Library.Api;
+
+// Explicit qualification-only composition of the product queue read model
+// and controls. This is not an installed-worker grant issuer, dispatch route,
+// source path authority or production feature activation.
+internal sealed class CandidateQueueFixture
+{
+    readonly NativeCandidateQueueStore store;
+    readonly string token=Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+    static readonly JsonSerializerOptions Strict = new(ExecutionContract.Json) {
+        PropertyNameCaseInsensitive=false,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties=false,MaxDepth=16 };
+    sealed record ControlRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string Action);
+    internal CandidateQueueFixture(NativeCandidateQueueStore store)=>this.store=store;
+    static string Id()=>Guid.NewGuid().ToString("N");
+    static string Digest<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
+    static void Require(bool ok,string message){if(!ok)throw new InvalidOperationException(message);}
+
+    internal static int? ExplicitLoopbackPort(LibraryOptions options,IConfiguration config)
+    {
+        if(!options.CandidateQueueFixture)return null;
+        var value=config["urls"];
+        Require(value is not null&&Uri.TryCreate(value,UriKind.Absolute,out var address)&&
+            address.Scheme=="http"&&address.Host=="127.0.0.1"&&address.Port is >0 and <=65535&&
+            value==$"http://127.0.0.1:{address.Port}"&&!config.GetSection("Kestrel:Endpoints").Exists(),
+            "Candidate fixture requires an explicit exclusive IPv4 loopback HTTP bind.");
+        return new Uri(value!).Port;
+    }
+
+    // This flag is explicitly unusable in ordinary app mode. Its dedicated
+    // fresh parent contains only a catalog and a separate invented queue.
+    // No media/storage root, worker/live credentials, deployment or imported
+    // review connection is allowed. Never reuse/overwrite an existing queue.
+    internal static CandidateQueueFixture? CreateIfRequested(LibraryOptions options,string environment)
+    {
+        if(!options.CandidateQueueFixture)return null;
+        Require(environment=="CandidateQualification"&&options.ExecutionBackend==ExecutionMode.Windows&&
+            options.Roots.Count==0&&options.WorkerQualification is null&&options.ReviewSession is null&&
+            options.ReadOnlyConnection is null&&options.FfmpegPath is null&&options.FfprobePath is null&&
+            !options.EnableSampleRemux&&!options.EnableSampleEncode&&!options.EnableSampleHandoff&&options.SampleHandoffGrant is null&&
+            Environment.GetEnvironmentVariable("LIBRARY_RESTORE_REVIEWED_SHA256") is null&&
+            Environment.GetEnvironmentVariable("LIBRARY_MANAGED_START_PAUSED") is null,
+            "Candidate fixture requires explicit isolated qualification mode and no live media or deployment configuration.");
+        string data=Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.DataPath));
+        Require(Path.IsPathFullyQualified(options.DataPath)&&data==options.DataPath&&Path.GetFileName(data)=="catalog",
+            "Candidate fixture requires a canonical dedicated catalog path.");
+        var parent=Directory.GetParent(data)??throw new InvalidOperationException("Dedicated fixture parent required.");
+        const string prefix="library-candidate-product-qualification-";
+        Require(parent.Exists&&parent.Name.StartsWith(prefix,StringComparison.Ordinal)&&
+            Guid.TryParseExact(parent.Name[prefix.Length..],"N",out var id)&&id!=Guid.Empty&&
+            !Directory.EnumerateFileSystemEntries(parent.FullName).Any(),"Candidate fixture requires a fresh empty named scratch parent.");
+        for(DirectoryInfo? dir=parent;dir is not null;dir=dir.Parent)
+            Require((dir.Attributes&FileAttributes.ReparsePoint)==0,"Candidate fixture parent must not traverse links or reparse points.");
+        var database=Path.Combine(parent.FullName,"candidate-queue.sqlite");
+        var store=NativeCandidateQueueStore.Create(database);
+        var now=DateTimeOffset.UtcNow;
+        var cap=new NativeCandidateCapability(1,Id(),new string('a',40),NativeCandidateSupervision.FfmpegSha256,
+            NativeCandidateSupervision.FfprobeSha256,[ReviewedPpsCandidateContract.Cpu,ReviewedPpsCandidateContract.Gpu],
+            [new("fixture-source",NativeCandidateSupervision.SourceRole),new("fixture-stage",NativeCandidateSupervision.StageRole)]);
+        var grant=new NativeCandidateGrant(1,Id(),cap.WorkerId,Digest(cap),"fixture-source","fixture-stage",now,now.AddHours(2));
+        foreach(var (number,profile) in new[]{(1,ReviewedPpsCandidateContract.Cpu),(2,ReviewedPpsCandidateContract.Gpu),(3,ReviewedPpsCandidateContract.Cpu)})
+        {
+            // Structural fixture metadata only; no file exists, native claim
+            // authority cannot be issued to a live process or published.
+            var source=new WorkerSource("fixture-source",$"invented-{number}.mkv",
+                new(2000000,number,$"1:2:{number}"),Digest($"invented source {number}"));
+            var review=new AvcUnspecifiedSourceReview(source,number,number,["eng"],[new(1,"eng","main")],true);
+            var command=new ReviewedPpsCandidateCommand(new(review,ReviewedPpsCandidateContract.SourceAlgorithm),
+                Digest($"invented proof {number}"),Id(),"fixture-stage",profile,true);
+            var approval=new NativeCandidateApproval(1,Id(),grant.GrantId,Digest(command),command.SourceProofSha256,
+                NativeCandidateSupervision.HdrAbsent,NativeCandidateSupervision.NativeEvidence,now,grant.ExpiresUtc,Digest(grant));
+            var snapshot=store.Admit(command,cap,grant,approval,now);
+            if(number==1)
+            {
+                var claim=store.Claim(command.JobId,snapshot.State.Revision,cap.WorkerId,now);
+                store.ReportProgress(command.JobId,claim.ClaimId,claim.WorkerId,new(1,"hashing-source",0,2000000,0,11),now);
+                store.ReportProgress(command.JobId,claim.ClaimId,claim.WorkerId,new(2,"encoding",100000,2000000,4,11,24,96,24,3),now);
+            }
+        }
+        return new(NativeCandidateQueueStore.Open(database,store.InstanceId));
+    }
+    object View()=>new {
+        mode="invented-queue",label="Invented queue qualification (no real encoding)",controlToken=token,
+        jobs=store.ListReviews().Select(j=>new {
+            jobId=j.Command.JobId,
+            sourceLabel=j.Command.SourceReview.Review.SourceAssetId switch {
+                1=>"Invented running CPU",2=>"Invented queued GPU",3=>"Invented queued CPU",_=>"Unexpected invented source"},
+            sourceSha256=j.Command.SourceReview.Review.Source.Sha256,commandSha256=Digest(j.Command),
+            sourceProofSha256=j.Command.SourceProofSha256,profile=j.Command.Profile,command=j.Command,snapshot=j.Snapshot
+        }).ToArray()
+    };
+    static bool Local(HttpContext context)
+    {
+        var remote=context.Connection.RemoteIpAddress;
+        var local=context.Connection.LocalIpAddress;
+        var host=context.Request.Host.Host;
+        var origins=context.Request.Headers.Origin;
+        var origin=$"{context.Request.Scheme}://{context.Request.Host}";
+        return remote is not null&&local is not null&&IPAddress.IsLoopback(remote)&&IPAddress.IsLoopback(local)&&
+            host=="127.0.0.1"&&context.Request.Host.Port==context.Connection.LocalPort&&
+            context.Request.Headers["Sec-Fetch-Site"]!="cross-site"&&
+            (origins.Count==0||origins.Count==1&&origins[0]==origin);
+    }
+    bool Token(HttpContext c)
+    {
+        var supplied=c.Request.Headers["X-Qualification-Control"];
+        return supplied.Count==1&&supplied[0] is { } value&&value.Length==token.Length&&
+            CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(value),System.Text.Encoding.UTF8.GetBytes(token));
+    }
+    internal static void Map(WebApplication app,CandidateQueueFixture? fixture)
+    {
+        // Explicit 404s (not the SPA fallback) when disabled. No state or
+        // mutation endpoint on the default catalog-only instance.
+        app.MapGet("/api/native-candidates",(HttpContext context)=>{
+            if(fixture is null)return Results.NotFound();
+            if(!Local(context))return Results.StatusCode(403);
+            context.Response.Headers.CacheControl="no-store";
+            return Results.Json(fixture.View(),ExecutionContract.Json);
+        });
+        app.MapPost("/api/native-candidates/{jobId}/control",async (HttpContext context,string jobId)=>{
+            if(fixture is null)return Results.NotFound();
+            if(!Local(context)||!fixture.Token(context))return Results.StatusCode(403);
+            if(context.Request.ContentType!="application/json")return Results.StatusCode(415);
+            try
+            {
+                // Read only the bounded control shape, never arbitrary
+                // command/profile/path/approval or raw native evidence.
+                var bytes=new byte[1025];int used=0;
+                while(used<bytes.Length)
+                {
+                    int count=await context.Request.Body.ReadAsync(bytes.AsMemory(used),context.RequestAborted);
+                    if(count==0)break;used+=count;
+                }
+                if(used is <1 or >1024)return Results.BadRequest();
+                var control=JsonSerializer.Deserialize<ControlRequest>(bytes.AsSpan(0,used),Strict);
+                if(control is null||control.ExpectedRevision<0||control.Action is null||
+                    !Guid.TryParseExact(jobId,"N",out _))return Results.BadRequest();
+                if(control.Action is not ("pause" or "resume" or "cancel"))return Results.Conflict();
+                fixture.store.Control(jobId,control.ExpectedRevision,control.Action,DateTimeOffset.UtcNow);
+                context.Response.Headers.CacheControl="no-store";
+                return Results.Json(fixture.View(),ExecutionContract.Json);
+            }
+            catch(JsonException){return Results.BadRequest();}
+        });
+    }
+}
+internal static class CandidateQueueFixtureEndpoints
+{
+    internal static void MapCandidateQueueFixture(this WebApplication app,CandidateQueueFixture? fixture)=>CandidateQueueFixture.Map(app,fixture);
+}

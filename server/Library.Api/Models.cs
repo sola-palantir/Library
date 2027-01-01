@@ -126,6 +126,8 @@ public sealed class LibraryOptions
     // Opt-in path to an already-installed binary; never downloaded or installed by Library.
     public string? FfprobePath { get; set; }
     public string? FfmpegPath { get; set; }
+    // Explicit isolated qualification configuration only; no installed worker execution.
+    public bool CandidateQueueFixture { get; set; }
     public bool EnableSampleRemux { get; set; }
     public bool EnableSampleEncode { get; set; }
     public bool EnableSampleHandoff { get; set; }

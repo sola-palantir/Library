@@ -9,6 +9,9 @@ var builder = WebApplication.CreateBuilder(args);
 if (Environment.GetEnvironmentVariable("LIBRARY_CONFIG") is { } configPath) builder.Configuration.AddJsonFile(configPath, optional: false);
 var options = builder.Configuration.GetSection("Library").Get<LibraryOptions>() ?? new();
 ExecutionMode.Validate(options);
+var candidateFixturePort=CandidateQueueFixture.ExplicitLoopbackPort(options,builder.Configuration);
+if(candidateFixturePort is { } port)builder.WebHost.ConfigureKestrel(k=>k.Listen(System.Net.IPAddress.Loopback,port));
+var candidateQueue=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName);
 RestoreReview.Validate(options.DataPath, Environment.GetEnvironmentVariable("LIBRARY_RESTORE_REVIEWED_SHA256"));
 Directory.CreateDirectory(options.DataPath);
 if (Environment.GetEnvironmentVariable("LIBRARY_MANAGED_START_PAUSED") == "1")
@@ -76,7 +79,8 @@ app.MapGet("/api/health", () => new { status = "ok", version = Library.Execution
 app.MapDeployment();
 app.MapGet("/api/updates", (string? channel, UpdateDiscovery discovery) => discovery.Check(channel ?? "preview"));
 app.MapReadOnlyReview();
-app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
+app.MapCandidateQueueFixture(candidateQueue);
+app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, candidateQueueEnabled = candidateQueue is not null, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
 app.MapGet("/api/settings", async (Catalog db) => new { preferences = await db.Settings.SingleAsync(), roots = storage.Roots.Select(r => new { r.Id, r.Label, r.ContainerPath, r.WindowsPath, r.Role, online = ExecutionMode.IsLocal(options) && Directory.Exists(r.ContainerPath) }) });
 app.MapPut("/api/settings", async (Setting value, Catalog db) =>
 {

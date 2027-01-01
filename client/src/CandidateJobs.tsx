@@ -1,0 +1,795 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Layers3, RefreshCw, ShieldCheck } from "lucide-react";
+import { bytes } from "./types";
+import {
+  candidateActions,
+  candidateProfile,
+  candidateProgress,
+  candidateStatus,
+  completedCandidate,
+  encodeDuration,
+  parseCandidateQueue,
+} from "./candidateQueue";
+import type {
+  CandidateAction,
+  CandidateJob,
+  CandidateMode,
+  CandidateQueueView,
+} from "./candidateQueue";
+import "./candidateJobs.css";
+
+const integer = (value: number | null | undefined) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value.toLocaleString()
+    : "Unavailable";
+const size = (value: number | null | undefined) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? bytes(value)
+    : "Unavailable";
+const utc = (value: string | null | undefined) => {
+  if (!value) return "Unavailable";
+  const date = new Date(value);
+  return Number.isFinite(date.valueOf())
+    ? date
+        .toISOString()
+        .replace("T", " ")
+        .replace(/\.\d{3}Z$/, " UTC")
+    : "Unavailable";
+};
+const reasons: Record<string, string> = {
+  "retained-partial": "Retained partial · operator review required",
+  "cancelled-unconfirmed": "Cancellation could not be confirmed",
+  disconnected: "Worker disconnected · state requires review",
+  "operator-uncertain": "Operator marked this job uncertain",
+  "unverified-result-proposal": "Unverified result proposal · not completed",
+};
+const reasonLabel = (value: string | null | undefined) =>
+  value && Object.hasOwn(reasons, value) ? reasons[value] : value;
+
+type Fact = [string, string | number | null | undefined, boolean?];
+function Facts({ items }: { items: Fact[] }) {
+  return (
+    <dl className="candidate-facts">
+      {items.map(([label, value, hash]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>
+            {hash ? (
+              <code>{value ?? "Unavailable"}</code>
+            ) : (
+              (value ?? "Unavailable")
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+function Metric({
+  label,
+  value,
+  testId,
+}: {
+  label: string;
+  value: string;
+  testId?: string;
+}) {
+  return (
+    <div className="candidate-metric">
+      <strong data-testid={testId}>{value}</strong>
+      <small>{label}</small>
+    </div>
+  );
+}
+function CandidateEvidence({
+  job,
+  mode,
+}: {
+  job: CandidateJob;
+  mode: CandidateMode;
+}) {
+  const snapshot = job.snapshot;
+  const result = snapshot.completedCandidate;
+  const proposal = snapshot.quarantinedResult;
+  if (completedCandidate(snapshot) && result) {
+    return (
+      <section
+        className="candidate-evidence accepted"
+        data-testid="completed-evidence"
+      >
+        <h4>
+          {mode === "native-evidence"
+            ? "Accepted native staging evidence"
+            : "Invented candidate receipt"}
+        </h4>
+        <p>
+          {mode === "native-evidence"
+            ? "Historical generated candidate-only receipt. This page does not inspect current media bytes. Not archive eligible, not catalog media, and no source replacement or deletion authorized."
+            : "Invented test receipt. This does not establish an actual encode or media verification."}
+        </p>
+        <Facts
+          items={[
+            ["Candidate relative path", result.candidate.relativePath],
+            ["Staging root", result.candidate.rootId],
+            ["Candidate bytes", size(result.candidate.observation.bytes)],
+            ["Candidate SHA-256", result.candidate.sha256, true],
+            ["Signed receipt SHA-256", result.signedReceiptSha256, true],
+            ["Native result SHA-256", result.nativeResultSha256, true],
+            ["Proposal SHA-256", result.proposalSha256, true],
+            ["Pairing SHA-256", result.pairingSha256, true],
+            ["Authorization SHA-256", result.authorizationSha256, true],
+            ["Accepted", utc(result.acceptedUtc)],
+            ["Archive eligible", "False"],
+            ["Executable", "False"],
+          ]}
+        />
+      </section>
+    );
+  }
+  if (proposal) {
+    return (
+      <section
+        className="candidate-evidence warning"
+        data-testid="quarantined-evidence"
+      >
+        <h4>Unverified proposal · review required</h4>
+        <p>
+          A correlated proposal is not accepted native candidate evidence. No
+          source or archive authorization.
+        </p>
+        <Facts
+          items={[
+            ["Proposal SHA-256", proposal.proposalSha256, true],
+            [
+              "Claimed candidate SHA-256",
+              proposal.proposal?.candidate?.sha256,
+              true,
+            ],
+            ["Received", utc(proposal.receivedUtc)],
+          ]}
+        />
+      </section>
+    );
+  }
+  if (result || snapshot.state.status === "candidate-completed")
+    return (
+      <section className="candidate-evidence warning">
+        <h4>Completion evidence inconsistent</h4>
+        <p>
+          Do not use this candidate. Accepted receipt evidence is unavailable.
+        </p>
+      </section>
+    );
+  if (snapshot.reviewReason)
+    return (
+      <section className="candidate-evidence warning">
+        <h4>Review required</h4>
+        <p>{reasonLabel(snapshot.reviewReason)}</p>
+      </section>
+    );
+  return null;
+}
+function CandidateReview({
+  job,
+  mode,
+}: {
+  job: CandidateJob;
+  mode: CandidateMode;
+}) {
+  const { command, snapshot } = job;
+  const review = command.sourceReview.review;
+  const source = review.source;
+  const claim = snapshot.claim;
+  return (
+    <section className="candidate-review">
+      <h4>Immutable review</h4>
+      <Facts
+        items={[
+          ["Profile", candidateProfile(job.profile)],
+          [
+            "Evidence origin",
+            mode === "invented-queue"
+              ? "Invented structural fixture (not native proof)"
+              : "Historical generated native evidence (not fresh media inspection)",
+          ],
+          ["Revision", integer(snapshot.state.revision)],
+          ["Last contact", utc(snapshot.lastContactUtc)],
+          ["Job ID", job.jobId, true],
+        ]}
+      />
+      <details>
+        <summary>Approved command &amp; source digests</summary>
+        <Facts
+          items={[
+            ["Source SHA-256", job.sourceSha256, true],
+            ["Command SHA-256", job.commandSha256, true],
+            ["Source proof SHA-256", job.sourceProofSha256, true],
+            ["Exact profile", job.profile, true],
+            ["Approval ID", snapshot.state.approvalId, true],
+            ["Grant ID", snapshot.state.grantId, true],
+            ["Worker ID", snapshot.state.workerId, true],
+            ["Source root", source.rootId],
+            ["Source relative path", source.relativePath],
+            ["Source bytes", size(source.observation?.bytes)],
+            ["Source identity", source.observation?.identity, true],
+            ["Staging root", command.targetRootId],
+            [
+              "Source asset / copy",
+              integer(review.sourceAssetId) +
+                " / " +
+                integer(review.sourceCopyId),
+            ],
+            [
+              "Original languages",
+              Array.isArray(review.originalLanguages)
+                ? review.originalLanguages.join(", ") || "None declared"
+                : "Unavailable",
+            ],
+            [
+              "Editorial clock policy",
+              command.sourceReview.editorialClockPolicy ??
+                "Strict · no editorial clock omission",
+            ],
+            [
+              "DTS duration policy",
+              command.dtsDurationPolicy ?? "Strict · no duration normalization",
+            ],
+          ]}
+        />
+        {claim && (
+          <Facts
+            items={[
+              ["Claim ID", claim.claimId, true],
+              ["Claimed", utc(claim.claimedUtc)],
+              ["Expires", utc(claim.expiresUtc)],
+            ]}
+          />
+        )}
+        {Array.isArray(review.tracks) && review.tracks.length > 0 && (
+          <>
+            <p className="candidate-note">Reviewed tracks</p>
+            <ul className="candidate-tracks">
+              {review.tracks.map((track, index) => (
+                <li key={index}>
+                  Stream {integer(track?.index)} ·{" "}
+                  {track?.language ?? "Unknown"} · {track?.role ?? "Unknown"}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </details>
+    </section>
+  );
+}
+function CandidateCard({
+  job,
+  mode,
+  controlsEnabled,
+  online,
+  onControl,
+}: {
+  job: CandidateJob;
+  mode: CandidateMode;
+  controlsEnabled: boolean;
+  online: boolean;
+  onControl: (job: CandidateJob, action: CandidateAction) => void;
+}) {
+  const { snapshot } = job;
+  const status = snapshot.state.status;
+  const active = status === "running";
+  const live = active && online;
+  const progress = candidateProgress(snapshot);
+  const [statusText, statusStyle] = candidateStatus(snapshot);
+  const labels: Record<string, string> = {
+    queued: "Waiting in queue · no active encoder",
+    paused: "Paused in queue · no active encoder",
+    cancelled: "Cancelled before claim · no active encoder",
+    "cancel-requested": "Cancellation requested · stop not confirmed",
+    "review-required":
+      reasonLabel(snapshot.reviewReason) ?? "Operator review required",
+    "candidate-completed": completedCandidate(snapshot)
+      ? "Candidate-only receipt accepted"
+      : "Completion evidence unavailable",
+  };
+  const phaseLabel = Object.hasOwn(labels, status)
+    ? labels[status]
+    : active
+      ? (progress.label ?? "Claim active · measured progress unavailable")
+      : "No measured progress available";
+  const actions = candidateActions(mode, snapshot);
+  return (
+    <article
+      className="candidate-card"
+      data-testid="qualification-job"
+      data-job-id={job.jobId}
+    >
+      <header>
+        <div>
+          <h3>{job.sourceLabel}</h3>
+          <p>{candidateProfile(job.profile)}</p>
+        </div>
+        <span
+          className={"candidate-status " + statusStyle}
+          data-testid="job-status"
+        >
+          {statusText}
+        </span>
+      </header>
+      <div className="candidate-card-body">
+        <section className="candidate-progress">
+          <h4 data-testid="job-phase">{phaseLabel}</h4>
+          {progress.label && progress.label !== phaseLabel && (
+            <p className="candidate-note">
+              Last reported phase: {progress.label}
+            </p>
+          )}
+          {progress.milestones ? (
+            <>
+              <div className="candidate-progress-label">
+                <span>Verification milestones</span>
+                <strong data-testid="job-milestones">
+                  {progress.milestones.value} / {progress.milestones.max}
+                </strong>
+              </div>
+              <progress
+                aria-label="Reported verification milestones"
+                data-testid="job-milestone-bar"
+                value={progress.milestones.value}
+                max={progress.milestones.max}
+              />
+              <p className="candidate-note">
+                {mode === "invented-queue" ? "Simulated progress · " : ""}
+                Reported steps, not elapsed time or overall ETA.
+              </p>
+            </>
+          ) : (
+            <p className="candidate-note">
+              No milestone measurements reported.
+            </p>
+          )}
+          {progress.frames && (
+            <>
+              <div className="candidate-progress-label">
+                <span>Encoded frames</span>
+                <strong data-testid="job-frames">
+                  {integer(progress.frames.value)} /{" "}
+                  {integer(progress.frames.max)}
+                </strong>
+              </div>
+              <progress
+                aria-label="Reported encoded frames"
+                data-testid="job-frame-bar"
+                value={progress.frames.value}
+                max={progress.frames.max}
+              />
+            </>
+          )}
+          {(progress.phase === "encoding" || progress.bytes) && (
+            <div className="candidate-metrics">
+              {progress.phase === "encoding" && (
+                <>
+                  <Metric
+                    label={live ? "Measured FPS" : "Last reported FPS"}
+                    value={
+                      progress.fps === null
+                        ? "Unavailable"
+                        : progress.fps.toFixed(1)
+                    }
+                    testId="job-fps"
+                  />
+                  <Metric
+                    label={live ? "Encode-only ETA" : "Last encode-only ETA"}
+                    value={encodeDuration(progress.eta)}
+                    testId="job-eta"
+                  />
+                </>
+              )}
+              {progress.bytes && (
+                <>
+                  <Metric
+                    label="Candidate bytes"
+                    value={size(progress.bytes.value)}
+                    testId="job-candidate-bytes"
+                  />
+                  <Metric
+                    label="Source byte limit"
+                    value={size(progress.bytes.max)}
+                    testId="job-source-limit"
+                  />
+                </>
+              )}
+            </div>
+          )}
+          {progress.phase === "encoding" && (
+            <p className="candidate-note">
+              Encode ETA excludes verification and publication. Candidate size
+              is a limit, not progress.
+            </p>
+          )}
+          {progress.milestones?.value === 11 &&
+            !completedCandidate(snapshot) && (
+              <p className="candidate-note">
+                11 / 11 telemetry does not establish a completed receipt.
+              </p>
+            )}
+          {!live && progress.phase && (
+            <p className="candidate-note">
+              Historical telemetry · no active progress claim.
+            </p>
+          )}
+          {actions.length > 0 ? (
+            <>
+              <div className="candidate-controls">
+                {actions.map((action) => (
+                  <button
+                    key={action}
+                    className={
+                      action === "resume"
+                        ? "primary"
+                        : action === "cancel"
+                          ? "candidate-cancel"
+                          : undefined
+                    }
+                    data-action={action}
+                    disabled={!controlsEnabled}
+                    onClick={() => onControl(job, action)}
+                  >
+                    {action === "pause"
+                      ? "Pause"
+                      : action === "resume"
+                        ? "Resume"
+                        : active
+                          ? "Request cancel"
+                          : "Cancel"}
+                  </button>
+                ))}
+              </div>
+              <p className="candidate-note">
+                {active
+                  ? "Running work cannot pause or resume. Cancellation requests a stop; it does not confirm one."
+                  : "Queue-only control · does not start an encoder or modify any source."}
+              </p>
+            </>
+          ) : (
+            <p className="candidate-note">
+              {mode === "native-evidence"
+                ? "Read-only native evidence. No controls available."
+                : status === "cancel-requested"
+                  ? "Waiting for confirmed disposition · no retry or active pause"
+                  : status === "review-required"
+                    ? "Review required · no automatic retry"
+                    : "No queue controls available for this state."}
+            </p>
+          )}
+        </section>
+        <CandidateReview job={job} mode={mode} />
+      </div>
+      <CandidateEvidence job={job} mode={mode} />
+    </article>
+  );
+}
+
+export function CandidateJobs() {
+  const [view, setView] = useState<CandidateQueueView | null>(null);
+  const [online, setOnline] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{
+    text: string;
+    error: boolean;
+  } | null>(null);
+  const current = useRef<CandidateQueueView | null>(null);
+  const connected = useRef(false);
+  const alive = useRef(false);
+  const generation = useRef(0);
+  const controlPending = useRef(false);
+  const controlRequest = useRef<AbortController | null>(null);
+  const inFlight = useRef<{
+    controller: AbortController;
+    promise: Promise<boolean>;
+  } | null>(null);
+
+  const refresh = useCallback((manual = false): Promise<boolean> => {
+    if (inFlight.current) return inFlight.current.promise;
+    const controller = new AbortController();
+    const epoch = generation.current;
+    setRefreshing(true);
+    const promise = (async () => {
+      try {
+        const response = await fetch("/api/native-candidates", {
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(15000),
+          ]),
+        });
+        if (!response.ok) throw new Error("Candidate queue unavailable");
+        const next = parseCandidateQueue(await response.json());
+        if (!alive.current || generation.current !== epoch) return false;
+        current.current = next;
+        connected.current = true;
+        setView(next);
+        setOnline(true);
+        if (manual)
+          setMessage({ text: "Queue state refreshed.", error: false });
+        else
+          setMessage((old) =>
+            old?.text.startsWith("Candidate queue unavailable") ? null : old,
+          );
+        return true;
+      } catch {
+        if (!alive.current || generation.current !== epoch) return false;
+        connected.current = false;
+        setOnline(false);
+        setMessage({
+          text: "Candidate queue unavailable. Showing last received evidence only; controls disabled until refresh succeeds.",
+          error: true,
+        });
+        return false;
+      } finally {
+        if (inFlight.current?.controller === controller) {
+          inFlight.current = null;
+          if (alive.current && generation.current === epoch)
+            setRefreshing(false);
+        }
+      }
+    })();
+    inFlight.current = { controller, promise };
+    return promise;
+  }, []);
+
+  useEffect(() => {
+    alive.current = true;
+    generation.current++;
+    void refresh();
+    const timer = setInterval(() => {
+      if (
+        document.visibilityState !== "hidden" &&
+        current.current?.mode !== "native-evidence" &&
+        !controlPending.current &&
+        !inFlight.current
+      )
+        void refresh();
+    }, 3000);
+    return () => {
+      alive.current = false;
+      generation.current++;
+      clearInterval(timer);
+      inFlight.current?.controller.abort();
+      inFlight.current = null;
+      controlRequest.current?.abort();
+      controlRequest.current = null;
+      controlPending.current = false;
+    };
+  }, [refresh]);
+
+  async function control(job: CandidateJob, action: CandidateAction) {
+    if (controlPending.current || !alive.current) return;
+    const epoch = generation.current;
+    controlPending.current = true;
+    setBusy(true);
+    let outcome: { text: string; error: boolean } | null = null;
+    try {
+      // If the action is selected during a poll, use the exact clicked
+      // revision only if the reflected state has not changed. Never retry.
+      if (inFlight.current) await inFlight.current.promise;
+      if (!alive.current || generation.current !== epoch) return;
+      const latest = current.current;
+      const matching = latest?.jobs.find((row) => row.jobId === job.jobId);
+      if (
+        !connected.current ||
+        latest?.mode !== "invented-queue" ||
+        !latest.controlToken ||
+        !matching ||
+        matching.snapshot.state.revision !== job.snapshot.state.revision ||
+        !candidateActions(latest.mode, matching.snapshot).includes(action)
+      ) {
+        outcome = {
+          text: "Queue changed or is unavailable. Review current status before requesting control.",
+          error: true,
+        };
+        return;
+      }
+      const controller = new AbortController();
+      controlRequest.current = controller;
+      try {
+        const response = await fetch(
+          "/api/native-candidates/" +
+            encodeURIComponent(job.jobId) +
+            "/control",
+          {
+            method: "POST",
+            cache: "no-store",
+            credentials: "same-origin",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              "X-Qualification-Control": latest.controlToken,
+            },
+            body: JSON.stringify({
+              expectedRevision: job.snapshot.state.revision,
+              action,
+            }),
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(15000),
+            ]),
+          },
+        );
+        if (response.ok)
+          outcome = {
+            text: "Queue control request accepted by fixture.",
+            error: false,
+          };
+        else
+          outcome = {
+            text:
+              response.status === 409
+                ? "Queue state changed before the request was applied. Refreshed current revision; no automatic retry."
+                : "Queue control refused (HTTP " +
+                  response.status +
+                  "). Refreshed current state.",
+            error: true,
+          };
+      } catch {
+        outcome = {
+          text: "Control outcome unknown. Refreshed current state; no automatic retry.",
+          error: true,
+        };
+      } finally {
+        if (controlRequest.current === controller)
+          controlRequest.current = null;
+      }
+      if (alive.current && generation.current === epoch) {
+        const refreshed = await refresh();
+        if (!refreshed)
+          outcome = {
+            text: "Control outcome has not been confirmed by a current queue snapshot. Refresh before further action.",
+            error: true,
+          };
+      }
+    } finally {
+      if (alive.current && generation.current === epoch) {
+        controlPending.current = false;
+        setBusy(false);
+        if (outcome) setMessage(outcome);
+      }
+    }
+  }
+
+  const mode = view?.mode;
+  const native = mode === "native-evidence";
+  const jobs = view?.jobs ?? [];
+  const count = (statuses: string[]) =>
+    jobs.filter((job) => statuses.includes(job.snapshot.state.status)).length;
+  const controlsEnabled =
+    online && !busy && mode === "invented-queue" && !!view?.controlToken;
+  return (
+    <section
+      className="candidate-workspace"
+      aria-label="Protected candidate jobs"
+    >
+      <div className="candidate-toolbar">
+        <div>
+          <span
+            id="mode-badge"
+            data-testid="candidate-mode"
+            className={"candidate-mode " + (native ? "native" : "")}
+          >
+            {native
+              ? "Native evidence · read-only"
+              : mode
+                ? "Invented queue"
+                : "Loading"}
+          </span>
+          <span className="candidate-connection" role="status">
+            {online
+              ? refreshing
+                ? "Refreshing…"
+                : "Connected"
+              : "Not connected · no current state"}
+          </span>
+        </div>
+        <button
+          onClick={() => void refresh(true)}
+          disabled={busy || refreshing}
+          aria-label="Refresh candidate queue"
+        >
+          <RefreshCw size={14} /> Refresh
+        </button>
+      </div>
+      <div className={"candidate-notice " + (native ? "native" : "")}>
+        <ShieldCheck size={20} aria-hidden="true" />
+        <div>
+          <strong>
+            {native
+              ? "Read-only native qualification evidence"
+              : mode
+                ? "Invented queue simulation"
+                : "Isolated qualification only"}
+          </strong>
+          <p>
+            {view?.label ? view.label + ". " : ""}
+            {native
+              ? "Historical generated staging-only receipt evidence; this page does not inspect current media bytes. No real encode can be launched, and no source, catalog, or archive action is authorized."
+              : "Simulated progress and queue controls only. No real encode, source changes, catalog import, or archive authorization."}
+          </p>
+        </div>
+      </div>
+      {message && (
+        <div
+          className={"alert " + (message.error ? "error" : "")}
+          role={message.error ? "alert" : "status"}
+        >
+          {message.text}
+        </div>
+      )}
+      {view && (
+        <div className="candidate-summary" aria-label="Candidate queue summary">
+          {[
+            [count(["queued", "paused"]), "Pending / paused"],
+            [
+              count(["running", "cancel-requested"]),
+              "Active / cancel requested",
+            ],
+            [count(["review-required"]), "Review required"],
+            [
+              jobs.filter((job) => completedCandidate(job.snapshot)).length,
+              native ? "Candidate receipts accepted" : "Invented receipts",
+            ],
+          ].map(([n, label]) => (
+            <div key={label}>
+              <strong>{n}</strong>
+              <small>{label}</small>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="candidate-heading">
+        <h2>
+          <Layers3 size={18} /> Candidate queue
+        </h2>
+        <span className="muted">
+          {view ? jobs.length + (jobs.length === 1 ? " job" : " jobs") : ""}
+        </span>
+      </div>
+      <div className="candidate-list">
+        {jobs.map((job) => (
+          <CandidateCard
+            job={job}
+            key={job.jobId}
+            mode={mode!}
+            controlsEnabled={controlsEnabled}
+            online={online}
+            onControl={(row, action) => void control(row, action)}
+          />
+        ))}
+        {!jobs.length && (
+          <div className="empty">
+            <Layers3 size={30} />
+            <h3>
+              {view
+                ? "No candidate jobs reported"
+                : refreshing
+                  ? "Loading qualification state…"
+                  : "Qualification state unavailable"}
+            </h3>
+            <p>
+              Candidate jobs remain separate from the catalog operation journal.
+            </p>
+          </div>
+        )}
+      </div>
+      <div className="workflow-note">
+        <ShieldCheck size={16} />
+        <span>
+          Candidate evidence is not permission to replace, delete, import, or
+          archive source media.
+        </span>
+      </div>
+    </section>
+  );
+}

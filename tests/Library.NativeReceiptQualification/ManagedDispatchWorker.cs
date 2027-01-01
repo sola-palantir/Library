@@ -9,11 +9,6 @@ using Library.Companion;
 using Library.Execution;
 using Microsoft.Win32.SafeHandles;
 
-internal sealed record DispatchStart(NativeCandidateResultBinding Binding,string CommandSha256,string InvocationSha256);
-internal sealed record DispatchCancel(string ClaimId,string CommandSha256);
-internal sealed record DispatchReview(string ClaimId,string CommandSha256,string Reason);
-internal sealed record DispatchHeartbeat(string ClaimId,string CommandSha256,string Phase);
-
 // Invented local child only. This is not a service or installation entry
 // point: no catalog, database, configurable protocol media paths, retries,
 // listeners, or generic signing API. stdin/stdout carry private framed messages.
@@ -69,52 +64,6 @@ internal static class ManagedDispatchWorker
     static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
     [DllImport("kernel32.dll",EntryPoint="GetFinalPathNameByHandleW",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern uint FinalPath(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
-
-    sealed class BoundaryProgress(DispatchChannel channel,CancellationToken ct):IProgress<Rf20Progress>
-    {
-        readonly object gate=new();
-        readonly List<NativeCandidateProgress> values=[];
-        public NativeCandidateProgress[] Read(){lock(gate)return values.ToArray();}
-        public void Report(Rf20Progress actual)
-        {
-            if(actual.Phase is not ("hashing-source" or "candidate-ready"))return;
-            lock(gate)
-            {
-                ct.ThrowIfCancellationRequested();
-                Require(values.Count<2 &&
-                    (values.Count==0?actual.Phase=="hashing-source":actual.Phase=="candidate-ready"),
-                    "unexpected actual native boundary");
-                var progress=new NativeCandidateProgress(values.Count+1,actual.Phase,actual.CandidateBytes,actual.MaximumBytes,
-                    actual.CompletedMilestones,actual.TotalMilestones,actual.FramesEncoded,actual.TotalFrames,
-                    actual.FramesPerSecond,actual.EncodeEtaSeconds);
-                NativeCandidateProgressContract.Validate(progress,values.LastOrDefault(),actual.MaximumBytes);
-                channel.SendAsync("progress",progress,ct).GetAwaiter().GetResult();
-                values.Add(progress);
-            }
-        }
-    }
-
-    static void ValidateCancel(DispatchMessage message,NativeCandidateResultBinding binding,string commandSha)
-    {
-        Require(message.Kind=="cancel","unexpected controller message before result/receipt");
-        var cancel=message.Read<DispatchCancel>();
-        Require(cancel.ClaimId==binding.ClaimId&&cancel.CommandSha256==commandSha,"cancel does not identify exact claim");
-    }
-
-    static void ValidateStart(DispatchStart start,ReviewedPpsCandidateCommand command,string commandSha,string invocationSha)
-    {
-        Require(start.CommandSha256==commandSha&&start.InvocationSha256==invocationSha&&
-            ExecutionContract.Serialize(start.Binding.Command)==ExecutionContract.Serialize(command),"start differs from locally approved invocation");
-        var b=start.Binding;var now=DateTimeOffset.UtcNow;
-        Require(Id(b.QueueInstanceId)&&Id(b.ClaimId)&&b.ClaimRevision>0&&b.ClaimedUtc.Offset==TimeSpan.Zero&&
-            b.ExpiresUtc.Offset==TimeSpan.Zero&&b.ClaimedUtc<=now&&now<b.ExpiresUtc&&
-            b.ExpiresUtc==b.Approval.ExpiresUtc&&b.Capability.InstallationCommit==QualificationProvenance.Commit&&
-            b.Capability.Profiles.SequenceEqual(new[]{command.Profile})&&
-            b.Capability.Roots.SequenceEqual(new[]{new CandidateRootScope("source",NativeCandidateSupervision.SourceRole),
-                new CandidateRootScope("stage",NativeCandidateSupervision.StageRole)}),"start claim provenance, lifetime or exact capability differs");
-        NativeCandidateSupervision.ValidateApproval(command,b.Capability,b.Grant,b.Approval,b.ClaimedUtc);
-        NativeCandidateSupervision.ValidateApproval(command,b.Capability,b.Grant,b.Approval,now);
-    }
 
     // Only fixed phase and exception type categories leave the child stderr.
     // Never include native exception messages, paths, command text or payloads.
@@ -216,134 +165,23 @@ internal static class ManagedDispatchWorker
             CheckInputs();
             Require(!Directory.EnumerateFileSystemEntries(state).Any()&&!Directory.EnumerateFileSystemEntries(stage).Any(),
                 "fresh empty isolated worker state/stage required; no retry or reconciliation");
-            phase="write-hello";
-            await channel.SendAsync("hello",new DispatchHello(Convert.ToBase64String(transportKey.ExportSubjectPublicKeyInfo()),
-                Convert.ToBase64String(signer.PublicKeySpki),QualificationProvenance.Commit,QualificationProvenance.Tree),ct);
-            phase="receive-start-frame";
-            var message=await channel.ReceiveAsync(ct);
-            Require(message.Kind=="start","only exact start may authorize child");
-            phase="decode-start-schema";
-            var start=message.Read<DispatchStart>();
-            phase="validate-start-binding";
-            ValidateStart(start,command,commandSha,invocationSha);
-            var binding=start.Binding;
-            using var active=CancellationTokenSource.CreateLinkedTokenSource(ct);
-            active.CancelAfter(binding.ExpiresUtc-DateTimeOffset.UtcNow);
-            var workCt=active.Token;
-            bool started=false;string reason="refused";
-            // A single pending controller receive remains active both during
-            // encoding and while waiting for the post-result challenge. EOF,
-            // cancellation, invalid signature or unexpected control all fail closed.
-            try
+            // Product-side execution independently rechecks the immutable
+            // invocation, scopes, input identities and signed claim. The
+            // wrapper adds only generated-fixture-specific evidence gates.
+            void FixtureEvidenceStillExact()
             {
-                phase="recheck-start-inputs";
-                CheckInputs();
-                Require(!Directory.EnumerateFileSystemEntries(state).Any()&&!Directory.EnumerateFileSystemEntries(stage).Any(),"fresh worker roots changed");
-                var progress=new BoundaryProgress(channel,workCt);
-                var control=channel.ReceiveAsync(workCt);
-                started=true;
-                phase="native-execution";
-                var run=new WindowsReviewedPpsCandidateWorker(configuration,tools,[commandSha],progress).ExecuteAsync(command,workCt);
-                if(await Task.WhenAny(run,control)==control||control.IsCompleted)
-                {
-                    reason="disconnected";
-                    try{ValidateCancel(await control,binding,commandSha);reason="cancelled-unconfirmed";}
-                    finally{active.Cancel();try{await run;}catch{/* retained native work, never retried */}}
-                    await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,reason),ct);
-                    return 3;
-                }
-                var result=await run;
-                phase="recheck-native-result";
-                workCt.ThrowIfCancellationRequested();CheckInputs();
-                var observations=progress.Read();
-                Require(observations.Length==2&&observations[0].Phase=="hashing-source"&&
-                    observations[^1].Phase=="candidate-ready"&&observations[^1].CandidateBytes==result.Output.Bytes&&
-                    result.CommandSha256==commandSha&&result.Source==review.Source&&!result.ArchiveEligible&&
-                    result.RelativePath==ReviewedPpsCandidateContract.Destination(command)&&
-                    !result.OutputProof.ArchiveEligible&&!result.OutputProof.Executable&&
-                    Digest(result.SourceProof)==command.SourceProofSha256&&result.OutputProof.Core.Frames.Count==48&&
-                    !File.Exists(stageScope.Resolve(result.RelativePath+".partial")),"actual native result or boundary evidence differs");
-                using(var completed=stageScope.Read(result.RelativePath))
-                    Require(WindowsPublication.Observe(completed,true)==result.Output&&Hash(completed)==result.Sha256&&
-                        WindowsPublication.Observe(completed,true)==result.Output,"completed candidate bytes or identity differ");
-                if(control.IsCompleted)
-                {
-                    reason="disconnected";ValidateCancel(await control,binding,commandSha);reason="cancelled-unconfirmed";
-                    active.Cancel();await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,reason),ct);return 3;
-                }
-                await channel.SendAsync("result",result,workCt);
-                reason="disconnected";
-                phase="receive-receipt-challenge";
-                var request=await control;
-                if(request.Kind=="cancel")
-                {
-                    ValidateCancel(request,binding,commandSha);active.Cancel();
-                    await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,"cancelled-unconfirmed"),ct);return 3;
-                }
-                Require(request.Kind=="challenge","exactly one post-result challenge required");
-                phase="validate-receipt-challenge";
-                var challenge=request.Read<NativeReceiptChallenge>();
-                Require(ExecutionContract.Serialize(challenge.Binding)==ExecutionContract.Serialize(binding)&&
-                    challenge.InvocationSha256==invocationSha&&challenge.InstallationTree==QualificationProvenance.Tree&&
-                    challenge.PublicKeySha256==NativeReceiptRoundtrip.PublicKeyDigest(signer.PublicKeySpki),
-                    "challenge differs from exact local command, claim, installation or signer");
-                NativeReceiptRoundtrip.ValidateChallenge(challenge,DateTimeOffset.UtcNow);
-                reason="retained-partial";
-                int phases=0;
-                void ReportPhase(string nativePhase)
-                {
-                    workCt.ThrowIfCancellationRequested();
-                    Require(Interlocked.Increment(ref phases)<=128,"actual reproof phase budget exceeded");
-                    channel.SendAsync("heartbeat",new DispatchHeartbeat(binding.ClaimId,commandSha,nativePhase),workCt).GetAwaiter().GetResult();
-                }
-                var stop=channel.ReceiveAsync(workCt);
-                phase="native-receipt-reproof";
-                var exporting=signer.ExportAsync(invocationPath,QualificationProvenance.Commit,QualificationProvenance.Tree,
-                    invocationSha,commandSha,challenge,workCt,ReportPhase);
-                if(await Task.WhenAny(exporting,stop)==stop||stop.IsCompleted)
-                {
-                    reason="disconnected";
-                    try{ValidateCancel(await stop,binding,commandSha);reason="cancelled-unconfirmed";}
-                    finally{active.Cancel();try{await exporting;}catch{/* no receipt is emitted */}}
-                    await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,reason),ct);return 3;
-                }
-                var signed=await exporting;CheckInputs();workCt.ThrowIfCancellationRequested();
-                if(stop.IsCompleted)
-                {
-                    reason="disconnected";ValidateCancel(await stop,binding,commandSha);active.Cancel();
-                    await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,"cancelled-unconfirmed"),ct);return 3;
-                }
-                Require(signed.Payload.Proposal.NativeResultSha256==Digest(result),"fresh signed receipt does not bind exact native result");
-                phase="write-signed-receipt";
-                await channel.SendAsync("receipt",signed,workCt);
-                // No native work after receipt flush. Require the exact signed
-                // controller acknowledgement before a clean child exit.
-                reason="disconnected";
-                phase="receive-finish";
-                var finish=await stop;
-                if(finish.Kind=="cancel")
-                {
-                    ValidateCancel(finish,binding,commandSha);active.Cancel();
-                    await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,"cancelled-unconfirmed"),ct);return 3;
-                }
-                Require(finish.Kind=="finish","exact signed controller finish required");
-                var done=finish.Read<DispatchCancel>();
-                Require(done.ClaimId==binding.ClaimId&&done.CommandSha256==commandSha,"finish differs from exact claim");
-                active.Cancel();
-                return 0;
+                Require(WindowsPublication.Observe(evidenceFile,true)==evidenceObservation&&
+                    evidenceBytes.AsSpan().SequenceEqual(ReadBytes(evidenceFile,131072)),
+                    "generated source evidence changed");
             }
-            catch(Exception error)
+            void FixtureResultStillExact(ReviewedPpsCandidateResult result)
             {
-                Diagnostic(phase,error);
-                active.Cancel();
-                // Do not reveal source paths or native diagnostics across this
-                // bounded channel. The controller retains the unresolved slot.
-                if(started&&reason=="refused")reason="retained-partial";
-                try{await channel.SendAsync(started?"review":"refusal",new DispatchReview(binding.ClaimId,commandSha,reason),ct);}
-                catch{/* disconnected controller already means uncertainty */}
-                Console.Error.WriteLine("Invented dispatch child stopped without terminal authority.");
-                return 3;
+                Require(result.OutputProof.Core.Frames.Count==48&&Digest(result.SourceProof)==command.SourceProofSha256,
+                    "invented fixture result differs from exact generated proof");
             }
+            return await ManagedCandidateDispatchWorker.RunAsync(channel,transportKey.ExportSubjectPublicKeyInfo(),signer,
+                invocationPath,inv,QualificationProvenance.Commit,QualificationProvenance.Tree,invocationSha,commandSha,ct,
+                FixtureEvidenceStillExact,FixtureResultStillExact,(p,c)=>Console.Error.WriteLine($"dispatch-child phase={p} category={c}"));
         }
         catch(Exception error)
         {

@@ -14,6 +14,7 @@ public record NativeCandidateClaimReceipt(string JobId, string ClaimId, string C
 // reconciliation authority; no code here can promote this record.
 public sealed record NativeCandidateQuarantinedResult(NativeCandidateResultProposal Proposal,
     string ProposalSha256, DateTimeOffset ReceivedUtc);
+public record NativeCandidateQueueReview(ReviewedPpsCandidateCommand Command, NativeCandidateQueueSnapshot Snapshot);
 public record NativeCandidateQueueSnapshot(NativeCandidateQueueState State,
     NativeCandidateClaimReceipt? Claim = null, NativeCandidateProgress? Progress = null,
     DateTimeOffset? LastContactUtc = null, string? ReviewReason = null,
@@ -415,6 +416,28 @@ public sealed partial class NativeCandidateQueueStore
         var snapshot = Load(db, tx, jobId).Snapshot;
         tx.Commit();
         return snapshot;
+    }
+
+    // One audited transaction; consumers get exact persisted immutable
+    // commands plus their current durable snapshots, never caller-provided
+    // command lists or fabricated receipt state.
+    public NativeCandidateQueueReview[] ListReviews()
+    {
+        using var guard=LockTerminalWitness();
+        using var db=Connect();
+        using var tx=db.BeginTransaction(deferred:true);
+        CheckHistory(db,tx);
+        var ids=new List<string>();
+        using(var cmd=Command(db,tx,"SELECT id FROM jobs ORDER BY rowid"))
+        using(var rd=cmd.ExecuteReader())
+            while(rd.Read())ids.Add(rd.GetString(0));
+        Require(ids.Count<=MaximumAdmissions,"bounded candidate queue history required");
+        var rows=ids.Select(id=>{
+            var row=Load(db,tx,id);
+            return new NativeCandidateQueueReview(row.Command,row.Snapshot);
+        }).ToArray();
+        tx.Commit();
+        return rows;
     }
 
     public NativeCandidateClaimReceipt Claim(string jobId, long expectedRevision, string authenticatedWorkerId,

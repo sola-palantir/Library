@@ -43,6 +43,7 @@ import type {
 } from "./types";
 import "./style.css";
 import { JobProgress } from "./JobProgress";
+import { CandidateJobs } from "./CandidateJobs";
 import { SoftwareUpdates, useUpdates } from "./Updates";
 import type { UpdateState } from "./Updates";
 import { MediaReview } from "./MediaReview";
@@ -64,6 +65,7 @@ type Area =
   | "Media review"
   | "Discs"
   | "Jobs"
+  | "Candidate jobs"
   | "Settings";
 const areas = [
   { name: "Library", icon: ListVideo },
@@ -72,6 +74,7 @@ const areas = [
   { name: "Media review", icon: SlidersHorizontal },
   { name: "Discs", icon: Disc3 },
   { name: "Jobs", icon: Layers3 },
+  { name: "Candidate jobs", icon: ShieldCheck },
   { name: "Settings", icon: Settings2 },
 ] as const;
 const fields = ["name", "year", "genre", "plot"];
@@ -115,6 +118,7 @@ function Artwork({ row, large = false }: { row: Row; large?: boolean }) {
 function App() {
   const updates = useUpdates();
   const [executionBackend, setExecutionBackend] = useState("");
+  const [candidateQueueEnabled, setCandidateQueueEnabled] = useState(false);
   const [area, setArea] = useState<Area>("Library"),
     [settings, setSettings] = useState<Settings | null>(null),
     [rows, setRows] = useState<Row[]>([]),
@@ -169,7 +173,7 @@ function App() {
       api<Job[]>("/jobs"),
       api<Disc[]>("/discs"),
       api<typeof summary>("/summary"),
-      api<{ backend: string }>("/execution"),
+      api<{ backend: string; candidateQueueEnabled?: boolean }>("/execution"),
     ]);
     if (version !== loadVersion.current) return;
     setPollingFailed(false);
@@ -180,6 +184,7 @@ function App() {
     setDiscs(d);
     setSummary(sum);
     setExecutionBackend(execution.backend);
+    setCandidateQueueEnabled(execution.candidateQueueEnabled === true);
     setLoading(false);
     setTargetRoot(
       (old) => old || s.roots.find((r) => r.role === "library")?.id || "",
@@ -190,6 +195,9 @@ function App() {
         : null,
     );
   }, [area, search, kind, page]);
+  useEffect(() => {
+    if (area === "Candidate jobs" && !candidateQueueEnabled) setArea("Jobs");
+  }, [area, candidateQueueEnabled]);
   useEffect(() => {
     if (query === search) return;
     const t = setTimeout(() => {
@@ -255,6 +263,7 @@ function App() {
     }
   }
   function navigate(next: Area) {
+    if (next === "Candidate jobs" && !candidateQueueEnabled) return;
     setArea(next);
     setPage(0);
     setSelected(new Set());
@@ -483,27 +492,31 @@ function App() {
         </a>
         <div className="workspace-label">PERSONAL MEDIA WORKSPACE</div>
         <nav aria-label="Main navigation">
-          {areas.map(({ name, icon: Icon }) => (
-            <button
-              key={name}
-              aria-label={name}
-              className={area === name ? "active" : ""}
-              onClick={() => navigate(name)}
-            >
-              <Icon size={18} />
-              <span>{name}</span>
-              {name === "Inbox" && summary.sourceCopies > 0 && (
-                <b>{summary.sourceCopies}</b>
-              )}
-              {name === "Settings" &&
-                updates.version?.available?.canInstall && (
-                  <b aria-label="Software update available">!</b>
+          {areas
+            .filter(
+              ({ name }) => name !== "Candidate jobs" || candidateQueueEnabled,
+            )
+            .map(({ name, icon: Icon }) => (
+              <button
+                key={name}
+                aria-label={name}
+                className={area === name ? "active" : ""}
+                onClick={() => navigate(name)}
+              >
+                <Icon size={18} />
+                <span>{name}</span>
+                {name === "Inbox" && summary.sourceCopies > 0 && (
+                  <b>{summary.sourceCopies}</b>
                 )}
-              {name === "Jobs" && summary.activeJobs > 0 && (
-                <b>{summary.activeJobs}</b>
-              )}
-            </button>
-          ))}
+                {name === "Settings" &&
+                  updates.version?.available?.canInstall && (
+                    <b aria-label="Software update available">!</b>
+                  )}
+                {name === "Jobs" && summary.activeJobs > 0 && (
+                  <b>{summary.activeJobs}</b>
+                )}
+              </button>
+            ))}
         </nav>
         <div className="sidebar-bottom">
           <div className="safe-note">
@@ -563,7 +576,9 @@ function App() {
                           ? "The disc archive"
                           : area === "Jobs"
                             ? "Work in progress"
-                            : "Workspace settings"}
+                            : area === "Candidate jobs"
+                              ? "Candidate jobs"
+                              : "Workspace settings"}
               </h1>
               <p>
                 {area === "Library"
@@ -578,7 +593,9 @@ function App() {
                           ? "Whole files, thoughtfully packed. Ready for the shelf."
                           : area === "Jobs"
                             ? "Durable operations, with a history you can trust."
-                            : "Explicit roots, sensible defaults and a portable catalog."}
+                            : area === "Candidate jobs"
+                              ? "Protected qualification queue and separate candidate-only receipt evidence."
+                              : "Explicit roots, sensible defaults and a portable catalog."}
               </p>
             </div>
             {["Library", "Inbox"].includes(area) &&
@@ -1308,6 +1325,9 @@ function App() {
                 </div>
               )}
             </section>
+          )}
+          {area === "Candidate jobs" && candidateQueueEnabled && (
+            <CandidateJobs />
           )}
           {area === "Settings" && settings && (
             <SettingsPanel
