@@ -14,7 +14,8 @@ internal sealed record NativeCandidateTerminalPairing(int Version,string Pairing
     NativeCandidateCapability Capability,string InstallationTree,string SourceRootId,string TargetRootId,
     string PublicKeySpki,DateTimeOffset IssuedUtc,DateTimeOffset ExpiresUtc);
 internal sealed record NativeCandidateTerminalAuthorization(int Version,string AuthorizationId,string PairingSha256,
-    NativeCandidateResultBinding Binding,string InvocationSha256,DateTimeOffset IssuedUtc,DateTimeOffset ExpiresUtc);
+    NativeCandidateResultBinding Binding,string InvocationSha256,DateTimeOffset IssuedUtc,DateTimeOffset ExpiresUtc,
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ReceiptLifetimePolicy=null);
 
 // Candidate-only accepted evidence. It is neither verified catalog media nor
 // archive eligibility, and never authorizes moving/deleting the source.
@@ -94,7 +95,9 @@ public sealed partial class NativeCandidateQueueStore
             pairing.TargetRootId==row.Command.TargetRootId &&
             auth.IssuedUtc>=auth.Binding.ClaimedUtc && auth.IssuedUtc>=pairing.IssuedUtc &&
             auth.ExpiresUtc<=auth.Binding.ExpiresUtc && auth.ExpiresUtc<=pairing.ExpiresUtc &&
-            TerminalActive(auth.IssuedUtc,auth.ExpiresUtc,now,TimeSpan.FromMinutes(5)),
+            (auth.ReceiptLifetimePolicy!=NativeReceiptVerificationContract.LongLifetimePolicy ||
+                row.Command.DtsDurationPolicy is null&&row.Snapshot.Progress is {Phase:"candidate-ready",CompletedMilestones:11,CandidateBytes:>0}) &&
+            TerminalActive(auth.IssuedUtc,auth.ExpiresUtc,now,NativeReceiptVerificationContract.MaximumDuration(auth.ReceiptLifetimePolicy)),
             "administrator authorization differs from exact pairing, claim or invocation");
         NativeCandidateSupervision.ValidateApproval(row.Command,row.Capability,row.Grant,row.Approval,now);
     }
@@ -150,7 +153,7 @@ public sealed partial class NativeCandidateQueueStore
         CheckAuthorization(authorization,pairing,row,now);
         var challenge=new NativeReceiptChallenge(NativeReceiptRoundtrip.Version,Guid.NewGuid().ToString("N"),
             Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),authorization.InvocationSha256,
-            NativeReceiptRoundtrip.PublicKeyDigest(PairKey(pairing)),authorization.Binding,now,authorization.ExpiresUtc,pairing.InstallationTree);
+            NativeReceiptRoundtrip.PublicKeyDigest(PairKey(pairing)),authorization.Binding,now,authorization.ExpiresUtc,pairing.InstallationTree,authorization.ReceiptLifetimePolicy);
         NativeReceiptRoundtrip.ValidateChallenge(challenge,now);
         Execute(db,tx,"""
             INSERT INTO terminal_authorizations(job_id,pairing_id,authorization_sha256,authorization_json)
@@ -199,9 +202,73 @@ public sealed partial class NativeCandidateQueueStore
             challenge.PublicKeySha256==NativeReceiptRoundtrip.PublicKeyDigest(PairKey(pairing)) &&
             challenge.InvocationSha256==authorization.InvocationSha256 && challenge.InstallationTree==pairing.InstallationTree &&
             ExecutionContract.Serialize(challenge.Binding)==ExecutionContract.Serialize(authorization.Binding) &&
-            challenge.IssuedUtc>=authorization.IssuedUtc && challenge.ExpiresUtc<=authorization.ExpiresUtc,
+            challenge.IssuedUtc>=authorization.IssuedUtc && challenge.ExpiresUtc<=authorization.ExpiresUtc &&
+            challenge.ReceiptLifetimePolicy==authorization.ReceiptLifetimePolicy,
             "terminal challenge is not bound to exact authorized pairing and invocation");
         return new(challenge,authorization,pairing,consumed);
+    }
+
+    // The caller is the trusted local controller after authenticating the
+    // exact private pipe frame, not a browser, external worker or public route.
+    // This updates observational contact ONLY, never expiry, grant, nonce,
+    // proof, job disposition, or slot ownership.
+    internal NativeCandidateQueueSnapshot ReportReceiptVerification(NativeReceiptChallenge challenge,
+        DispatchHeartbeat heartbeat,DateTimeOffset now)
+    {
+        Require(TerminalEnabled,"terminal authority is disabled");
+        Utc(now);challenge=Freeze(challenge);
+        using var witnessGuard=LockTerminalWitness();
+        using var db=Connect();using var tx=db.BeginTransaction(deferred:false);
+        CheckHistory(db,tx);
+        // Receipt acceptance consumes the ephemeral authorization under this
+        // same witness lock, even when a valid receipt is subsequently refused.
+        // A heartbeat waiting behind that attempt must not refresh contact.
+        Require(issuedTerminalSessions.ContainsKey(challenge.SessionId),"receipt verification session not issued by this live controller");
+        var data=LoadTerminalChallenge(db,tx,challenge.SessionId);
+        Require(!data.Consumed && NativeReceiptRoundtrip.Digest(challenge)==NativeReceiptRoundtrip.Digest(data.Challenge),
+            "receipt verification differs from exact unconsumed challenge");
+        NativeReceiptRoundtrip.ValidateChallenge(challenge,now);
+        var row=Load(db,tx,challenge.Binding.Command.JobId);
+        Require(row.Snapshot.State.Status=="running"&&row.Snapshot.Progress is {Phase:"candidate-ready",CompletedMilestones:11,CandidateBytes:>0}&&
+            row.Snapshot.QuarantinedResult is null&&row.Snapshot.CompletedCandidate is null&&
+            row.Snapshot.LastContactUtc is { } contact&&contact<=now&&now-contact<MaximumProposalContactGap,
+            "receipt verification requires the fresh running candidate-ready claim");
+        MatchClaim(db,tx,row,challenge.Binding.ClaimId,data.Pairing.Capability.WorkerId,now);
+        CheckAuthorization(data.Authorization,data.Pairing,row,now);
+        DispatchHeartbeat? previous=null;
+        if(row.Snapshot.ReceiptVerification is { } observed)
+        {
+            NativeReceiptVerificationContract.ValidateState(observed,challenge);
+            previous=new(challenge.Binding.ClaimId,row.Snapshot.State.CommandSha256,observed.Phase,observed.SessionId,observed.Sequence);
+        }
+        NativeReceiptVerificationContract.Validate(heartbeat,previous,challenge);
+        var evidence=new NativeReceiptVerificationState(challenge.SessionId,heartbeat.Sequence!.Value,heartbeat.Phase,now,challenge.ExpiresUtc);
+        NativeReceiptVerificationContract.ValidateState(evidence,challenge);
+        var next=row.Snapshot with {State=row.Snapshot.State with {Revision=checked(row.Snapshot.State.Revision+1)},
+            LastContactUtc=now,ReceiptVerification=evidence};
+        Save(db,tx,row.Snapshot,next);
+        CommitMutation(db,tx);
+        return next;
+    }
+
+    static void CheckReceiptPhaseHistory(NativeCandidateQueueSnapshot snapshot,NativeReceiptChallenge challenge)
+    {
+        if(snapshot.ReceiptVerification is not { } observed)return;
+        NativeReceiptVerificationContract.ValidateState(observed,challenge);
+        Require(snapshot.Claim?.ClaimId==challenge.Binding.ClaimId&&snapshot.LastContactUtc==observed.ObservedUtc&&
+            snapshot.Progress is {Phase:"candidate-ready",CompletedMilestones:11,CandidateBytes:>0},
+            "persisted receipt verification differs from exact claimed candidate-ready evidence");
+    }
+
+    static void RequireFinalReceiptPhase(NativeCandidateQueueSnapshot snapshot,NativeReceiptChallenge challenge)
+    {
+        CheckReceiptPhaseHistory(snapshot,challenge);
+        // Legacy/default direct qualification receipts have no phase history;
+        // new managed sessions with any recorded phases must finish the exact
+        // sequence. An explicitly authorized long challenge always needs it.
+        if(challenge.ReceiptLifetimePolicy==NativeReceiptVerificationContract.LongLifetimePolicy||snapshot.ReceiptVerification is not null)
+            Require(snapshot.ReceiptVerification is {Phase:NativeReceiptVerificationContract.LastPhase},
+                "full receipt reproof phase evidence has not reached its final hash");
     }
 
     // Actual terminal authority for the isolated administered native exporter.
@@ -230,6 +297,7 @@ public sealed partial class NativeCandidateQueueStore
         MatchClaim(db,tx,row,data.Challenge.Binding.ClaimId,data.Pairing.Capability.WorkerId,now);
         CheckAuthorization(data.Authorization,data.Pairing,row,now);
         Require(FreshResultContact(row.Snapshot,signed.Payload.Proposal,now),"stale terminal delivery or conflicting final bytes");
+        RequireFinalReceiptPhase(row.Snapshot,data.Challenge);
         Require(signed.Payload.Proposal.DtsNormalizationSha256 is null,"normalized DTS final-path terminal receipt not qualified");
         var canonical=ExecutionContract.Serialize(signed);
         Require(Encoding.UTF8.GetByteCount(canonical)<=512*1024,"oversized terminal signed receipt");
@@ -277,6 +345,7 @@ public sealed partial class NativeCandidateQueueStore
         if(!TerminalEnabled)Require(pairIds.Length==0 && authJobs.Count==0 && challenges.Length==0 &&
             receiptJobs.Count==0,"terminal history exists in disabled store");
         foreach(var pairSha in pairIds){var pairing=LoadPairing(db,tx,pairSha);CheckPairing(pairing,pairing.IssuedUtc);}
+        var verificationJobs=new HashSet<string>(StringComparer.Ordinal);
         foreach(var session in challenges)
         {
             var data=LoadTerminalChallenge(db,tx,session);
@@ -285,6 +354,8 @@ public sealed partial class NativeCandidateQueueStore
             var row=Load(db,tx,job);
             CheckAuthorization(data.Authorization,data.Pairing,row,data.Authorization.IssuedUtc);
             NativeReceiptRoundtrip.ValidateChallenge(data.Challenge,data.Challenge.IssuedUtc);
+            CheckReceiptPhaseHistory(row.Snapshot,data.Challenge);
+            if(row.Snapshot.ReceiptVerification is not null)verificationJobs.Add(job);
             if(!data.Consumed)
             {
                 Require(!receiptJobs.Contains(job) && row.Snapshot.CompletedCandidate is null,"unconsumed challenge has completed evidence");
@@ -302,6 +373,7 @@ public sealed partial class NativeCandidateQueueStore
                 "persisted signed terminal receipt differs");
             NativeReceiptRoundtrip.Verify(signed,data.Challenge,PairKey(data.Pairing),accepted);
             CheckAuthorization(data.Authorization,data.Pairing,row,accepted);
+            RequireFinalReceiptPhase(row.Snapshot,data.Challenge);
             Require(signed.Payload.Proposal.DtsNormalizationSha256 is null && FreshResultContact(row.Snapshot,signed.Payload.Proposal,accepted) &&
                 row.Snapshot.CompletedCandidate==CompletedEvidence(data,signed,accepted),"completed candidate evidence differs from authenticated historic receipt");
         }
@@ -311,6 +383,8 @@ public sealed partial class NativeCandidateQueueStore
             var row=Load(db,tx,id);
             Require((row.Snapshot.CompletedCandidate is not null)==completedJobs.Contains(id),
                 "completed candidate snapshot differs from receipt history");
+            Require((row.Snapshot.ReceiptVerification is not null)==verificationJobs.Contains(id),
+                "orphan receipt verification history");
         }
         if(TerminalEnabled)
         {

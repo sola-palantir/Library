@@ -17,7 +17,9 @@ public sealed record DispatchHello(string TransportSpki, string ReceiptSpki,
 public sealed record DispatchStart(NativeCandidateResultBinding Binding,string CommandSha256,string InvocationSha256);
 public sealed record DispatchCancel(string ClaimId,string CommandSha256);
 public sealed record DispatchReview(string ClaimId,string CommandSha256,string Reason);
-public sealed record DispatchHeartbeat(string ClaimId,string CommandSha256,string Phase);
+public sealed record DispatchHeartbeat(string ClaimId,string CommandSha256,string Phase,
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ReceiptSessionId=null,
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] long? Sequence=null);
 
 public sealed class DispatchMessage
 {

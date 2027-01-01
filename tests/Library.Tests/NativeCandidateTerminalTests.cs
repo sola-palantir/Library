@@ -114,7 +114,10 @@ public sealed class NativeCandidateTerminalTests
             using var db=new SqliteConnection(new SqliteConnectionStringBuilder {DataSource=Pathname,Pooling=false,ForeignKeys=true}.ToString());
             db.Open();using var cmd=db.CreateCommand();cmd.CommandText=sql;cmd.ExecuteNonQuery();
         }
-        public void Dispose(){SqliteConnection.ClearAllPools();Directory.Delete(home,true);}
+        // All terminal-store and diagnostic raw connections are explicitly
+        // nonpooled. Do not clear unrelated test/catalog connection pools
+        // while parallel fixtures are using them.
+        public void Dispose(){Directory.Delete(home,true);}
     }
 
     private static bool IsRefusal(Exception? e)=> e is InvalidDataException or IOException or ArgumentException or
@@ -548,6 +551,279 @@ public sealed class NativeCandidateTerminalTests
         Assert.False(File.Exists(db.Witness));
         Assert.Equal(saved,File.ReadAllBytes(db.Pathname));
         Refuse(()=>NativeCandidateQueueStore.Open(db.Pathname,db.Store.InstanceId));
+    }
+
+    // Virtual-clock only. This structural receipt demonstrates bounded
+    // authorization/contact handling, not a native encode or decode.
+    private static readonly string[] ReproofPhases = ["receipt-hash-before","preflight-inventory","preflight-frames",
+        "preflight-packets","verify-inventory","verify-frames","verify-packets","verify-decode","verify-hashes","receipt-hash-after"];
+
+    private static NativeReceiptPayload LongFixture(ECDsa key)
+    {
+        var original=Fixture(key);var b=original.Challenge.Binding;
+        var grant=b.Grant with {IssuedUtc=Now,ExpiresUtc=Now.AddHours(24)};
+        var approval=b.Approval with {IssuedUtc=Now,ExpiresUtc=grant.ExpiresUtc,GrantSha256=D(grant)};
+        b=b with {Grant=grant,Approval=approval,ExpiresUtc=approval.ExpiresUtc,ClaimedUtc=Now};
+        return original with {Challenge=original.Challenge with {Binding=b,IssuedUtc=Now,ExpiresUtc=Now.AddHours(12),
+            ReceiptLifetimePolicy=NativeReceiptVerificationContract.LongLifetimePolicy,InstallationTree=new string('c',40)},Proposal=original.Proposal with {
+                GrantSha256=D(grant),ApprovalSha256=D(approval)}};
+    }
+
+    private static (NativeCandidateTerminalPairing Pairing,NativeCandidateResultBinding Binding,
+        NativeCandidateTerminalAuthorization Authorization,NativeReceiptPayload Payload) PrepareLong(
+        NativeCandidateQueueStore store,ECDsa key)
+    {
+        var p=LongFixture(key);
+        var pairing=Pairing(store,p,key) with {IssuedUtc=Now,ExpiresUtc=Now.AddHours(24)};
+        store.ProvisionTerminalPairing(pairing,D(pairing),Now);
+        var b=AdmitClaim(store,p);
+        store.ReportProgress(b.Command.JobId,b.ClaimId,b.Capability.WorkerId,new(1,"hashing-source",0,10000,0,11),Now);
+        store.ReportProgress(b.Command.JobId,b.ClaimId,b.Capability.WorkerId,new(2,"candidate-ready",8000,10000,11,11),Now);
+        var auth=Authorization(pairing,b,p) with {ExpiresUtc=Now.AddHours(12),
+            ReceiptLifetimePolicy=NativeReceiptVerificationContract.LongLifetimePolicy};
+        var challenge=store.AuthorizeTerminalReceipt(auth,D(auth),Now);
+        return (pairing,b,auth,ForChallenge(p,challenge));
+    }
+
+    private static DispatchHeartbeat Heartbeat(NativeReceiptChallenge challenge,long sequence,string phase)=>
+        new(challenge.Binding.ClaimId,D(challenge.Binding.Command),phase,challenge.SessionId,sequence);
+
+    [Fact]
+    public void ReceiptLifetimePolicyIsExplicitCappedAndDoesNotChangeLegacyDefaultDigest()
+    {
+        using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var legacy=Fixture(key).Challenge;
+        Assert.DoesNotContain("receiptLifetimePolicy",Json(legacy));
+        Assert.Equal(D(legacy),D(legacy with {ReceiptLifetimePolicy=null}));
+        NativeReceiptRoundtrip.ValidateChallenge(legacy,Now);
+        Refuse(()=>NativeReceiptRoundtrip.ValidateChallenge(legacy with {ExpiresUtc=Now.AddMinutes(6)},Now));
+        var longChallenge=LongFixture(key).Challenge;
+        Assert.Equal(NativeReceiptVerificationContract.LongLifetimePolicy,longChallenge.ReceiptLifetimePolicy);
+        Assert.NotEqual(D(longChallenge),D(longChallenge with {ReceiptLifetimePolicy=null}));
+        NativeReceiptRoundtrip.ValidateChallenge(longChallenge,Now.AddHours(12).AddTicks(-1));
+        foreach(var invalid in new[]{longChallenge with {ReceiptLifetimePolicy=null},
+            longChallenge with {ReceiptLifetimePolicy="invented-unbounded-policy"},
+            longChallenge with {InstallationTree=null},
+            longChallenge with {ExpiresUtc=longChallenge.ExpiresUtc.AddTicks(1)},
+            longChallenge with {IssuedUtc=Now.AddHours(1)}})
+            Refuse(()=>NativeReceiptRoundtrip.ValidateChallenge(invalid,Now));
+        Refuse(()=>NativeReceiptRoundtrip.ValidateChallenge(longChallenge,longChallenge.ExpiresUtc));
+    }
+
+    [Fact]
+    public void LongAuthorityRequiresActualReadyCandidateAndExplicitExactApprovedBound()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=LongFixture(key);
+        var pairing=Pairing(db.Store,p,key) with {IssuedUtc=Now,ExpiresUtc=Now.AddHours(24)};
+        db.Store.ProvisionTerminalPairing(pairing,D(pairing),Now);
+        var b=AdmitClaim(db.Store,p);var job=b.Command.JobId;
+        var auth=Authorization(pairing,b,p) with {ExpiresUtc=Now.AddHours(12),ReceiptLifetimePolicy=NativeReceiptVerificationContract.LongLifetimePolicy};
+        var before=db.Store.Get(job);
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(auth,D(auth),Now));
+        Assert.Equal(Json(before),Json(db.Store.Get(job)));
+        db.Store.ReportProgress(job,b.ClaimId,b.Capability.WorkerId,new(1,"hashing-source",0,10000,0,11),Now);
+        var ready=db.Store.ReportProgress(job,b.ClaimId,b.Capability.WorkerId,new(2,"candidate-ready",8000,10000,11,11),Now);
+        foreach(var wrong in new[]{auth with {ReceiptLifetimePolicy=null},auth with {ReceiptLifetimePolicy="invented-policy"},
+            auth with {ExpiresUtc=auth.ExpiresUtc.AddTicks(1)}})
+            Refuse(()=>db.Store.AuthorizeTerminalReceipt(wrong,D(wrong),Now));
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(auth,H('f'),Now));
+        Assert.Equal(Json(ready),Json(db.Store.Get(job)));
+        var exact=db.Store.AuthorizeTerminalReceipt(auth,D(auth),Now);
+        Assert.Equal(auth.ExpiresUtc,exact.ExpiresUtc);
+        Assert.Equal(auth.ReceiptLifetimePolicy,exact.ReceiptLifetimePolicy);
+        Assert.Null(db.Store.Get(job).CompletedCandidate);
+    }
+
+    [Fact]
+    public void BoundedFullTitleReproofHeartbeatPersistsVirtualTwelveHourProgressWithoutRenewalOrCompletion()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=PrepareLong(db.Store,key);var c=prepared.Payload.Challenge;var b=prepared.Binding;
+        var job=b.Command.JobId;var before=db.Store.Get(job);
+        Assert.Equal("candidate-ready",before.Progress!.Phase);Assert.Null(before.ReceiptVerification);
+        Assert.Equal(Now.AddHours(12),c.ExpiresUtc);
+        Assert.Equal(NativeReceiptVerificationContract.LongLifetimePolicy,c.ReceiptLifetimePolicy);
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(prepared.Authorization,D(prepared.Authorization),Now));
+        // Existing immutable expiration remains fixed. A later authorization
+        // attempt cannot issue a second nonce, even under an exact new digest.
+        var renewed=prepared.Authorization with {AuthorizationId=Id(),IssuedUtc=Now.AddMinutes(1),ExpiresUtc=Now.AddHours(12).AddMinutes(1)};
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(renewed,D(renewed),Now.AddMinutes(1)));
+        long sequence=0;var at=Now;
+        // All phases are observed in order; a long decode phase reports the
+        // same truthful phase while its virtual clock advances. No wall sleeps.
+        foreach(var phase in ReproofPhases.Take(8))
+        {
+            at=at.AddSeconds(1);
+            before=db.Store.ReportReceiptVerification(c,Heartbeat(c,++sequence,phase),at);
+            Assert.Equal("running",before.State.Status);Assert.Null(before.CompletedCandidate);
+            Assert.Equal(at,before.LastContactUtc);
+        }
+        while(at.AddMinutes(4)<c.ExpiresUtc.AddMinutes(-2))
+        {
+            at=at.AddMinutes(4);
+            before=db.Store.ReportReceiptVerification(c,Heartbeat(c,++sequence,"verify-decode"),at);
+            Assert.Equal(at,before.LastContactUtc);Assert.Null(before.CompletedCandidate);
+        }
+        foreach(var phase in ReproofPhases.Skip(8))
+        {
+            at=at.AddSeconds(1);
+            before=db.Store.ReportReceiptVerification(c,Heartbeat(c,++sequence,phase),at);
+        }
+        Assert.Equal("running",before.State.Status);Assert.Null(before.CompletedCandidate);Assert.Null(before.QuarantinedResult);
+        Assert.Equal(at,before.LastContactUtc);Assert.Equal("candidate-ready",before.Progress!.Phase);
+        var verification=Assert.IsType<NativeReceiptVerificationState>(before.ReceiptVerification);
+        Assert.Equal(c.SessionId,verification.SessionId);Assert.Equal(sequence,verification.Sequence);
+        Assert.Equal("receipt-hash-after",verification.Phase);Assert.Equal(at,verification.ObservedUtc);
+        Assert.Equal(c.ExpiresUtc,verification.ExpiresUtc);
+        Assert.Equal(Json(before),Json(db.Open().Get(job)));
+        var signed=SignedJson(prepared.Payload,key);
+        var after=db.Store.AcceptTerminalReceipt(signed,before.State.Revision,at.AddSeconds(1));
+        Assert.Equal("candidate-completed",after.State.Status);Assert.NotNull(after.CompletedCandidate);
+        Assert.False(after.CompletedCandidate!.ArchiveEligible);Assert.False(after.CompletedCandidate.Executable);
+        Assert.Equal(Json(after),Json(db.Open().Get(job)));
+        Refuse(()=>db.Store.ReportReceiptVerification(c,Heartbeat(c,sequence+1,"receipt-hash-after"),at.AddSeconds(2)));
+        Refuse(()=>db.Store.AcceptTerminalReceipt(signed,after.State.Revision,at.AddSeconds(2)));
+    }
+
+    [Fact]
+    public void WrongHeartbeatBindingSequenceAndPhaseRefuseWithoutChangingDurableContact()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=PrepareLong(db.Store,key);var c=p.Payload.Challenge;var job=p.Binding.Command.JobId;
+        var before=db.Store.Get(job);var valid=Heartbeat(c,1,"receipt-hash-before");
+        foreach(var bad in new[]{valid with {ClaimId=Id()},valid with {CommandSha256=H('e')},
+            valid with {ReceiptSessionId=Id()},valid with {ReceiptSessionId=null},valid with {Sequence=null},
+            valid with {Sequence=0},valid with {Sequence=2},valid with {Phase="verify-decode"},
+            valid with {Phase="invented-phase"}})
+            Refuse(()=>db.Store.ReportReceiptVerification(c,bad,Now.AddSeconds(1)));
+        Refuse(()=>db.Store.ReportReceiptVerification(c with {Nonce=H('e')},valid,Now.AddSeconds(1)));
+        Refuse(()=>db.Store.ReportReceiptVerification(c with {ExpiresUtc=c.ExpiresUtc.AddSeconds(1)},valid,Now.AddSeconds(1)));
+        Assert.Equal(Json(before),Json(db.Open().Get(job)));
+        var first=db.Store.ReportReceiptVerification(c,valid,Now.AddSeconds(1));
+        Assert.Equal("running",first.State.Status);Assert.Equal(before.State.Revision+1,first.State.Revision);
+        Assert.Equal(Now.AddSeconds(1),first.LastContactUtc);
+        var next=Heartbeat(c,2,"preflight-inventory");
+        Refuse(()=>db.Store.ReportReceiptVerification(c,valid,Now.AddSeconds(2))); // replay
+        Refuse(()=>db.Store.ReportReceiptVerification(c,next with {Sequence=3},Now.AddSeconds(2)));
+        Refuse(()=>db.Store.ReportReceiptVerification(c,next with {Phase="preflight-packets"},Now.AddSeconds(2)));
+        Refuse(()=>db.Store.ReportReceiptVerification(c,next,Now)); // contact clock regression
+        Assert.Equal(Json(first),Json(db.Open().Get(job)));
+        var second=db.Store.ReportReceiptVerification(c,next,Now.AddSeconds(3));
+        Refuse(()=>db.Store.ReportReceiptVerification(c,Heartbeat(c,3,"receipt-hash-before"),Now.AddSeconds(4)));
+        Assert.Equal(Json(second),Json(db.Open().Get(job)));
+    }
+
+    [Theory]
+    [InlineData("no-final-phase")]
+    [InlineData("stale-final-contact")]
+    public void ValidSignedLongReceiptAloneCannotReplaceRequiredFreshFinalReproofHeartbeat(string reason)
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=PrepareLong(db.Store,key);var c=p.Payload.Challenge;var job=p.Binding.Command.JobId;
+        var at=Now;long sequence=0;
+        var phases=reason=="no-final-phase"?ReproofPhases[..^1]:ReproofPhases;
+        foreach(var phase in phases)
+        {
+            at=at.AddSeconds(1);db.Store.ReportReceiptVerification(c,Heartbeat(c,++sequence,phase),at);
+        }
+        var before=db.Store.Get(job);var signed=SignedJson(p.Payload,key);
+        Refuse(()=>db.Store.AcceptTerminalReceipt(signed,before.State.Revision,
+            reason=="stale-final-contact"?at.AddMinutes(5):at.AddSeconds(1)));
+        var after=db.Open().Get(job);
+        Assert.Equal("running",after.State.Status);Assert.Null(after.CompletedCandidate);Assert.Null(after.QuarantinedResult);
+        Assert.Equal(Json(before),Json(after));
+        // A refused authenticated receipt is never a retry/renewal authority.
+        Refuse(()=>db.Store.AcceptTerminalReceipt(signed,after.State.Revision,at.AddSeconds(1)));
+        // Even though refusal rolls back the durable nonce consumption, the
+        // valid signed attempt consumed the live session. A subsequent
+        // otherwise-valid heartbeat must not refresh contact or revision.
+        Refuse(()=>db.Store.ReportReceiptVerification(c,Heartbeat(c,sequence+1,"receipt-hash-after"),at.AddSeconds(1)));
+        Assert.Equal(Json(after),Json(db.Open().Get(job)));
+    }
+
+    [Theory]
+    [InlineData("revoked")]
+    [InlineData("expired")]
+    [InlineData("cancel")]
+    [InlineData("restart")]
+    public void LongReproofHeartbeatCannotResurrectIneligibleOrRestartedClaim(string reason)
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=PrepareLong(db.Store,key);var c=p.Payload.Challenge;var b=p.Binding;var job=b.Command.JobId;
+        var at=Now.AddSeconds(1);var first=db.Store.ReportReceiptVerification(c,Heartbeat(c,1,"receipt-hash-before"),at);
+        var target=db.Store;var now=at.AddSeconds(1);
+        switch(reason)
+        {
+            case "revoked": db.Store.RevokeApproval(b.Approval.ApprovalId,now);break;
+            case "expired": now=c.ExpiresUtc;break;
+            case "cancel": db.Store.Control(job,first.State.Revision,"cancel",now);break;
+            case "restart": target=db.Open();break;
+            default:throw new Exception("Unknown invented test disposition.");
+        }
+        var before=db.Open().Get(job);
+        Refuse(()=>target.ReportReceiptVerification(c,Heartbeat(c,2,"preflight-inventory"),now));
+        Refuse(()=>target.AcceptTerminalReceipt(SignedJson(p.Payload,key),before.State.Revision,now));
+        var after=db.Open().Get(job);Assert.Equal(Json(before),Json(after));
+        Assert.Null(after.CompletedCandidate);Assert.Null(after.QuarantinedResult);
+    }
+
+    [Fact]
+    public void ReceiptHeartbeatProtocolBoundsThirtySecondCadenceAndExactSequenceWithoutAnyStoreWrites()
+    {
+        using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var challenge=LongFixture(key).Challenge;
+        DispatchHeartbeat? prior=null;long sequence=0;
+        // Twelve hours at a virtual 30-second cadence, plus actual phase
+        // transitions, fits the explicit hard report bound.
+        foreach(var phase in ReproofPhases.Take(8))
+        {
+            var current=Heartbeat(challenge,++sequence,phase);
+            NativeReceiptVerificationContract.Validate(current,prior,challenge);prior=current;
+        }
+        for(int i=0;i<1440;i++)
+        {
+            var current=Heartbeat(challenge,++sequence,"verify-decode");
+            NativeReceiptVerificationContract.Validate(current,prior,challenge);prior=current;
+        }
+        foreach(var phase in ReproofPhases.Skip(8))
+        {
+            var current=Heartbeat(challenge,++sequence,phase);
+            NativeReceiptVerificationContract.Validate(current,prior,challenge);prior=current;
+        }
+        Assert.True(sequence<NativeReceiptVerificationContract.MaximumReports);
+        var last=Heartbeat(challenge,NativeReceiptVerificationContract.MaximumReports,"receipt-hash-after");
+        NativeReceiptVerificationContract.Validate(last,last with {Sequence=last.Sequence-1},challenge);
+        Refuse(()=>NativeReceiptVerificationContract.Validate(last with {Sequence=last.Sequence+1},last,challenge));
+        Refuse(()=>NativeReceiptVerificationContract.Validate(last with {Sequence=last.Sequence-1},last,challenge));
+    }
+
+    [Fact]
+    public void DefaultChallengeDoesNotAcceptHeartbeatBeforeCandidateReadyAndIncompleteObservedPhaseStillRefusesReceipt()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=Prepare(db.Store,Fixture(key),key);var c=p.Payload.Challenge;var b=p.Binding;var job=b.Command.JobId;
+        Assert.Null(c.ReceiptLifetimePolicy);Assert.DoesNotContain("receiptLifetimePolicy",Json(p.Authorization));
+        var first=Heartbeat(c,1,"receipt-hash-before");
+        Refuse(()=>db.Store.ReportReceiptVerification(c,first,Now));
+        Assert.Null(db.Store.Get(job).ReceiptVerification);
+        db.Store.ReportProgress(job,b.ClaimId,b.Capability.WorkerId,new(1,"hashing-source",0,10000,0,11),Now);
+        db.Store.ReportProgress(job,b.ClaimId,b.Capability.WorkerId,new(2,"candidate-ready",8000,10000,11,11),Now);
+        var observed=db.Store.ReportReceiptVerification(c,first,Now.AddSeconds(1));
+        Assert.NotNull(observed.ReceiptVerification);
+        Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(p.Payload,key),observed.State.Revision,Now.AddSeconds(2)));
+        Assert.Equal("running",db.Store.Get(job).State.Status);Assert.Null(db.Store.Get(job).CompletedCandidate);
+    }
+
+    [Fact]
+    public void HeartbeatCannotRenewStaleContactAtExactFiveMinuteBoundary()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=PrepareLong(db.Store,key);var c=p.Payload.Challenge;var job=p.Binding.Command.JobId;
+        var first=db.Store.ReportReceiptVerification(c,Heartbeat(c,1,"receipt-hash-before"),Now.AddSeconds(1));
+        var second=Heartbeat(c,2,"preflight-inventory");
+        Refuse(()=>db.Store.ReportReceiptVerification(c,second,Now.AddSeconds(1).AddMinutes(5)));
+        Assert.Equal(Json(first),Json(db.Open().Get(job)));
     }
 
 }

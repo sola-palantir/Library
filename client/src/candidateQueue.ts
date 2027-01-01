@@ -47,6 +47,13 @@ export type CandidateProgress = {
   framesPerSecond?: number | null;
   encodeEtaSeconds?: number | null;
 };
+export type ReceiptVerification = {
+  sessionId: string;
+  sequence: number;
+  phase: string;
+  observedUtc: string;
+  expiresUtc: string;
+};
 export type CandidateSnapshot = {
   state: {
     jobId: string;
@@ -66,12 +73,14 @@ export type CandidateSnapshot = {
     command: CandidateCommand;
   } | null;
   progress?: CandidateProgress | null;
+  receiptVerification?: ReceiptVerification | null;
   lastContactUtc?: string | null;
   reviewReason?: string | null;
   completedCandidate?: {
     version: number;
     pairingSha256: string;
     authorizationSha256: string;
+    sessionId?: string;
     signedReceiptSha256: string;
     proposalSha256: string;
     nativeResultSha256: string;
@@ -140,6 +149,107 @@ const sourceShape = (value: unknown) =>
 const knownProfile = (value: unknown) =>
   value === "protected-reviewed-pps-v2-1080-rf20-slow-v1" ||
   value === "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
+
+// These are the exact current strict native receipt-reproof phases. This
+// presentation allowlist intentionally does not expand to unqualified DTS
+// reproof, arbitrary phase strings, or user-provided progress percentages.
+const receiptPhases = [
+  ["receipt-hash-before", "Checking source, candidate and journal hashes"],
+  ["preflight-inventory", "Rechecking source inventory"],
+  ["preflight-frames", "Rechecking source frames"],
+  ["preflight-packets", "Rechecking source packet evidence"],
+  ["verify-inventory", "Rechecking candidate inventory"],
+  ["verify-frames", "Rechecking candidate frames"],
+  ["verify-packets", "Rechecking copied candidate packets"],
+  ["verify-decode", "Repeating complete candidate decode"],
+  ["verify-hashes", "Rechecking source and candidate hashes"],
+  ["receipt-hash-after", "Final pinned source and journal hash checks"],
+] as const;
+const utcMilliseconds = (value: unknown): number | null => {
+  // Native UTC DateTimeOffset JSON is either Z or +00:00, with optional
+  // seven-digit fractional seconds. Don't accept local/ambiguous offsets.
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$/.test(
+      value,
+    )
+  )
+    return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) &&
+    new Date(time).toISOString().slice(0, 19) === value.slice(0, 19)
+    ? time
+    : null;
+};
+function receiptShape(value: unknown): value is ReceiptVerification {
+  if (
+    !object(value) ||
+    !idShape(value.sessionId) ||
+    !positiveInt(value.sequence) ||
+    value.sequence > 2048 ||
+    typeof value.phase !== "string" ||
+    Object.keys(value).length !== 5
+  )
+    return false;
+  const rank = receiptPhases.findIndex(([phase]) => phase === value.phase);
+  const observed = utcMilliseconds(value.observedUtc);
+  const expires = utcMilliseconds(value.expiresUtc);
+  return (
+    rank >= 0 &&
+    value.sequence >= rank + 1 &&
+    observed !== null &&
+    expires !== null &&
+    observed < expires &&
+    expires - observed <= 12 * 60 * 60 * 1000
+  );
+}
+function receiptSnapshotShape(snapshot: Record<string, unknown>) {
+  if (snapshot.receiptVerification == null) return true;
+  const receipt = snapshot.receiptVerification;
+  const claim = snapshot.claim;
+  const completed = snapshot.completedCandidate;
+  if (!receiptShape(receipt) || !object(claim) || !idShape(claim.claimId))
+    return false;
+  const observed = utcMilliseconds(receipt.observedUtc);
+  const expires = utcMilliseconds(receipt.expiresUtc);
+  const contact = utcMilliseconds(snapshot.lastContactUtc);
+  const claimed = utcMilliseconds(claim.claimedUtc);
+  const claimExpiry = utcMilliseconds(claim.expiresUtc);
+  if (
+    observed === null ||
+    expires === null ||
+    contact !== observed ||
+    claimed === null ||
+    claimExpiry === null ||
+    observed < claimed ||
+    expires > claimExpiry ||
+    (completed != null &&
+      (!object(completed) || completed.sessionId !== receipt.sessionId))
+  )
+    return false;
+  const progress = snapshot.progress;
+  const state = snapshot.state;
+  // Receipt telemetry never manufactures a 100% progress or terminal state.
+  // It may be retained as history after the running claim stops.
+  return (
+    object(progress) &&
+    progress.phase === "candidate-ready" &&
+    progress.completedMilestones === 11 &&
+    progress.totalMilestones === 11 &&
+    positiveInt(progress.candidateBytes) &&
+    object(state) &&
+    typeof state.status === "string" &&
+    [
+      "running",
+      "cancel-requested",
+      "review-required",
+      "candidate-completed",
+    ].includes(state.status) &&
+    (state.status !== "running" ||
+      (snapshot.completedCandidate == null &&
+        snapshot.quarantinedResult == null))
+  );
+}
 
 // Fail closed for an incorrect or inconsistent response envelope. This checks
 // presentation structure, not native proof validity or sender authority.
@@ -212,6 +322,7 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       !idShape(row.snapshot.state.workerId) ||
       !optionalString(row.snapshot.reviewReason) ||
       !optionalString(row.snapshot.lastContactUtc) ||
+      !receiptSnapshotShape(row.snapshot) ||
       (row.snapshot.claim != null &&
         (!object(row.snapshot.claim) ||
           !idShape(row.snapshot.claim.claimId) ||
@@ -438,6 +549,73 @@ export function candidateProgress(snapshot: CandidateSnapshot) {
     eta,
   };
 }
+// A receipt observation conveys contact and phase, never a percent, ETA,
+// verified receipt, or authority. Real verification is live only for the
+// currently running managed claim with a recent, unexpired observation.
+export function receiptVerificationView(
+  snapshot: CandidateSnapshot,
+  mode: CandidateMode,
+  online: boolean,
+  now = Date.now(),
+) {
+  const receipt = snapshot.receiptVerification;
+  if (
+    !receiptShape(receipt) ||
+    !receiptSnapshotShape(snapshot as unknown as Record<string, unknown>)
+  )
+    return null;
+  const phase = receiptPhases.find(([key]) => key === receipt.phase)!;
+  const observed = utcMilliseconds(receipt.observedUtc)!;
+  const expires = utcMilliseconds(receipt.expiresUtc)!;
+  const running = snapshot.state.status === "running";
+  const simulated = mode === "invented-queue";
+  const expired = now >= expires;
+  // Native receipt heartbeats are bounded 30-second observations. A missing
+  // update is not failure and a previous heartbeat does not prove liveness.
+  const recent =
+    Number.isFinite(now) &&
+    now >= observed &&
+    now - observed <= 60_000 &&
+    !expired;
+  const live = mode === "managed-native" && online && running && recent;
+  let title: string;
+  let contact: string;
+  if (simulated) {
+    title = running
+      ? "Invented receipt re-verification observation"
+      : "Invented historical receipt re-verification observation";
+    contact =
+      "Simulated browser presentation only · no authenticated native receipt observation.";
+  } else if (live) {
+    title = "Re-verifying signed receipt";
+    contact =
+      "Recent authenticated phase observation · awaiting accepted receipt.";
+  } else if (mode === "managed-native" && online && running) {
+    title = "Receipt re-verification · last observation";
+    contact = expired
+      ? "Receipt deadline passed · awaiting controller disposition, not a completion or failure assertion."
+      : now < observed
+        ? "Observation timestamp is ahead of the local clock; liveness unavailable."
+        : "Waiting for fresh authenticated queue contact; no current liveness claim.";
+  } else {
+    title = "Historical receipt re-verification observation";
+    contact =
+      snapshot.state.status === "cancel-requested"
+        ? "Cancellation requested · last observation only; stop is not confirmed."
+        : "Last observation only · no active receipt verification claim.";
+  }
+  return {
+    title,
+    contact,
+    live,
+    simulated,
+    phaseLabel: phase[1],
+    observedUtc: receipt.observedUtc,
+    expiresUtc: receipt.expiresUtc,
+    sequence: receipt.sequence,
+  };
+}
+
 export function candidateProfile(profile: string) {
   switch (profile) {
     case "protected-reviewed-pps-v2-1080-rf20-slow-v1":

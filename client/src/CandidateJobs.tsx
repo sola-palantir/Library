@@ -13,6 +13,7 @@ import {
   completedCandidate,
   encodeDuration,
   parseCandidateQueue,
+  receiptVerificationView,
 } from "./candidateQueue";
 import type {
   CandidateRequestAction,
@@ -273,6 +274,7 @@ function CandidateCard({
   const active = status === "running";
   const live = active && online;
   const progress = candidateProgress(snapshot);
+  const receiptVerification = receiptVerificationView(snapshot, mode, online);
   const [statusText, statusStyle] = candidateStatus(snapshot);
   const labels: Record<string, string> = {
     queued:
@@ -414,6 +416,47 @@ function CandidateCard({
                 11 / 11 telemetry does not establish a completed receipt.
               </p>
             )}
+          {receiptVerification && (
+            <section
+              className={
+                "candidate-receipt-observation " +
+                (receiptVerification.live ? "recent" : "")
+              }
+              data-testid="receipt-verification"
+              aria-label="Receipt re-verification observation"
+            >
+              <h4 data-testid="receipt-verification-title">
+                {receiptVerification.title}
+              </h4>
+              <p
+                className="candidate-receipt-phase"
+                data-testid="receipt-verification-phase"
+              >
+                {receiptVerification.phaseLabel}
+              </p>
+              <p
+                className="candidate-note"
+                data-testid="receipt-verification-contact"
+              >
+                {receiptVerification.contact}
+              </p>
+              <Facts
+                items={[
+                  [
+                    "Observation sequence",
+                    integer(receiptVerification.sequence),
+                  ],
+                  ["Observed UTC", utc(receiptVerification.observedUtc)],
+                  ["Queue contact UTC", utc(snapshot.lastContactUtc)],
+                  ["Receipt deadline UTC", utc(receiptVerification.expiresUtc)],
+                ]}
+              />
+              <p className="candidate-note">
+                Receipt verification has no percent or ETA. Only an accepted
+                durable receipt establishes candidate-only completion.
+              </p>
+            </section>
+          )}
           {!live && progress.phase && (
             <p className="candidate-note">
               Historical telemetry · no active progress claim.

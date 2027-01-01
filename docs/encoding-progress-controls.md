@@ -87,10 +87,9 @@ process deadline, one-hour grant, five-minute signed receipt challenge, and
 current contact freshness limits. The longer simulated telemetry stream is a
 buffer/cadence regression, not an extension of those authority windows. A
 future individually approved real full-title job needs explicit source/proof
-and immutable policy approval; scoped, authenticated worker identity and
-long-job lease renewal/revocation; and independent bounded receipt reproof
-authority. Receipt reproof currently sends authenticated phase heartbeats, but
-these do not renew the durable contact or challenge. Long verification must not
+and immutable policy approval; scoped, authenticated worker identity,
+revocation and bounded active execution supervision. Separate receipt
+re-verification authority is described below. Long verification must not
 be hidden by an invented overall ETA or treated as a successful completion.
 The UI reports encoding FPS/ETA only while encoding and clear discrete proof
 milestones afterward; the browser polls every three seconds and can miss short
@@ -98,3 +97,52 @@ phases. Queue-only pause/resume keeps the existing approved payload; running
 encode cancellation remains revision-bound and cooperatively stops the native
 job tree/retains uncertain evidence. Do not suspend FFmpeg, auto-retry, release
 a slot, or widen approvals to make a long job finish.
+
+
+## Authenticated receipt re-verification and explicit lifetime
+
+After native candidate-ready, the managed controller sends its independently
+approved persisted terminal challenge. The native exporter reopens only the
+already completed candidate and exact source, invocation, journal, and tools
+under pinned read-only handles, independently re-proves source and output,
+fully decodes and verifies hashes before signing. Every actual strict reproof
+phase change (receipt source hash, source inventory/frames/packets, output
+inventory/frames/packets/decode/hashes, final receipt hash) is sent on the
+authenticated private transport. During longer phases, a 30-second heartbeat
+repeats only the current actual phase, with exact contiguous receipt sequence,
+challenge session, immutable command and claim. No synthetic percentage or
+encoder ETA is implied. The controller persists only the latest valid phase
+and contact in the witnessed state; the 2,048-report bound covers twelve hours
+of 30-second liveness and ten transitions. Replay, skipped/regressing phase,
+wrong session/claim, cancellation, stale contact, expired authority, restart
+and torn state refuse the update. An untrusted browser cannot report it.
+The UI distinguishes receipt re-verification from native candidate-ready
+11/11, and completion requires the exact independently verified signed receipt.
+
+The legacy/default challenge remains limited to five minutes. A distinct
+administrator-approved immutable terminal authorization may select
+`bounded-full-title-reproof-v1` to explicitly permit up to twelve hours of
+receipt reproof within the exact already-provisioned pairing, approved
+command, claim and grant/approval expiration (existing maximum 24 hours).
+The policy is included in the persisted authorization, challenge and signed
+payload; an unpaired/legacy challenge cannot select it. No automatic renewal
+or extended deadline starts from a heartbeat, phase or result. The long
+challenge requires the complete final reproof phase and current authenticated
+contact (less than five minutes old), as well as the original full signed
+receipt proof, before candidate-only terminal acceptance. A stopped,
+revoked, expired or restarted session remains review-required; no auto retry
+or slot release.
+
+The generated-only app still uses the five-minute default challenge, one-hour
+grant, 25-minute session timeout and exact 48-frame fixture. The new long
+lifetime path has deterministic virtual-clock tests, not live authorization
+or real long-title execution. Before enabling any actual reviewed plan, an
+administrator must separately authorize the exact pinned source and profile
+proof, immutable configuration/paths and program provenance, a sufficient
+but bounded grant for both native processing and independent final reproof,
+and this explicit lifetime policy if needed. The current generated admin
+plan and Companion entry intentionally refuse real source media. The worker
+does not yet support general lease renewal or execution-phase liveness during
+long non-encoding phases; separate lifecycle supervision, protected installed
+identity/witness, restart reconciliation and review of retained outputs remain
+gates. DTS normalized terminal and HDR dynamic preservation remain disabled.

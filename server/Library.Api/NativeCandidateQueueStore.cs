@@ -19,7 +19,9 @@ public record NativeCandidateQueueSnapshot(NativeCandidateQueueState State,
     NativeCandidateClaimReceipt? Claim = null, NativeCandidateProgress? Progress = null,
     DateTimeOffset? LastContactUtc = null, string? ReviewReason = null,
     NativeCandidateQuarantinedResult? QuarantinedResult = null,
-    NativeCandidateCompletedEvidence? CompletedCandidate = null);
+    NativeCandidateCompletedEvidence? CompletedCandidate = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    NativeReceiptVerificationState? ReceiptVerification = null);
 
 public sealed partial class NativeCandidateQueueStore
 {
