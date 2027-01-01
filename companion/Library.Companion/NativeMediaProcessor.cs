@@ -10,8 +10,8 @@ namespace Library.Companion;
 // to an offline synthetic-fixture hash set; no API/CLI/service enables real media.
 public sealed class NativeMediaProcessor : IStagedMediaProcessor, IDisposable
 {
-    public const string FfmpegSha256 = "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec";
-    public const string FfprobeSha256 = "f0d36ecbbdd3bcfac3efa078c96c7271c2e68b3810595552ac3b7f17e9a65c52";
+    public const string FfmpegSha256 = NativeCandidateSupervision.FfmpegSha256;
+    public const string FfprobeSha256 = NativeCandidateSupervision.FfprobeSha256;
     readonly Scope tools;
     readonly FileStream ffmpegPin, ffprobePin;
     readonly HashSet<string> fixtures;

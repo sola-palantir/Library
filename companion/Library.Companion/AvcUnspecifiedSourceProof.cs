@@ -8,8 +8,6 @@ namespace Library.Companion;
 
 // Source review is independent of the strict RF20 sample contract. No
 // synthetic color values or source-specific exceptions appear in the plan.
-public record AvcUnspecifiedSourceReview(WorkerSource Source, long SourceAssetId, long SourceCopyId,
-    string[] OriginalLanguages, ReviewedTrack[] Tracks, bool ConfirmSourceComplete);
 public record AvcUnspecifiedSourceProof(string Algorithm, string ReviewSha256, WorkerSource Source,
     string FfmpegSha256, string FfprobeSha256, string ProbeSha256, string StreamsSha256,
     int VideoStreamIndex, SelectedStream[] SelectedStreams, int StreamCount, string SampleAspectRatio,
@@ -17,8 +15,6 @@ public record AvcUnspecifiedSourceProof(string Algorithm, string ReviewSha256, W
     AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets);
 // Explicit, independently approved v2 read-only review. It can never supply a
 // v1 candidate plan; the v1 proof shape and default policy remain unchanged.
-public record AvcReviewedPpsSourceReview(AvcUnspecifiedSourceReview Review, string Algorithm,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditorialClockPolicy = null);
 public record AvcReviewedPpsSourceProof(string Algorithm, string ReviewSha256, AvcUnspecifiedSourceProof Core,
     AvcReviewedPpsEvidence ContainerPps, AvcReviewedPpsEvidence AnnexBPps,
     bool Executable = false, bool ArchiveEligible = false,
@@ -34,15 +30,15 @@ public record AvcUnspecifiedCandidatePlan(string CommandSha256, string ProofSha2
 internal static class AvcUnspecifiedProofPolicy
 {
     internal const string Algorithm = "avc-unspecified-colour-whole-title-v1";
-    internal const string ReviewedPpsAlgorithm = "avc-unspecified-colour-reviewed-pps-whole-title-v2";
+    internal const string ReviewedPpsAlgorithm = ReviewedPpsCandidateContract.SourceAlgorithm;
     // This affirmative review-bound value authorizes omission ONLY of the parsed
     // progressive clock payload; it is not an encoding or archive authorization.
-    internal const string OptionalEditorialClockPolicy = "discard-validated-progressive-avc-editorial-clock-v1";
+    internal const string OptionalEditorialClockPolicy = ReviewedPpsCandidateContract.OptionalEditorialClockPolicy;
     // These are explicit planned candidate identities, NOT recognized by the
     // existing native encoder. Separate output-parser qualification is required.
     internal const string CpuPreview = "protected-proof-bound-avc-unspecified-rf20-preview-v1";
     internal const string GpuPreview = "protected-proof-bound-avc-unspecified-nvenc-cq24-preview-v1";
-    internal static string Digest<T>(T value) => DerivedMedia.Digest(ExecutionContract.Serialize(value));
+    internal static string Digest<T>(T value) => ReviewedPpsCandidateContract.Digest(value);
     internal static bool Unspecified(string value) => value is "" or "unknown" or "unspecified" or "N/A";
     internal static bool LimitedOrUnspecified(string value) => value == "tv" || Unspecified(value);
     internal static bool ValidSar(string sar)
@@ -51,19 +47,8 @@ internal static class AvcUnspecifiedProofPolicy
         return ratio.Length == 2 && int.TryParse(ratio[0], NumberStyles.None, CultureInfo.InvariantCulture, out var n) &&
             int.TryParse(ratio[1], NumberStyles.None, CultureInfo.InvariantCulture, out var d) && n > 0 && d > 0;
     }
-    internal static void ValidateReview(AvcUnspecifiedSourceReview review)
-    {
-        if (review is null || review.Source is null || review.Source.Observation is null ||
-            review.SourceAssetId <= 0 || review.SourceCopyId <= 0 || !review.ConfirmSourceComplete ||
-            review.OriginalLanguages is null || review.OriginalLanguages.Length > 10 ||
-            review.Tracks is null || review.Tracks.Length > 256 ||
-            string.IsNullOrEmpty(review.Source.RootId) || string.IsNullOrEmpty(review.Source.RelativePath) ||
-            string.IsNullOrEmpty(review.Source.Observation.Identity) ||
-            review.Source.Observation.Bytes is <= 0 or > Rf20CandidatePolicy.MaximumSourceBytes ||
-            ExecutionContract.Serialize(review).Length > 65536)
-            throw new ArgumentException("Complete bounded immutable AVC source review required.");
-        ExecutionContract.Hash(review.Source.Sha256);
-    }
+    internal static void ValidateReview(AvcUnspecifiedSourceReview review) =>
+        ReviewedPpsCandidateContract.ValidateSourceReview(review);
 
     internal static void CheckVideoInventory(JsonElement video, string codec, int width, int height, bool requireExplicitLimited)
     {
@@ -176,13 +161,8 @@ internal static class AvcUnspecifiedProofPolicy
         foreach (var proofPacket in proof.CopiedPackets) ExecutionContract.Hash(proofPacket.Sha256);
     }
 
-    internal static void ValidateReviewedPpsReview(AvcReviewedPpsSourceReview review, IReadOnlySet<string> approvals)
-    {
-        if (review is null || review.Algorithm != ReviewedPpsAlgorithm ||
-            review.EditorialClockPolicy is not (null or OptionalEditorialClockPolicy) || !approvals.Contains(Digest(review)))
-            throw new IOException("Exact locally approved reviewed-PPS v2 source review required.");
-        ValidateReview(review.Review);
-    }
+    internal static void ValidateReviewedPpsReview(AvcReviewedPpsSourceReview review, IReadOnlySet<string> approvals) =>
+        ReviewedPpsCandidateContract.ValidateApprovedSourceReview(review, approvals);
 
     internal static void MatchReviewedPpsProof(AvcReviewedPpsSourceReview review, AvcReviewedPpsSourceProof proof,
         IReadOnlySet<string> approvals)

@@ -34,7 +34,7 @@ internal static class Rf20CandidatePolicy
         Profile => null, GpuCq24 => "24", GpuCq25 => "25", GpuCq26 => "26",
         _ => throw new IOException("Unknown protected full-title encoding profile.")
     };
-    internal const long MaximumSourceBytes = 100L << 30;
+    internal const long MaximumSourceBytes = ReviewedPpsCandidateContract.MaximumSourceBytes;
     internal const long ReserveBytes = 50L << 30;
     internal const long EvidenceBytes = 1L << 30;
     internal static string Digest(Rf20CandidateCommand command) => DerivedMedia.Digest(ExecutionContract.Serialize(command));
