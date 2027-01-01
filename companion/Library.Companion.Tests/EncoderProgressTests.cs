@@ -45,4 +45,41 @@ public sealed class EncoderProgressTests
         Assert.Equal("", stream.Complete());
         Assert.Equal(2, ticks.Count);
     }
+
+    [Fact]
+    public void TwelveHourFragmentedProgressStreamRemainsBoundedAndExact()
+    {
+        long last=0;int reports=0;bool ended=false;long totalBytes=0;
+        using var stream=new EncoderProgressLog(tick=>
+        {
+            Assert.False(ended);Assert.Equal(last+24,tick.Frames);
+            Assert.Equal(24d,tick.FramesPerSecond);
+            last=tick.Frames;reports++;ended=tick.EncoderFinished;
+        });
+        // Simulate one actual FFmpeg -stats_period 1 block per second for
+        // twelve hours; no real encode or sleep and no retained row list.
+        for(int seconds=1;seconds<=43200;seconds++)
+        {
+            var block=Encoding.UTF8.GetBytes($"frame={seconds*24}\r\nfps=24.00\r\ntotal_size=N/A\r\nprogress={(seconds==43200?"end":"continue")}\r\n");
+            totalBytes+=block.Length;
+            for(int offset=0;offset<block.Length;offset+=7)
+                stream.Write(block.AsSpan(offset,Math.Min(7,block.Length-offset)));
+        }
+        Assert.True(totalBytes<EncoderProgressLog.MaximumBytes);
+        Assert.Equal(43200,reports);Assert.Equal(1036800,last);Assert.True(ended);
+        Assert.Equal("",stream.Complete());
+    }
+
+    [Fact]
+    public void FragmentedMalformedOrDuplicateBlocksAndPostEndDataRemainDiagnostic()
+    {
+        var ticks=new List<EncoderTelemetry>();
+        using var stream=new EncoderProgressLog(ticks.Add);
+        var bytes=Encoding.UTF8.GetBytes("frame=3\r\nfps=1\r\nframe=4\r\nprogress=continue\r\nframe=5\r\nfps=1\r\nprogress=end\r\nframe=6\r\nfps=1\r\nprogress=continue\r\n");
+        foreach(byte value in bytes)stream.Write(new[]{value});
+        Assert.Single(ticks);Assert.Equal(new EncoderTelemetry(5,1,true),ticks[0]);
+        var diagnostic=stream.Complete();
+        Assert.Contains("frame=3",diagnostic);Assert.Contains("frame=4",diagnostic);
+        Assert.Contains("frame=6",diagnostic);Assert.Contains("progress=continue",diagnostic);
+    }
 }

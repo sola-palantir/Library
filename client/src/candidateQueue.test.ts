@@ -380,3 +380,156 @@ test("managed view requires valid control envelope and mode-specific honest labe
     /read-only/i,
   );
 });
+
+// Deterministic two-hour, 24 fps title telemetry, not a real media encode.
+// Native-reported rates are independent of candidate byte-size constraints.
+const longTitleFrames = 172_800;
+const longTitleSourceBytes = 12_000_000_000;
+function longTitleEncoding(
+  sequence: number,
+  framesEncoded: number,
+  measuredFps: number,
+  candidateBytes: number,
+): CandidateSnapshot {
+  return {
+    ...state("running"),
+    progress: {
+      sequence,
+      phase: "encoding",
+      candidateBytes,
+      maximumBytes: longTitleSourceBytes,
+      completedMilestones: 4,
+      totalMilestones: 11,
+      framesEncoded,
+      totalFrames: longTitleFrames,
+      framesPerSecond: measuredFps,
+      encodeEtaSeconds: (longTitleFrames - framesEncoded) / measuredFps,
+    },
+  };
+}
+
+test("long-title native frame telemetry preserves measured FPS and exact remaining encode ETA", () => {
+  const cpu = candidateProgress(
+    longTitleEncoding(7, 43_200, 24, 7_300_000_000),
+  );
+  assert.deepEqual(cpu.frames, { value: 43_200, max: 172_800 });
+  assert.deepEqual(cpu.bytes, {
+    value: 7_300_000_000,
+    max: longTitleSourceBytes,
+  });
+  assert.deepEqual(cpu.milestones, { value: 4, max: 11 });
+  assert.equal(cpu.fps, 24);
+  assert.equal(cpu.eta, (cpu.frames!.max - cpu.frames!.value) / cpu.fps!);
+  assert.equal(cpu.eta, 5_400);
+  assert.equal(encodeDuration(cpu.eta), "1h 30m 0s");
+  // The candidate's byte cap is not its frame fraction or overall ETA.
+  assert.equal(cpu.frames!.value / cpu.frames!.max, 0.25);
+  assert.ok(cpu.bytes!.value / cpu.bytes!.max > 0.6);
+
+  const later = candidateProgress(
+    longTitleEncoding(8, 102_000, 110.25, 9_400_000_000),
+  );
+  assert.deepEqual(later.frames, { value: 102_000, max: 172_800 });
+  assert.equal(later.fps, 110.25);
+  assert.equal(later.eta, (172_800 - 102_000) / 110.25);
+  assert.equal(encodeDuration(later.eta), "10m 43s");
+
+  const finalEncode = longTitleEncoding(
+    9,
+    longTitleFrames,
+    110.25,
+    9_500_000_000,
+  );
+  const finalView = candidateProgress(finalEncode);
+  assert.equal(finalView.frames!.value, longTitleFrames);
+  assert.equal(finalView.eta, 0);
+  assert.equal(encodeDuration(finalView.eta), "0s");
+  assert.deepEqual(finalView.milestones, { value: 4, max: 11 });
+  assert.equal(completedCandidate(finalEncode), false);
+  assert.deepEqual(candidateStatus(finalEncode), ["Running", "active"]);
+});
+
+test("long-title phase transitions clear encode-only metrics and 11/11 remains receipt-pending", () => {
+  const encoded = longTitleEncoding(9, longTitleFrames, 110.25, 9_500_000_000);
+  // Defensive presentation check: even if an older encode metric were still
+  // present in a received snapshot, it must not display during verification.
+  const steps = [
+    ["verify-inventory", 5],
+    ["verify-frames", 6],
+    ["verify-packets", 7],
+    ["verify-dts-packets", 7],
+    ["verify-dts-frames", 7],
+    ["verify-decode", 8],
+    ["verify-hashes", 9],
+    ["publishing", 10],
+    ["candidate-ready", 11],
+  ] as const;
+  for (const [index, [phase, milestone]] of steps.entries()) {
+    const snapshot: CandidateSnapshot = {
+      ...encoded,
+      progress: {
+        ...encoded.progress!,
+        sequence: 10 + index,
+        phase,
+        completedMilestones: milestone,
+      },
+    };
+    const view = candidateProgress(snapshot);
+    assert.deepEqual(view.milestones, { value: milestone, max: 11 });
+    assert.equal(view.frames, null);
+    assert.equal(view.fps, null);
+    assert.equal(view.eta, null);
+    assert.equal(view.bytes!.value, 9_500_000_000);
+    assert.equal(completedCandidate(snapshot), false);
+    assert.deepEqual(candidateStatus(snapshot), ["Running", "active"]);
+    if (milestone === 11) {
+      assert.match(view.label!, /receipt separate/i);
+      assert.deepEqual(
+        candidateStatus({
+          ...snapshot,
+          state: state("candidate-completed").state,
+        }),
+        ["Completion unconfirmed", "review"],
+      );
+    }
+  }
+});
+
+test("managed long-title queue pause and running cancellation remain separate", () => {
+  const queued = {
+    ...fixture().jobs[0],
+    launchAllowed: true,
+    launchPending: false,
+    snapshot: state("queued"),
+  };
+  assert.deepEqual(candidateActions("managed-native", queued.snapshot), [
+    "pause",
+    "cancel",
+  ]);
+  assert.equal(canStartCandidate("managed-native", queued), true);
+  assert.equal(candidateProgress(queued.snapshot).eta, null);
+
+  const paused = { ...queued, snapshot: state("paused") };
+  assert.deepEqual(candidateActions("managed-native", paused.snapshot), [
+    "resume",
+    "cancel",
+  ]);
+  assert.equal(canStartCandidate("managed-native", paused), false);
+
+  const active = {
+    ...queued,
+    launchAllowed: false,
+    snapshot: longTitleEncoding(7, 43_200, 24, 7_300_000_000),
+  };
+  assert.deepEqual(candidateActions("managed-native", active.snapshot), [
+    "cancel",
+  ]);
+  assert.equal(canStartCandidate("managed-native", active), false);
+  const stopping = {
+    ...active.snapshot,
+    state: { ...active.snapshot.state, status: "cancel-requested" },
+  };
+  assert.deepEqual(candidateActions("managed-native", stopping), []);
+  assert.deepEqual(candidateStatus(stopping), ["Cancel requested", "warning"]);
+  assert.equal(completedCandidate(stopping), false);
+});
