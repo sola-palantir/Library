@@ -19,6 +19,12 @@ public sealed record NativeReceiptFreshEvidence(string Algorithm,string Invocati
     string FreshOutputProofSha256,string FfmpegSha256,string FfprobeSha256,bool FullDecodePerformed,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InstallationTree = null);
 
+// Read-only actual native final-path qualification evidence. This is not a
+// signed result, a queue transition, or authority to release/publish anything.
+public sealed record NativeCompletedDtsFinalPathEvidence(string Algorithm,string InvocationSha256,string NativeResultSha256,
+    string InstallationCommit,string InstallationTree,ReviewedPpsDtsFinalPathEvidence Comparison,
+    bool FullDecodePerformed=true,bool TerminalReceiptEligible=false,bool Executable=false,bool ArchiveEligible=false);
+
 public sealed partial class WindowsHevcUnspecifiedOutputInspector
 {
     const string ReceiptInvocationAlgorithm = "reviewed-pps-local-full-title-invocation-v1";
@@ -124,6 +130,78 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(challenge.ExpiresUtc-now);
         var ct=deadline.Token;ct.ThrowIfCancellationRequested();
+        return await VerifyCompletedNativeAsync(invocationPath,expectedInstallationCommit,expectedInstallationTree,
+            approvedInvocationSha256,approvedCommandSha256,challenge.Binding.Command,normalizedOnly:false,ct,phase,
+            verified=>
+            {
+                var result=verified.Result;
+                var command=verified.Command;
+                var outputSha=AvcUnspecifiedProofPolicy.Digest(result.OutputProof);
+                var freshEvidence=new NativeReceiptFreshEvidence(ReceiptFreshEvidenceAlgorithm,verified.InvocationSha,verified.CompletedSha,
+                    verified.Source,verified.Final,command.SourceProofSha256,outputSha,AvcUnspecifiedProofPolicy.Digest(verified.FreshOutput),
+                    NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,true,challenge.InstallationTree is null ? null : expectedInstallationTree);
+                string freshJson=ExecutionContract.Serialize(freshEvidence);
+                var binding=challenge.Binding;
+                var proposal=new NativeCandidateResultProposal(NativeCandidateResultContract.Version,Guid.NewGuid().ToString("N"),
+                    NativeCandidateResultContract.Kind,binding.QueueInstanceId,command.JobId,binding.ClaimId,binding.ClaimRevision,
+                    verified.CommandSha,binding.Capability.WorkerId,NativeCandidateSupervision.Digest(binding.Capability),
+                    NativeCandidateSupervision.Digest(binding.Grant),NativeCandidateSupervision.Digest(binding.Approval),
+                    expectedInstallationCommit,NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,
+                    command.Profile,command.SourceReview.Review.SourceAssetId,command.SourceReview.Review.SourceCopyId,
+                    verified.Source,command.SourceProofSha256,verified.Final,HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
+                    outputSha,verified.CompletedSha,verified.IntentSha,verified.ValidatedSha,verified.CompletedSha,true,DerivedMedia.Digest(freshJson),
+                    DtsNormalizationSha256:result.OutputProof.DtsNormalizationSha256);
+                var payload=new NativeReceiptPayload(challenge.Version,challenge,proposal,Encoding.UTF8.GetString(verified.CompletedBytes),freshJson);
+                now=DateTimeOffset.UtcNow;
+                NativeReceiptRoundtrip.ValidatePayload(payload,challenge,now);
+                ReceiptRequire(NativeReceiptRoundtrip.PublicKeyDigest(signingKey.ExportSubjectPublicKeyInfo())==challenge.PublicKeySha256,
+                    "signing key changed during re-verification");
+                ct.ThrowIfCancellationRequested();
+                var signature=signingKey.SignData(Encoding.UTF8.GetBytes(ExecutionContract.Serialize(payload)),HashAlgorithmName.SHA256,
+                    DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                ReceiptRequire(signature.Length==64,"noncanonical receipt signature size");
+                var signed=new NativeSignedReceipt(payload,Convert.ToBase64String(signature));
+                NativeReceiptRoundtrip.Verify(signed,challenge,publicKey,DateTimeOffset.UtcNow);
+                ct.ThrowIfCancellationRequested();
+                return signed;
+            });
+    }
+
+    // Deliberately independent from the signed-export challenge. Only a
+    // locally approved exact invocation with a real, already-completed
+    // normalized candidate journal can be inspected. No signature, claim,
+    // state update, encode, archive, publication, or promotion is possible.
+    public static async Task<NativeCompletedDtsFinalPathEvidence> InspectCompletedNormalizedDtsFinalPathAsync(
+        string invocationPath,string expectedInstallationCommit,string expectedInstallationTree,string approvedInvocationSha256,
+        string approvedCommandSha256,CancellationToken cancellation,Action<string>? phase=null)
+    {
+        if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)
+            throw new PlatformNotSupportedException("Native final-path inspection requires Windows x64.");
+        ReceiptRequire(ReceiptCommit(expectedInstallationCommit)&&ReceiptCommit(expectedInstallationTree),
+            "exact expected installation provenance required");
+        ExecutionContract.Hash(approvedInvocationSha256);ExecutionContract.Hash(approvedCommandSha256);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromHours(12));
+        return await VerifyCompletedNativeAsync(invocationPath,expectedInstallationCommit,expectedInstallationTree,
+            approvedInvocationSha256,approvedCommandSha256,null,normalizedOnly:true,deadline.Token,phase,
+            verified=>new NativeCompletedDtsFinalPathEvidence("reviewed-pps-completed-dts-final-path-readonly-v1",
+                verified.InvocationSha,verified.CompletedSha,expectedInstallationCommit,expectedInstallationTree,
+                verified.DtsComparison??throw new IOException("Expected actual normalized final-path comparison.")));
+    }
+
+    sealed record VerifiedCompletedNative(ReviewedPpsCandidateCommand Command,ReviewedPpsCandidateResult Result,
+        string InvocationSha,string CommandSha,string IntentSha,string ValidatedSha,string CompletedSha,
+        byte[] CompletedBytes,WorkerSource Source,WorkerSource Final,HevcReviewedPpsOutputProof FreshOutput,
+        ReviewedPpsDtsFinalPathEvidence? DtsComparison);
+
+    // Invoke the final receipt/evidence consumer while every original, tool,
+    // state, journal and candidate handle is still pinned, just as before.
+    static async Task<T> VerifyCompletedNativeAsync<T>(string invocationPath,string expectedInstallationCommit,
+        string expectedInstallationTree,string approvedInvocationSha256,string approvedCommandSha256,
+        ReviewedPpsCandidateCommand? expectedCommand,bool normalizedOnly,CancellationToken ct,Action<string>? phase,
+        Func<VerifiedCompletedNative,T> consume)
+    {
+        ct.ThrowIfCancellationRequested();
         invocationPath=ReceiptAbsolute(invocationPath);
         using var invocationScope=new Scope(Path.GetDirectoryName(invocationPath)!);
         string invocationName=Path.GetFileName(invocationPath);
@@ -138,7 +216,7 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
             command!=null && command.SourceReview?.Review?.Source?.Observation!=null,
             "exact source and staging configuration and immutable command required");
         ReviewedPpsCandidatePolicy.Validate(command,new HashSet<string>(StringComparer.Ordinal){approvedCommandSha256});
-        ReceiptRequire(ExecutionContract.Serialize(command)==ExecutionContract.Serialize(challenge.Binding.Command),
+        ReceiptRequire(expectedCommand is null || ExecutionContract.Serialize(command)==ExecutionContract.Serialize(expectedCommand),
             "local invocation command differs from exact challenge binding");
         string commandSha=ReviewedPpsCandidatePolicy.Digest(command);
         string invocationBytesSha=ReceiptHashBytes(invocationBytes);
@@ -206,8 +284,13 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         // The existing DTS normalization proof binds the pre-publication
         // .partial path. A final-path DTS normalization re-verifier is not
         // yet qualified; never relabel a historical reservation as fresh.
-        ReceiptRequire(result.OutputProof.DtsNormalization is null && result.OutputProof.DtsNormalizationSha256 is null,
-            "final-path DTS normalization proof not qualified for this exporter");
+        if(normalizedOnly)
+            ReceiptRequire(command.DtsDurationPolicy==DtsDefaultDurationNormalizationProof.Algorithm &&
+                result.OutputProof.DtsNormalization is not null && result.OutputProof.DtsNormalizationSha256 is not null,
+                "exact normalized completed historical proof required for read-only inspection");
+        else
+            ReceiptRequire(result.OutputProof.DtsNormalization is null && result.OutputProof.DtsNormalizationSha256 is null,
+                "final-path DTS normalization proof not qualified for signed exporter");
         ReviewedPpsCandidatePolicy.CheckReservations(state,new WorkerJournal(state),command);
         var finalName=ReviewedPpsCandidatePolicy.Destination(command);
         var final=new WorkerSource(command.TargetRootId,finalName,result.Output,result.Sha256);
@@ -247,15 +330,19 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         ReviewedPpsCandidatePolicy.MatchSource(command,freshSource);
         var envelope=new HevcUnspecifiedOutputReview(command.SourceReview.Review,command.SourceProofSha256,final);
         var freshOutput=await inspector.VerifyReviewedPpsCoreAsync(envelope,command.SourceReview,freshSource,original,candidate,
-            tools,ffmpeg,ffprobe,command.DtsDurationPolicy,ct,phase);
+            tools,ffmpeg,ffprobe,command.DtsDurationPolicy,ct,phase,finalDtsCommand:normalizedOnly?command:null);
         HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(command.SourceReview,freshSource,command.SourceProofSha256,
-            final,freshOutput,command.DtsDurationPolicy);
+            final,freshOutput,command.DtsDurationPolicy,finalDtsCommand:normalizedOnly?command:null);
         ReviewedPpsCandidatePolicy.CheckProfileTiming(command.Profile,freshOutput.Core.Bitstream);
         // Compare the freshly derived proof to the historical one. Only the
         // former reservation-relative path and its dependent review hashes
         // may differ; payload, timeline, chapters, all raw observations and
         // copied-track semantic evidence remain exact.
-        CompareHistoricalCompletedProof(command,result.OutputProof,freshOutput);
+        ReviewedPpsDtsFinalPathEvidence? comparison=null;
+        if(normalizedOnly)
+            comparison=ReviewedPpsDtsFinalPathPolicy.Compare(command,new HashSet<string>(StringComparer.Ordinal){approvedCommandSha256},
+                freshSource,result.OutputProof,freshOutput);
+        else CompareHistoricalCompletedProof(command,result.OutputProof,freshOutput);
         phase?.Invoke("receipt-hash-after");
         AssertPinned();
         ReceiptRequire(invocationBytes.AsSpan().SequenceEqual(ReceiptReadBytes(invocationFile,131072)) &&
@@ -268,34 +355,8 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
             await Hash(ffprobe,ct)==NativeMediaProcessor.FfprobeSha256,"pinned receipt tools changed");
         AssertPinned();ct.ThrowIfCancellationRequested();
 
-        var outputSha=AvcUnspecifiedProofPolicy.Digest(result.OutputProof);
-        var freshEvidence=new NativeReceiptFreshEvidence(ReceiptFreshEvidenceAlgorithm,invocationSha,completedSha,
-            source,final,command.SourceProofSha256,outputSha,AvcUnspecifiedProofPolicy.Digest(freshOutput),
-            NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,true,challenge.InstallationTree is null ? null : expectedInstallationTree);
-        string freshJson=ExecutionContract.Serialize(freshEvidence);
-        var binding=challenge.Binding;
-        var proposal=new NativeCandidateResultProposal(NativeCandidateResultContract.Version,Guid.NewGuid().ToString("N"),
-            NativeCandidateResultContract.Kind,binding.QueueInstanceId,command.JobId,binding.ClaimId,binding.ClaimRevision,
-            commandSha,binding.Capability.WorkerId,NativeCandidateSupervision.Digest(binding.Capability),
-            NativeCandidateSupervision.Digest(binding.Grant),NativeCandidateSupervision.Digest(binding.Approval),
-            expectedInstallationCommit,NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,
-            command.Profile,command.SourceReview.Review.SourceAssetId,command.SourceReview.Review.SourceCopyId,
-            source,command.SourceProofSha256,final,HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
-            outputSha,completedSha,intentSha,validatedSha,completedSha,true,DerivedMedia.Digest(freshJson),
-            DtsNormalizationSha256:result.OutputProof.DtsNormalizationSha256);
-        var payload=new NativeReceiptPayload(challenge.Version,challenge,proposal,Encoding.UTF8.GetString(completedBytes),freshJson);
-        now=DateTimeOffset.UtcNow;
-        NativeReceiptRoundtrip.ValidatePayload(payload,challenge,now);
-        ReceiptRequire(NativeReceiptRoundtrip.PublicKeyDigest(signingKey.ExportSubjectPublicKeyInfo())==challenge.PublicKeySha256,
-            "signing key changed during re-verification");
-        ct.ThrowIfCancellationRequested();
-        var signature=signingKey.SignData(Encoding.UTF8.GetBytes(ExecutionContract.Serialize(payload)),HashAlgorithmName.SHA256,
-            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-        ReceiptRequire(signature.Length==64,"noncanonical receipt signature size");
-        var signed=new NativeSignedReceipt(payload,Convert.ToBase64String(signature));
-        NativeReceiptRoundtrip.Verify(signed,challenge,publicKey,DateTimeOffset.UtcNow);
-        ct.ThrowIfCancellationRequested();
-        return signed;
+        return consume(new(command,result,invocationSha,commandSha,intentSha,validatedSha,completedSha,completedBytes,
+            source,final,freshOutput,comparison));
     }
 
     static void CompareHistoricalCompletedProof(ReviewedPpsCandidateCommand command,

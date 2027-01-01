@@ -114,6 +114,32 @@ public static class ReviewedPpsLocalInvocation
         });
     }
 
+    public static string ShowCompletedDtsInspectionDigest(string invocationPath)
+    {
+        var reviewed=Read(invocationPath);
+        Require(reviewed.Value.Command.DtsDurationPolicy==DtsDurationPolicy,
+            "Exact reviewed normalized DTS policy required for completed read-only inspection.");
+        return ExecutionContract.Serialize(new {
+            scope="digest-only; no source/media/worker-root access; separately approved completed DTS final-path read-only inspection",
+            algorithm=Algorithm,sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,
+            invocationBytesSha256=reviewed.InvocationBytesSha256,invocationSha256=reviewed.InvocationSha256,
+            commandSha256=reviewed.CommandSha256,invocation=reviewed.Value,
+            terminalReceiptEligible=false,executable=false,archiveEligible=false });
+    }
+
+    public static string InspectCompletedDts(string invocationPath,string approvedInvocationSha256,string approvedCommandSha256)
+    {
+        var reviewed=Read(invocationPath);
+        ExecutionContract.Hash(approvedInvocationSha256);ExecutionContract.Hash(approvedCommandSha256);
+        Require(reviewed.InvocationSha256==approvedInvocationSha256&&reviewed.CommandSha256==approvedCommandSha256&&
+            reviewed.Value.Command.DtsDurationPolicy==DtsDurationPolicy,
+            "Exact independently supplied normalized completed invocation and command approvals required.");
+        var evidence=WindowsHevcUnspecifiedOutputInspector.InspectCompletedNormalizedDtsFinalPathAsync(invocationPath,
+            QualificationProvenance.Commit,QualificationProvenance.Tree,approvedInvocationSha256,approvedCommandSha256,
+            CancellationToken.None,phase=>Console.Error.WriteLine(phase)).GetAwaiter().GetResult();
+        return ExecutionContract.Serialize(evidence);
+    }
+
     public static string Run(string invocationPath, string approvedInvocationSha256, string approvedCommandSha256) =>
         RunAsync(invocationPath, approvedInvocationSha256, approvedCommandSha256).GetAwaiter().GetResult();
 

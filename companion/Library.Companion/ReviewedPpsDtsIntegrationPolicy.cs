@@ -53,8 +53,27 @@ internal static class ReviewedPpsDtsIntegrationPolicy
         return (position, index, destination);
     }
 
+    // The historic default is still a reserved partial. The only final-path
+    // exception is the internal completed-receipt re-verifier, whose caller
+    // has already checked independent local approval and exact completed
+    // journal/handle identity. Recheck its immutable command bindings here;
+    // a bare policy string or plausible final filename is never sufficient.
+    internal static void ValidateFinalDtsCommand(ReviewedPpsCandidateCommand command,
+        AvcReviewedPpsSourceReview sr, string sourceProofSha, WorkerSource candidate)
+    {
+        ReviewedPpsCandidateContract.Validate(command);
+        ExecutionContract.Hash(sourceProofSha);
+        Require(command.DtsDurationPolicy==DtsDefaultDurationNormalizationProof.Algorithm &&
+            ExecutionContract.Serialize(command.SourceReview)==ExecutionContract.Serialize(sr) &&
+            command.SourceProofSha256==sourceProofSha &&
+            candidate.RootId==command.TargetRootId &&
+            candidate.RelativePath==ReviewedPpsCandidateContract.Destination(command),
+            "final DTS evidence requires the exact reviewed command, source proof and deterministic final candidate");
+    }
+
     internal static HevcReviewedPpsDiagnosticEvidence BuildStrictDiagnostic(AvcReviewedPpsSourceReview sr,
-        AvcReviewedPpsSourceProof sourceProof, string sourceProofSha, HevcUnspecifiedOutputProof core)
+        AvcReviewedPpsSourceProof sourceProof, string sourceProofSha, HevcUnspecifiedOutputProof core,
+        ReviewedPpsCandidateCommand? finalDtsCommand = null)
     {
         ExecutionContract.Hash(sourceProofSha);
         Require(AvcUnspecifiedProofPolicy.Digest(sourceProof) == sourceProofSha, "source proof differs from approved digest");
@@ -62,10 +81,11 @@ internal static class ReviewedPpsDtsIntegrationPolicy
             new HashSet<string>(StringComparer.Ordinal) { AvcUnspecifiedProofPolicy.Digest(sr) });
         var envelope = new HevcUnspecifiedOutputReview(sr.Review, sourceProofSha, core.Candidate);
         HevcUnspecifiedOutputPolicy.ValidateReviewEnvelope(envelope);
+        if(finalDtsCommand is not null)ValidateFinalDtsCommand(finalDtsCommand,sr,sourceProofSha,core.Candidate);
         Require(core.Algorithm == HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm &&
             core.ReviewSha256 == AvcUnspecifiedProofPolicy.Digest(envelope) &&
             core.SourceProofSha256 == sourceProofSha && core.Source == sourceProof.Core.Source &&
-            core.Candidate.RelativePath.EndsWith(".mkv.partial", StringComparison.OrdinalIgnoreCase) &&
+            (finalDtsCommand is not null || core.Candidate.RelativePath.EndsWith(".mkv.partial", StringComparison.OrdinalIgnoreCase)) &&
             core.Source.Sha256 != core.Candidate.Sha256 &&
             core.FfmpegSha256 == NativeMediaProcessor.FfmpegSha256 &&
             core.FfprobeSha256 == NativeMediaProcessor.FfprobeSha256 &&
@@ -98,11 +118,12 @@ internal static class ReviewedPpsDtsIntegrationPolicy
     }
 
     internal static void ValidateReceipt(AvcReviewedPpsSourceReview sr, AvcReviewedPpsSourceProof sourceProof,
-        string sourceProofSha, HevcUnspecifiedOutputProof core, DtsDurationDiagnostic evidence, string evidenceSha)
+        string sourceProofSha, HevcUnspecifiedOutputProof core, DtsDurationDiagnostic evidence, string evidenceSha,
+        ReviewedPpsCandidateCommand? finalDtsCommand = null)
     {
         ExecutionContract.Hash(evidenceSha);
         Require(AvcUnspecifiedProofPolicy.Digest(evidence) == evidenceSha, "evidence digest differs");
-        var strict = BuildStrictDiagnostic(sr, sourceProof, sourceProofSha, core);
+        var strict = BuildStrictDiagnostic(sr, sourceProof, sourceProofSha, core, finalDtsCommand);
         var (position, sourceIndex, candidateIndex) = SelectMismatch(sourceProof.Core, core.Candidate, core.Container,
             core.Bitstream, core.VideoPackets, core.Frames, core.CopiedPackets);
         var review = evidence.Review;

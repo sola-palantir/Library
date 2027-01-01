@@ -102,7 +102,7 @@ def main():
 
         for name in ('Rf20Harness.cs', 'AvcSourceProofHarness.cs', 'AvcSourceReadOnlyHarness.cs', 'HevcOutputProofHarness.cs', 'AvcReviewedPpsProofHarness.cs', 'ReviewedPpsCandidateHarness.cs', 'ReviewedPpsLocalInvocation.cs', 'ReviewedPpsLocalInvocationHarness.cs', 'HevcMismatchDiagnosticHarness.cs', 'HevcMismatchDiagnosticNativeTest.cs', 'DtsDurationDiagnosticHarness.cs', 'ReviewedPpsRetainedRequalificationHarness.cs', 'Rf20Harness.csproj'):
             shutil.copyfile(harness / name, source / name)
-        for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'run-reviewed-pps-local-invocation.ps1', 'run-reviewed-pps-local-invocation-test.ps1', 'run-hevc-mismatch-diagnostic.ps1', 'run-hevc-mismatch-diagnostic-test.ps1', 'run-dts-duration-diagnostic.ps1', 'run-reviewed-pps-retained-requalification.ps1', 'README.md'):
+        for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'run-reviewed-pps-local-invocation.ps1', 'run-reviewed-pps-local-invocation-test.ps1', 'run-hevc-mismatch-diagnostic.ps1', 'run-hevc-mismatch-diagnostic-test.ps1', 'run-dts-duration-diagnostic.ps1', 'run-reviewed-pps-retained-requalification.ps1', 'run-reviewed-pps-completed-dts-inspection.ps1', 'README.md'):
             shutil.copyfile(harness / name, package / name)
         (source / 'QualificationProvenance.cs').write_text(
             f'// Generated from exact checked-out Git source tree.\ninternal static class QualificationProvenance {{\n'
@@ -148,7 +148,7 @@ def main():
                              ('server/Library.Api','ManagedCandidateDispatchController.cs')):
             shutil.copyfile(checkout / folder / name, receipt_source / name)
         payload = sorted(p for p in package.rglob('*') if p.is_file())
-        manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation and retained-output read-only mismatch and DTS-duration diagnosis, invented signed receipt quarantine roundtrip; never production',
+        manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation and retained-output read-only mismatch and DTS-duration diagnosis, separately reviewed completed normalized DTS final-path read-only inspection (not terminal admission), invented signed receipt quarantine roundtrip; never production',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
                     'target': 'Windows x64 PowerShell 7 on .NET >=10 for main harness; self-contained win-x64 .NET 10 receipt console',
                     'receipt_runtime': frameworks,

@@ -6,19 +6,21 @@ namespace Library.Companion;
 
 public sealed partial class WindowsHevcUnspecifiedOutputInspector
 {
-    // The worker's reserved candidate remains exclusive. Do not reopen by
-    // path, share duplicated seek cursors across processes, spool audio rows
+    // The worker's reserved partial or independently pinned final read-only
+    // candidate remains held. Do not reopen by path, share duplicated seek
+    // cursors across processes, spool audio rows
     // to disk, or release any source/output/tool handle. Each bounded native
     // packet/frame traversal runs to completion on its own existing handle
     // before the next traversal begins.
     private async Task<DtsDurationDiagnostic> CollectDtsNormalizationAsync(
         AvcReviewedPpsSourceReview sourceReview, AvcReviewedPpsSourceProof sourceProof, string sourceProofSha,
         HevcUnspecifiedOutputProof core, CollectedEvidence collected, FileStream original, FileStream candidate,
-        Scope tools, CancellationToken ct, Action<string>? phase)
+        Scope tools, CancellationToken ct, Action<string>? phase,
+        ReviewedPpsCandidateCommand? finalDtsCommand = null)
     {
         var mapping = ReviewedPpsDtsIntegrationPolicy.SelectMismatch(sourceProof.Core, core.Candidate,
             core.Container, core.Bitstream, core.VideoPackets, core.Frames, core.CopiedPackets);
-        var strictDiagnostic = ReviewedPpsDtsIntegrationPolicy.BuildStrictDiagnostic(sourceReview, sourceProof, sourceProofSha, core);
+        var strictDiagnostic = ReviewedPpsDtsIntegrationPolicy.BuildStrictDiagnostic(sourceReview, sourceProof, sourceProofSha, core, finalDtsCommand);
         DtsTrackObservation Track(FileStream file, JsonElement inventory, int index)
         {
             var streams = inventory.GetProperty("streams").EnumerateArray().ToArray();
