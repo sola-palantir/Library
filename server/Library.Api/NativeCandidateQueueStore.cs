@@ -9,20 +9,27 @@ namespace Library.Api;
 public record NativeCandidateClaimReceipt(string JobId, string ClaimId, string CommandSha256,
     string WorkerId, long Revision, DateTimeOffset ClaimedUtc, DateTimeOffset ExpiresUtc,
     ReviewedPpsCandidateCommand Command);
+// An untrusted structurally correlated proposal, not candidate evidence. A
+// future authenticated native verifier must independently establish proof and
+// reconciliation authority; no code here can promote this record.
+public sealed record NativeCandidateQuarantinedResult(NativeCandidateResultProposal Proposal,
+    string ProposalSha256, DateTimeOffset ReceivedUtc);
 public record NativeCandidateQueueSnapshot(NativeCandidateQueueState State,
     NativeCandidateClaimReceipt? Claim = null, NativeCandidateProgress? Progress = null,
-    DateTimeOffset? LastContactUtc = null, string? ReviewReason = null);
+    DateTimeOffset? LastContactUtc = null, string? ReviewReason = null,
+    NativeCandidateQuarantinedResult? QuarantinedResult = null);
 
 public sealed class NativeCandidateQueueStore
 {
     private const int ApplicationId = 0x4c435131; // LCQ1, not a catalog DB
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     public const int MaximumAdmissions = 256;
+    private static readonly TimeSpan MaximumProposalContactGap = TimeSpan.FromMinutes(5);
     private readonly string path;
     public string InstanceId { get; }
     private const string SchemaSql = """
             PRAGMA application_id=1279480113;
-            PRAGMA user_version=1;
+            PRAGMA user_version=2;
             CREATE TABLE queue_identity (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), instance_id TEXT UNIQUE NOT NULL
             );
@@ -45,6 +52,12 @@ public sealed class NativeCandidateQueueStore
             CREATE TABLE active_slot (
                 slot INTEGER PRIMARY KEY CHECK(slot=1),
                 job_id TEXT UNIQUE NOT NULL REFERENCES jobs(id)
+            );
+            CREATE TABLE quarantined_results (
+                job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id),
+                proposal_id TEXT UNIQUE NOT NULL,
+                proposal_sha256 TEXT UNIQUE NOT NULL,
+                quarantine_json TEXT NOT NULL
             );
             """;
     private static readonly Lazy<string> ExpectedSchema = new(BuildExpectedSchema);
@@ -215,7 +228,7 @@ public sealed class NativeCandidateQueueStore
             Read<ReviewedPpsCandidateCommand>(rd.GetString(1)), Read<NativeCandidateCapability>(rd.GetString(2)),
             Read<NativeCandidateGrant>(rd.GetString(3)), Read<NativeCandidateApproval>(rd.GetString(4)),
             rd.GetInt64(5) != 0, rd.GetInt64(6) != 0);
-        var state = row.Snapshot.State;
+        var state = row.Snapshot.State ?? throw new InvalidDataException("Persisted queue state missing.");
         Require(state.JobId == jobId && state.JobId == row.Command.JobId && state.Status == rd.GetString(7) &&
             state.Revision == rd.GetInt64(8) && state.ApprovalId == rd.GetString(9) &&
             state.GrantId == rd.GetString(10) && state.GrantId == row.Grant.GrantId &&
@@ -247,6 +260,7 @@ public sealed class NativeCandidateQueueStore
             }
         }
         var expected = new Dictionary<string,string>(StringComparer.Ordinal);
+        var expectedResults = new Dictionary<string,NativeCandidateQuarantinedResult>(StringComparer.Ordinal);
         var stages = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (id,stage) in jobs)
         {
@@ -254,13 +268,39 @@ public sealed class NativeCandidateQueueStore
             Require(stage==StageKey(row.Command) && stages.Add(stage),"stage reservation differs from immutable job");
             foreach (var key in NativeCandidateSupervision.SourceReservationKeys(row.Command))
                 Require(expected.TryAdd(key,id),"duplicate historical source reservation");
+            var snapshot = row.Snapshot;
+            if (snapshot.QuarantinedResult is { } result)
+            {
+                var proposal = result.Proposal ?? throw new InvalidDataException("Quarantined proposal missing.");
+                // A historical proposal remains a quarantine, even if the
+                // authority was later revoked. Verify exact original binding at
+                // its recorded receipt time, never infer current authorization.
+                NativeCandidateResultContract.Validate(proposal,ResultBinding(row),result.ReceivedUtc);
+                Require(snapshot.State.Status=="review-required" && snapshot.ReviewReason=="unverified-result-proposal" &&
+                    FreshResultContact(snapshot,proposal,result.ReceivedUtc) &&
+                    result.ProposalSha256==NativeCandidateResultContract.Digest(proposal),
+                    "quarantined result differs from immutable history");
+                Require(expectedResults.TryAdd(id,result),"duplicate quarantined job");
+            }
+            else Require(snapshot.ReviewReason!="unverified-result-proposal","quarantined result missing from history");
         }
-        using var check=Command(db,tx,"SELECT key,job_id FROM source_reservations");
-        using var keys=check.ExecuteReader();
-        while(keys.Read())
-            Require(expected.Remove(keys.GetString(0),out var owner) && owner==keys.GetString(1),
-                "extra or mismatched source reservation owner");
+        using (var check=Command(db,tx,"SELECT key,job_id FROM source_reservations"))
+        using (var keys=check.ExecuteReader())
+        {
+            while(keys.Read())
+                Require(expected.Remove(keys.GetString(0),out var owner) && owner==keys.GetString(1),
+                    "extra or mismatched source reservation owner");
+        }
         Require(expected.Count==0,"historical source reservation missing");
+        using var proposals=Command(db,tx,"SELECT job_id,proposal_id,proposal_sha256,quarantine_json FROM quarantined_results");
+        using var rows=proposals.ExecuteReader();
+        while(rows.Read())
+            Require(expectedResults.Remove(rows.GetString(0),out var expectedResult) &&
+                expectedResult.Proposal.ProposalId==rows.GetString(1) &&
+                expectedResult.ProposalSha256==rows.GetString(2) &&
+                ExecutionContract.Serialize(expectedResult)==rows.GetString(3),
+                "quarantined result row/owner differs from immutable history");
+        Require(expectedResults.Count==0,"historical quarantined result row missing");
     }
 
     private static void Save(SqliteConnection db, SqliteTransaction tx, NativeCandidateQueueSnapshot previous,
@@ -327,7 +367,7 @@ public sealed class NativeCandidateQueueStore
     {
         using var db = Connect();
         using var tx = db.BeginTransaction(deferred: true);
-        CheckDatabase(db,tx);
+        CheckHistory(db,tx);
         var snapshot = Load(db, tx, jobId).Snapshot;
         tx.Commit();
         return snapshot;
@@ -386,6 +426,56 @@ public sealed class NativeCandidateQueueStore
             now<claim.ExpiresUtc, "stale, expired or mismatched authenticated claim correlation");
         using var check=Command(db,tx,"SELECT job_id FROM active_slot WHERE slot=1");
         Require((string?)check.ExecuteScalar()==snapshot.State.JobId,"active slot mismatch");
+    }
+
+    private NativeCandidateResultBinding ResultBinding(Row row)
+    {
+        var snapshot=row.Snapshot;
+        var claim=snapshot.Claim ?? throw new InvalidDataException("Native result proposal requires the original persisted claim.");
+        Require(claim.JobId==snapshot.State.JobId && claim.WorkerId==snapshot.State.WorkerId &&
+            claim.CommandSha256==snapshot.State.CommandSha256 && claim.Revision>0 &&
+            claim.Revision<=snapshot.State.Revision && claim.ExpiresUtc==row.Approval.ExpiresUtc &&
+            ReviewedPpsCandidateContract.Digest(claim.Command)==claim.CommandSha256,
+            "persisted claim does not bind exact native result proposal");
+        return new(InstanceId,claim.ClaimId,claim.Revision,claim.ClaimedUtc,claim.ExpiresUtc,
+            row.Command,row.Capability,row.Grant,row.Approval);
+    }
+
+    private static bool FreshResultContact(NativeCandidateQueueSnapshot snapshot,
+        NativeCandidateResultProposal proposal,DateTimeOffset now) =>
+        snapshot.LastContactUtc is { } contact && contact<=now && now-contact<MaximumProposalContactGap &&
+        (snapshot.Progress is not { CompletedMilestones: >=5 } finalized ||
+            finalized.CandidateBytes==proposal.Candidate.Observation.Bytes);
+
+    // Deliberately NOT completion or independently validated output. Even an
+    // exact-looking result and matching journal hashes are caller assertions
+    // until a separately authenticated native verifier establishes authority.
+    // Record at most one immutable proposal and retain the active slot and
+    // every reservation. There is no success/slot-release path in schema v2.
+    public NativeCandidateQueueSnapshot QuarantineResult(string jobId,long expectedRevision,
+        string authenticatedWorkerId, NativeCandidateResultProposal proposal,DateTimeOffset now)
+    {
+        Utc(now);
+        proposal=Read<NativeCandidateResultProposal>(ExecutionContract.Serialize(proposal));
+        using var db=Connect();using var tx=db.BeginTransaction(deferred:false);
+        CheckHistory(db,tx);
+        var row=Load(db,tx,jobId);
+        Require(row.Snapshot.State.Status=="running" && row.Snapshot.State.Revision==expectedRevision &&
+            row.Snapshot.QuarantinedResult is null,"result proposal requires the exact current running claim");
+        MatchClaim(db,tx,row,proposal.ClaimId,authenticatedWorkerId,now);
+        NativeCandidateResultContract.Validate(proposal,ResultBinding(row),now);
+        Require(FreshResultContact(row.Snapshot,proposal,now),"stale result delivery or conflicting finalized candidate bytes");
+        var quarantined=new NativeCandidateQuarantinedResult(proposal,NativeCandidateResultContract.Digest(proposal),now);
+        var state=NativeCandidateSupervision.Transition(row.Snapshot.State,expectedRevision,"mark-uncertain");
+        var next=row.Snapshot with {State=state,ReviewReason="unverified-result-proposal",
+            QuarantinedResult=quarantined};
+        Execute(db,tx,"""
+            INSERT INTO quarantined_results(job_id,proposal_id,proposal_sha256,quarantine_json)
+            VALUES($job,$proposal,$sha,$json)
+            """,("$job",jobId),("$proposal",proposal.ProposalId),("$sha",quarantined.ProposalSha256),
+            ("$json",ExecutionContract.Serialize(quarantined)));
+        Save(db,tx,row.Snapshot,next);
+        tx.Commit();return next;
     }
 
     public NativeCandidateQueueSnapshot ReportProgress(string jobId,string claimId,string authenticatedWorkerId,
