@@ -9,7 +9,7 @@ namespace Library.Execution;
 public sealed record ManagedCandidateAppPlan(int Version,string InstallationCommit,string InstallationTree,
     string InvocationPath,string InvocationBytesSha256,string InvocationSha256,string CommandSha256,
     ReviewedPpsCandidateCommand Command,string ManagerExecutable,string ManagerSha256,
-    string CompanionExecutable,string CompanionSha256);
+    string CompanionExecutable,string CompanionSha256,string GeneratedEvidenceSha256);
 
 public static class ManagedCandidateAppPlanContract
 {
@@ -79,7 +79,7 @@ public static class ManagedCandidateAppPlanContract
             "exact canonical reviewed plan JSON required");
         Require(plan.Version==1&&Hex(plan.InstallationCommit,40)&&Hex(plan.InstallationTree,40)&&
             Hex(plan.InvocationBytesSha256,64)&&Hex(plan.InvocationSha256,64)&&Hex(plan.CommandSha256,64)&&
-            Hex(plan.ManagerSha256,64)&&Hex(plan.CompanionSha256,64),"invalid plan version/provenance/digests");
+            Hex(plan.ManagerSha256,64)&&Hex(plan.CompanionSha256,64)&&Hex(plan.GeneratedEvidenceSha256,64),"invalid plan version/provenance/digests");
         ReviewedPpsCandidateContract.Validate(plan.Command);
         var command=plan.Command;var review=command.SourceReview.Review;
         Require(Digest(command)==plan.CommandSha256&&review.Source.RootId=="source"&&
@@ -111,6 +111,11 @@ public static class ManagedCandidateAppPlanContract
         Require(Digest(new {algorithm=InvocationAlgorithm,sourceCommit=plan.InstallationCommit,tree=plan.InstallationTree,
             invocationPath=invocation,invocationBytesSha256=plan.InvocationBytesSha256,commandSha256=plan.CommandSha256})==plan.InvocationSha256,
             "exact approved invocation digest differs");
+        // This generated evidence is separately byte-bound to the local admin
+        // plan. JSON structural checks are only an early admission gate; the
+        // native worker independently uses its typed proof and recomputes it.
+        using var evidenceFile=OpenVerifiedFile(Path.Combine(fixture,"evidence.json"),plan.GeneratedEvidenceSha256);
+        ValidateGeneratedEvidence(ReadBounded(evidenceFile,131072),plan);
         // Recheck source bytes before giving a manager/app launch authority.
         // Native worker independently pins identity, whole source proof and tools.
         using var source=OpenVerifiedFile(Path.Combine(fixture,"source","invented.mkv"),review.Source.Sha256);
@@ -124,6 +129,31 @@ public static class ManagedCandidateAppPlanContract
             "exact approved manager/companion package executable identities outside scratch required");
         using var m=OpenVerifiedFile(manager,plan.ManagerSha256);using var c=OpenVerifiedFile(companion,plan.CompanionSha256);
         return plan;
+    }
+    public static void ValidateGeneratedEvidence(byte[] bytes,ManagedCandidateAppPlan plan)
+    {
+        Require(bytes.Length is >0 and <=131072&&Convert.ToHexStringLower(SHA256.HashData(bytes))==plan.GeneratedEvidenceSha256,
+            "generated evidence bytes differ");
+        try
+        {
+            using var doc=JsonDocument.Parse(bytes,new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=64});
+            var e=doc.RootElement;var proof=e.GetProperty("proof");var core=proof.GetProperty("core");
+            var pps=proof.GetProperty("containerPps");
+            Require(e.GetProperty("passed").GetBoolean()&&e.GetProperty("syntheticOnly").GetBoolean()&&
+                !e.GetProperty("candidateExecution").GetBoolean()&&!e.GetProperty("archiveEligible").GetBoolean()&&
+                e.GetProperty("sourceCommit").GetString()==plan.InstallationCommit&&e.GetProperty("tree").GetString()==plan.InstallationTree&&
+                Digest(proof)==plan.Command.SourceProofSha256&&proof.GetProperty("reviewSha256").GetString()==Digest(plan.Command.SourceReview)&&
+                proof.GetProperty("algorithm").GetString()==ReviewedPpsCandidateContract.SourceAlgorithm&&
+                core.GetProperty("source").Deserialize<WorkerSource>(Strict)==plan.Command.SourceReview.Review.Source&&
+                !proof.GetProperty("archiveEligible").GetBoolean()&&!proof.GetProperty("executable").GetBoolean()&&
+                core.GetProperty("frames").GetProperty("count").GetInt64()==48&&
+                core.GetProperty("videoPackets").GetProperty("count").GetInt64()==48&&
+                pps.GetProperty("variantCount").GetInt32()==2&&Digest(pps)==Digest(proof.GetProperty("annexBPps"))&&
+                core.GetProperty("selectedStreams").EnumerateArray().Select(x=>x.GetProperty("codec").GetString())
+                    .SequenceEqual(new[]{"h264","pcm_s16le","subrip"}), "exact generated fixture proof differs");
+        }
+        catch(Exception e) when(e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
+        {throw new InvalidDataException("Managed candidate plan: malformed generated evidence.",e);}
     }
     static bool Root(JsonElement root,string id,string path,string role)=>
         root.EnumerateObject().Select(x=>x.Name).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{"id","path","role"})&&

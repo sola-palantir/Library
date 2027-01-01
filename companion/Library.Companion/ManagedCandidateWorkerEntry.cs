@@ -65,6 +65,24 @@ internal static class ManagedCandidateWorkerEntry
                 ??throw new InvalidDataException("Missing exact reviewed invocation.");
             Require(invocationBytes.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(ExecutionContract.Serialize(invocation)))&&
                 ExecutionContract.Serialize(invocation.Command)==ExecutionContract.Serialize(plan.Command));
+            // Fixed generated evidence is separately bound by the exact
+            // approved plan; pin it for the complete worker/receipt lifetime.
+            using var evidenceFile=invocationScope.Read(ManagedGeneratedEvidencePolicy.EvidenceName);
+            var evidenceObservation=WindowsPublication.Observe(evidenceFile,true);
+            byte[] evidenceBytes=Read(evidenceFile);
+            var generatedProof=ManagedGeneratedEvidencePolicy.Read(evidenceBytes,plan);
+            // The fixed typed invocation has already passed shared generated
+            // shape checks. Hold exact read-only source/tool handles, never
+            // accept a path or proof from a protocol frame.
+            var sourceRoot=invocation.Configuration.Roots.Single(r=>r.Id==plan.Command.SourceReview.Review.Source.RootId&&r.Role=="source");
+            using var sourceScope=new Scope(sourceRoot.Path);
+            using var sourceFile=sourceScope.Read("invented.mkv");
+            using var toolsScope=new Scope(invocation.ToolsRoot);
+            using var ffmpeg=toolsScope.Read("bin/ffmpeg.exe");
+            using var ffprobe=toolsScope.Read("bin/ffprobe.exe");
+            var expectedSource=plan.Command.SourceReview.Review.Source;
+            Require(WindowsPublication.Observe(sourceFile,true)==expectedSource.Observation&&
+                Hash(sourceFile)==expectedSource.Sha256);
             // Private transport and receipt keys remain local to this actual
             // Companion process. Neither key nor native authority is exposed.
             using var controllerDeadline=new CancellationTokenSource(TimeSpan.FromMinutes(25));
@@ -82,12 +100,38 @@ internal static class ManagedCandidateWorkerEntry
                     Require(WindowsPublication.Observe(planFile,true)==planObservation&&Hash(planFile)==approvedSha&&
                         WindowsPublication.Observe(executable,true)==exeObservation&&Hash(executable)==plan.CompanionSha256&&
                         WindowsPublication.Observe(invocationFile,true)==invocationObservation&&
-                        invocationBytes.AsSpan().SequenceEqual(Read(invocationFile)));
+                        invocationBytes.AsSpan().SequenceEqual(Read(invocationFile))&&
+                        WindowsPublication.Observe(evidenceFile,true)==evidenceObservation&&
+                        Hash(evidenceFile)==plan.GeneratedEvidenceSha256&&evidenceBytes.AsSpan().SequenceEqual(Read(evidenceFile))&&
+                        WindowsPublication.Observe(sourceFile,true)==expectedSource.Observation&&Hash(sourceFile)==expectedSource.Sha256&&
+                        WindowsPublication.Observe(sourceFile,true)==expectedSource.Observation);
+                }
+                bool independentlyProved=false;
+                void CheckGeneratedFixture()
+                {
+                    CheckLocalPlan();
+                    // The managed core invokes this only after checking its
+                    // own physical root isolation and exact tool/source pins,
+                    // before hello/start and before any worker reservation.
+                    if(independentlyProved)return;
+                    var inspector=new WindowsAvcUnspecifiedSourceInspector(invocation.Configuration,invocation.ToolsRoot);
+                    var sourceReview=plan.Command.SourceReview;
+                    var approvals=new HashSet<string>(StringComparer.Ordinal){AvcUnspecifiedProofPolicy.Digest(sourceReview)};
+                    var fresh=inspector.InspectReviewedPpsPinnedAsync(sourceReview,approvals,sourceScope,sourceFile,
+                        toolsScope,ffmpeg,ffprobe,controllerDeadline.Token).GetAwaiter().GetResult();
+                    ManagedGeneratedEvidencePolicy.MatchFresh(plan.Command,generatedProof,fresh);
+                    CheckLocalPlan();
+                    independentlyProved=true;
+                }
+                void CheckGeneratedResult(ReviewedPpsCandidateResult result)
+                {
+                    Require(independentlyProved);
+                    ManagedGeneratedEvidencePolicy.MatchResult(plan.Command,generatedProof,result);
                 }
                 CheckLocalPlan();
                 return await ManagedCandidateDispatchWorker.RunAsync(channel,transport.ExportSubjectPublicKeyInfo(),signer,
                     plan.InvocationPath,invocation,plan.InstallationCommit,plan.InstallationTree,plan.InvocationSha256,
-                    plan.CommandSha256,controllerDeadline.Token,CheckLocalPlan,diagnostic:(phase,category)=>
+                    plan.CommandSha256,controllerDeadline.Token,CheckGeneratedFixture,CheckGeneratedResult,diagnostic:(phase,category)=>
                         Console.Error.WriteLine($"dispatch-child phase={phase} category={category}"),boundaryOnly:false);
             }
             finally{Console.CancelKeyPress-=cancel;}

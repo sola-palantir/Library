@@ -73,7 +73,7 @@ internal static partial class NativeReceiptQualification
         string invocationSha = Digest(new { algorithm = InvocationAlgorithm, sourceCommit = QualificationProvenance.Commit,
             tree = QualificationProvenance.Tree, invocationPath, invocationBytesSha256 = invocationBytesSha, commandSha256 = commandSha });
         var plan = new ManagedCandidateAppPlan(1, QualificationProvenance.Commit, QualificationProvenance.Tree,
-            invocationPath, invocationBytesSha, invocationSha, commandSha, command, manager, managerSha, companion, companionSha);
+            invocationPath, invocationBytesSha, invocationSha, commandSha, command, manager, managerSha, companion, companionSha, Hash(evidence));
         string planPath = Path.Combine(parent, "managed-candidate-plan.json");
         WriteNew(planPath, ExecutionContract.Serialize(plan));
         string planHash = Hash(planPath);

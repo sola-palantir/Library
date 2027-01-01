@@ -29,11 +29,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Invented-only preparation refused' }
 Use `GPU` only for the separately approved CQ24 qualification. The preparer
 creates a 48-frame invented dynamic-PPS AVC source with silent PCM/SRT, verifies
 its whole-title source proof, writes a canonical `managed-candidate-plan.json`
-with exact pinned invocation/command/executable digests, and prints its raw
+with exact pinned invocation/command/executable and generated evidence.json digests, and prints its raw
 SHA-256. It does **not** approve a plan, create any candidate queue, launch a
 worker, encode or publish. Review and independently approve that exact plan
 hash before launching the application. Do not substitute paths or an existing
-fixture if preparation fails.
+fixture if preparation fails. The app and Manager independently check the bound generated proof, and Companion checks the typed whole-title proof and recomputes the generated source evidence before starting native work. The generated result must match the fixed fixture shape before any signed completion receipt. A locally fabricated or mismatched evidence report is not sufficient for native execution.
 
 ## Run the independently approved exact plan
 
