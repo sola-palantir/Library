@@ -115,11 +115,29 @@ def main():
                 raise SystemExit(f'Harness worker reference changed: {name}')
         shutil.rmtree(source / 'bin')
         shutil.rmtree(source / 'obj')
+        # Isolated console only; include framework-dependent win-x64 publish
+        # with its actual SQLite native/runtime dependencies, never host API.
+        # Build from the same archived source with the exact generated
+        # commit/tree provenance already compiled into the primary harness.
+        receipt = checkout / 'tests/Library.NativeReceiptQualification'
+        receipt_output = package / 'receipt-roundtrip'
+        run(['dotnet', 'publish', str(receipt / 'NativeReceiptQualification.csproj'), '-c', 'Release',
+             '-r', 'win-x64', '--self-contained', 'false', '-o', str(receipt_output),
+             '-p:QualificationProvenanceFile=' + str(source / 'QualificationProvenance.cs')], checkout, env=env)
+        for required in ('NativeReceiptQualification.exe', 'NativeReceiptQualification.dll',
+                         'NativeReceiptQualification.runtimeconfig.json', 'Library.Api.dll',
+                         'Library.Companion.dll', 'Library.Execution.dll', 'e_sqlite3.dll'):
+            if not (receipt_output / required).is_file():
+                raise SystemExit(f'Missing receipt-roundtrip runtime dependency: {required}')
+        receipt_source = package / 'receipt-roundtrip-source'
+        receipt_source.mkdir()
+        for name in ('NativeReceiptQualification.csproj', 'Program.cs'):
+            shutil.copyfile(receipt / name, receipt_source / name)
         payload = sorted(p for p in package.rglob('*') if p.is_file())
-        manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation and retained-output read-only mismatch and DTS-duration diagnosis; never production',
+        manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation and retained-output read-only mismatch and DTS-duration diagnosis, invented signed receipt quarantine roundtrip; never production',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
                     'target': 'Windows x64 PowerShell 7 on .NET >=10',
-                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, separate fixed small source and 1080p GPU optional editorial-clock fixtures and dual-digest local qualification runner; no user media or native tools packaged',
+                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, separate fixed small source and 1080p GPU optional editorial-clock fixtures and dual-digest local qualification runner and isolated win-x64 receipt roundtrip; no user media or native tools packaged',
                     'files': [{'path': p.relative_to(package).as_posix(), 'sha256': digest(p), 'bytes': p.stat().st_size} for p in payload]}
         (package / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         # Fixed ZIP timestamp and ordering; contents are independently hashed.

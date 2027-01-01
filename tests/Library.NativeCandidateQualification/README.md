@@ -435,3 +435,35 @@ The result has FullDecodePerformed true only after all gates; both
 Executable and ArchiveEligible remain false. Keep the result and existing
 partial/state for a separately authorized, separately qualified promotion
 decision. This runner cannot publish even a fully requalified candidate.
+
+## Isolated native signed receipt roundtrip (invented media only)
+
+The exact tracked package also includes `receipt-roundtrip/NativeReceiptQualification.exe`
+and its framework-dependent win-x64 dependencies (requires Windows x64, .NET 10
+and ASP.NET Core Runtime 10; no API host is started). Verify the ZIP SHA-256 and
+every manifest member before use. Run only with an explicitly isolated existing
+local NTFS test parent (at least 51 GiB free) and the exact pinned native tools
+root, separate from any actual library, production state or media folder:
+
+```powershell
+.\receipt-roundtrip\NativeReceiptQualification.exe 'C:\Qualified-Synthetic-Receipt-Scratch' 'C:\Pinned-Native-Media-Tools' CPU
+```
+
+Choose `GPU` explicitly for the generated NVENC fixture; default is CPU. The
+console generates its own 48-frame reviewed-PPS AVC/PCM/SRT input, verifies the
+source, claims a freshly admitted local SQLite queue entry, executes exactly one
+protected local full-title candidate, and observes real native initial/final
+progress. It creates an ephemeral P-256 signing key in memory and native
+read-only re-verification exports a bounded signed receipt. Assertions require
+bad-signature refusal, actual torn-journal-marker refusal, single-use replay
+refusal, exact durable review-required quarantine after reopening SQLite, active
+slot retention, and unchanged source/candidate/journal file hashes. The receipt
+does not grant archive eligibility, successful job completion, slot release,
+external authentication or production activation.
+
+Keep `receipt-roundtrip-evidence.json`, `signed-receipt.json` and any failure
+JSON in the generated fixture folder. All media is invented and isolated;
+failure retains all evidence and does not automatically retry. Never supply
+a real title path, application data directory, Plex directory or production
+state root. The package optionally includes source under
+`receipt-roundtrip-source/`; it is not a separate production installer.
