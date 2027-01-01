@@ -546,3 +546,153 @@ progress or slowing the encoder. The signed stop disposition must preserve
 the original source, completed staging candidate and all native journals,
 retain the active slot and refuse any terminal receipt. This is distinct
 from cancellation before native result and does not exercise actual media.
+
+
+### Abandoned opted-in DTS verification recovery (read-only)
+
+This distinct offline recovery path handles an **actual already-approved**
+reviewed-PPS candidate whose native worker disappeared after reserving and
+writing the deterministic .mkv.partial, before its validated/completed journal
+exists. Do not emulate a historical strict command, reconstruct missing
+journals, rerun FFmpeg encoding, rename the partial, or invoke the completed
+final-path inspector. Only the actual historical command with the explicitly
+approved diagnostic-dts-hdma-matroska-default-duration-v1 policy is eligible,
+and the actual sole normalized DTS discrepancy must be proven independently.
+Unknown or conflicting metadata fails closed. The previous strict historical
+retained diagnostic entry remains unchanged.
+
+Use the new exact manifest-verified native qualification artifact and pinned
+Windows-local tools. Retain the old invocation (exact bytes), genuine
+candidate-intent.json, existing media-worker.lock, original source, partial,
+and any earlier retained candidates. Confirm no active worker; recovery also
+holds the original lock exclusively, existing read-only, throughout proof.
+It refuses missing, active, torn, validated/completed or ambiguous final state.
+Do not use a live catalog or Plex. An original worker interruption is not a
+completed result, even if all candidate bytes seem present.
+
+Construct a canonical AbandonedReviewedPpsRecoveryHarness.Invocation with:
+
+- exact original WindowsWorkerConfiguration and toolsRoot (same physical source,
+  stage and state roots and opaque roles, not a new historical journal);
+- review algorithm reviewed-pps-abandoned-readonly-dts-recovery-v1, original
+  historicalInvocationPath, historicalInstallationCommit and historicalInstallationTree
+  from the **actual prior package**, historicalInvocationBytesSha256,
+  historicalInvocationSha256, historicalCommandSha256 and genuine intentSha256;
+  intent must be canonical and byte-identical to the reviewed command;
+- historicalCommand from the exact original invocation including all actual
+  previously opted-in optional editorial-clock and DTS duration policies,
+  source identity/hash, tracks, profile and job ID;
+- candidate as the actual deterministic historical partial WorkerSource
+  (existing opaque staging root, exact relative path, fresh single-link
+  native observation and complete SHA-256 of the retained file under read-only
+  Scope). Do not substitute a prior candidate's file identity, regardless
+  of matched content hashes;
+- original approved sourceProofSha256 and exact typed complete SourceProof
+  from the historical reviewed source evidence. The verifier independently
+  recomputes it on the held source handle.
+
+Write the new recovery JSON with canonical ExecutionContract.Serialize UTF-8,
+no BOM or trailing newline, using CreateNew in a fresh separate request
+directory outside all historical source/stage/state/tools/installation roots.
+
+For an explicit read-only preflight, obtain the exact retained partial identity
+only from the actual approved file:
+
+```powershell
+# Load the three DLLs from the new exact verified native package.
+foreach($file in @('Library.Execution.dll','Library.Companion.dll','Rf20Harness.dll')){
+  [Reflection.Assembly]::LoadFrom((Join-Path $package $file)) | Out-Null
+}
+# $config, $command and $historicalInvocationPath are the exact original data,
+# independently reviewed; do not change original JSON or any worker files.
+$stageRoot = $config.Roots | Where-Object Id -CEQ $command.TargetRootId
+$name = [Library.Execution.ReviewedPpsCandidateContract]::Destination($command) + '.partial'
+$scope = [Library.Companion.Scope]::new($stageRoot.Path)
+try {
+    $read = $scope.Read($name)
+    try {
+        $observed = [Library.Companion.WindowsPublication]::Observe($read,$true)
+        $sha = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($read))
+        if(-not $observed.Equals([Library.Companion.WindowsPublication]::Observe($read,$true))){throw 'Partial changed'}
+        $candidate = [Library.Execution.WorkerSource]::new($stageRoot.Id,$name,$observed,$sha)
+    } finally { $read.Dispose() }
+} finally { $scope.Dispose() }
+```
+
+Use the exact old historical installation/command/invocation values already
+recorded during original approval, not the new recovery artifact values.
+The new review binds the independently observed genuine intent hash and
+the exact partial SHA. The new wrapper uses the new package provenance.
+The old intent hash, actual historical command digest and recorded command
+approval must all match. Do not infer, fabricate or alter any missing value.
+
+Digest-only inspection (opens only new recovery invocation JSON, never
+historical/source/stage/state/tool roots):
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-abandoned-verification.ps1 `
+  -InvocationJson '<absolute fresh recovery request JSON>' -ShowDigest
+```
+
+Review the returned new invocation/review SHA, historical invocation/command
+SHA, source proof SHA, candidate SHA and exact review/configuration.
+The raw new JSON and exact new package commit/tree are bound by this digest.
+Only after separate explicit approval supply all six SHA-256 values.
+
+For durable local execution use the **supervised** entry below rather than
+depending on transient remote terminal lifetime. It is a fixed local child
+runner, not an installer/background service. First verify the entire ZIP
+and manifest, independently record SHA-256 of manifest.json, and prepare a
+fresh empty existing NTFS evidence directory physically disjoint from both
+invocation directories, media, stage/state, tools and package. Execute in an
+operator-owned persistent local process. If a remotely controlled shell is
+known to kill its entire child process tree when the session closes, use a
+locally launched persistent Windows process or explicitly administrator-approved
+one-time scheduled task; the repository does not register a task, install
+software, persist credentials or guarantee OS survival.
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-abandoned-supervised.ps1 `
+  -InvocationJson '<absolute recovery request JSON>' `
+  -EvidenceDirectory '<fresh existing isolated evidence directory>' `
+  -ApprovedManifestSha256 '<independently verified manifest SHA>' `
+  -ApprovedInvocationSha256 '<approved new invocation SHA>' `
+  -ApprovedReviewSha256 '<approved new review SHA>' `
+  -ApprovedHistoricalInvocationSha256 '<actual historical approval SHA>' `
+  -ApprovedHistoricalCommandSha256 '<actual historical command SHA>' `
+  -ApprovedSourceProofSha256 '<approved source proof SHA>' `
+  -ApprovedCandidateSha256 '<fresh retained partial SHA>'
+```
+
+The wrapper uses one exact fixed child CLI; it pins the approved manifest,
+fixed package files and invocation, writes new launch.json before spawn and
+child.json with actual child PID after spawn. It captures at most 2 MiB raw
+stdout.json and 256 KiB stderr.log in the isolated evidence folder. Inspect
+the phase log while running; phase is truthful, not a fabricated percentage
+or ETA. It retains the 12-hour native limit (wrapper adds at most two minutes
+for process startup/drain), cooperatively cancels/terminates only that child
+tree on timeout/refusal, and never retries. A missing exit.json, nonzero
+exit code or completed=false is **not** verified output regardless of log or
+partial contents. No exit marker is manufactured if the process disappears.
+
+Successful exit.json requires observed zero exit + both drained streams +
+the complete actual digest-bound read-only evidence and full decode;
+it records child exit, stdout/stderr lengths+SHA and exact recovery evidence
+SHA. Independently inspect stdout evidence (algorithm as above, source/candidate
+identities, original intent digests, fresh source and output proofs, actual
+non-null DTS normalization SHA). Every terminalReceiptEligible, executable
+and archiveEligible flag must remain false, with fullDecodePerformed=true
+only for actual proof success. Verify the original invocation, old intent,
+lock, retained partial, source and earlier retained candidate hashes/observations
+remain unchanged. This cannot create a validated/completed journal or prove
+the final .mkv path. It is evidence only; any future promotion/repair of
+an abandoned candidate requires a separate explicitly tested and approved
+recovery protocol, not a rename or fabricated journal.
+
+Generated native refusal qualification deliberately interrupts the real native
+worker immediately after finalized encoded partial and before independent
+verification, using invented PCM/SRT source. It exercises exact historical
+intent, active lock, malformed and ambiguous marker refusals, and no mutation;
+it must refuse the full evidence result because the invented PCM has no
+genuine DTS-HD MA mismatch. That is not a positive DTS qualification. Do
+not fabricate DTS samples or treat invented refusal as successful recovery.

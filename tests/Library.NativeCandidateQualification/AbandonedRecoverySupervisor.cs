@@ -1,0 +1,254 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Library.Companion;
+using Library.Execution;
+using Microsoft.Win32.SafeHandles;
+
+// Durable observation of one exact read-only child invocation. This cannot
+// create/retry a worker, accept a terminal result, or register a background
+// service. If the supervisor disappears, absence of exit.json is uncertainty.
+public static class AbandonedRecoverySupervisor
+{
+    const string Algorithm="reviewed-pps-abandoned-supervised-observation-v1";
+    const string ChildName="run-reviewed-pps-abandoned-verification.ps1";
+    const long MaxStdout=2L<<20,MaxStderr=256L<<10;
+    const int MaxInput=524288;
+    static void Require([DoesNotReturnIf(false)] bool pass,string message)
+    {if(!pass)throw new IOException("Recovery supervisor refused: "+message);}
+    static string Hash(FileStream file)
+    {file.Position=0;var hash=Convert.ToHexStringLower(SHA256.HashData(file));file.Position=0;return hash;}
+    static string HashBytes(byte[] value)=>Convert.ToHexStringLower(SHA256.HashData(value));
+    static string Absolute(string path)
+    {
+        Require(Path.IsPathFullyQualified(path)&&Path.GetFullPath(path)==path&&Path.TrimEndingDirectorySeparator(path)==path&&
+            path.Length>=4&&char.IsAsciiLetter(path[0])&&path[1]==':'&&path[2]=='\\'&&!path[3..].Contains(':')&&
+            !path.Contains('/'),"canonical local Windows path required");
+        return path;
+    }
+    static bool Under(string child,string root)=>child.Equals(root,StringComparison.OrdinalIgnoreCase)||child.StartsWith(root+"\\",StringComparison.OrdinalIgnoreCase);
+    static bool Overlap(string a,string b)=>Under(a,b)||Under(b,a);
+    static string Physical(Scope scope)
+    {
+        Require(new DriveInfo(Path.GetPathRoot(scope.Root)!).DriveFormat=="NTFS","local NTFS required");
+        using var handle=CreateFile(scope.Root,0,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+        if(handle.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
+        var buffer=new StringBuilder(32768);
+        uint n=FinalPath(handle,buffer,(uint)buffer.Capacity,1);
+        Require(n>0&&n<buffer.Capacity&&buffer.ToString().StartsWith(@"\\?\Volume{",StringComparison.OrdinalIgnoreCase),"physical NTFS identity unavailable");
+        return buffer.ToString().TrimEnd('\\');
+    }
+    [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",EntryPoint="GetFinalPathNameByHandleW",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern uint FinalPath(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
+    static byte[] Read(FileStream file,int maximum)
+    {
+        Require(file.Length is >0&&file.Length<=maximum,"bounded nonempty input required");
+        file.Position=0;var bytes=new byte[checked((int)file.Length)];file.ReadExactly(bytes);
+        Require(file.ReadByte()==-1,"input changed while reading");file.Position=0;return bytes;
+    }
+    static void WriteNew(Scope scope,string name,object value)
+    {
+        using var file=WindowsPublication.Open(scope,name+".partial");
+        var bytes=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(value));file.Write(bytes);file.Flush(true);
+        // Atomic no-overwrite publication of the evidence marker only,
+        // never of media. Interruption leaves an unmistakable partial marker.
+        WindowsPublication.Publish(scope,file,name);
+    }
+    static FileStream Log(Scope scope,string name)
+    {
+        var file=new FileStream(scope.Resolve(name),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read);
+        try{_=WindowsPublication.Observe(file,true);return file;}catch{file.Dispose();throw;}
+    }
+    static async Task PumpAsync(Stream input,FileStream output,long maximum,CancellationToken ct)
+    {
+        byte[] buffer=new byte[32768];long total=0;int n;
+        while((n=await input.ReadAsync(buffer.AsMemory(),ct))!=0)
+        {
+            Require(n<=maximum-total,"bounded child output exceeded");
+            await output.WriteAsync(buffer.AsMemory(0,n),ct);output.Flush(true);total+=n;
+        }
+    }
+    static bool False(JsonElement value,string key)=>value.GetProperty(key).ValueKind==JsonValueKind.False;
+    static string Text(JsonElement value,string key)=>value.GetProperty(key).GetString()??throw new IOException("Missing approved evidence field.");
+    static void MatchApproval(JsonElement value,string[] approvals)
+    {
+        string[] fields=["invocationSha256","reviewSha256","historicalInvocationSha256","historicalCommandSha256","sourceProofSha256","candidateSha256"];
+        Require(fields.Select(f=>Text(value,f)).SequenceEqual(approvals)&&
+            Text(value,"algorithm")==WindowsHevcUnspecifiedOutputInspector.AbandonedRecoveryAlgorithm&&
+            Text(value,"sourceCommit")==QualificationProvenance.Commit&&Text(value,"tree")==QualificationProvenance.Tree&&
+            False(value,"terminalReceiptEligible")&&False(value,"executable")&&False(value,"archiveEligible"),
+            "exact approved recovery envelope and provenance differ");
+    }
+    public static string Run(string packageRoot,string invocationPath,string evidenceDirectory,string approvedManifestSha256,
+        string approvedInvocationSha256,string approvedReviewSha256,string approvedHistoricalInvocationSha256,
+        string approvedHistoricalCommandSha256,string approvedSourceProofSha256,string approvedCandidateSha256)
+    {
+        return RunAsync(packageRoot,invocationPath,evidenceDirectory,approvedManifestSha256,
+            [approvedInvocationSha256,approvedReviewSha256,approvedHistoricalInvocationSha256,approvedHistoricalCommandSha256,
+            approvedSourceProofSha256,approvedCandidateSha256]).GetAwaiter().GetResult();
+    }
+    static async Task<string> RunAsync(string packageRoot,string invocationPath,string evidenceDirectory,string manifestSha,string[] approvals)
+    {
+        Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Windows x64 required");
+        ExecutionContract.Hash(manifestSha);foreach(var digest in approvals)ExecutionContract.Hash(digest);
+        packageRoot=Absolute(packageRoot);invocationPath=Absolute(invocationPath);evidenceDirectory=Absolute(evidenceDirectory);
+        using var package=new Scope(packageRoot);using var invocationScope=new Scope(Path.GetDirectoryName(invocationPath)!);
+        using var evidence=new Scope(evidenceDirectory);
+        Require(!Directory.EnumerateFileSystemEntries(evidence.Root).Any(),"fresh empty evidence directory required");
+        using var inv=invocationScope.Read(Path.GetFileName(invocationPath));var invocationObservation=WindowsPublication.Observe(inv,true);
+        var invBytes=Read(inv,MaxInput);string rawSha=HashBytes(invBytes);
+        using var preview=JsonDocument.Parse(AbandonedReviewedPpsRecoveryHarness.ShowDigest(invocationPath));
+        var p=preview.RootElement;MatchApproval(p,approvals);
+        Require(Text(p,"invocationBytesSha256")==rawSha,"approved invocation bytes differ");
+        var config=p.GetProperty("configuration");var reviewed=p.GetProperty("review");
+        // Ensure evidence writes cannot land inside any media, worker, tools,
+        // invocation or package path, including aliases to the same NTFS volume.
+        var paths=config.GetProperty("roots").EnumerateArray().Select(x=>Text(x,"path"))
+            .Append(Text(config,"stateRoot")).Append(Text(p,"toolsRoot")).Append(Path.GetDirectoryName(Text(reviewed,"historicalInvocationPath"))!)
+            .Append(package.Root).Append(invocationScope.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string evidencePhysical=Physical(evidence);
+        foreach(var path in paths)
+        {
+            var canonical=Absolute(path);Require(!Overlap(evidence.Root,canonical),"evidence overlaps approved input/logical root");
+            using var scope=new Scope(canonical);
+            Require(!Overlap(evidencePhysical,Physical(scope)),"evidence physically overlaps approved input root");
+        }
+        using var manifest=package.Read("manifest.json");
+        Require(Hash(manifest)==manifestSha,"approved manifest bytes differ");
+        using var manifestDoc=JsonDocument.Parse(Read(manifest,524288),new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=16});
+        var m=manifestDoc.RootElement;
+        Require(Text(m,"source_commit")==QualificationProvenance.Commit&&Text(m,"git_tree")==QualificationProvenance.Tree,
+            "approved manifest provenance differs");
+        string[] names=[ChildName,"run-reviewed-pps-abandoned-supervised.ps1","Rf20Harness.dll","Library.Companion.dll","Library.Execution.dll"];
+        var pins=new List<(string Name,FileStream File,FileObservation Observation,string Sha)>();
+        try
+        {
+            foreach(string name in names)
+            {
+                var entry=m.GetProperty("files").EnumerateArray().Where(x=>Text(x,"path")==name).ToArray();
+                Require(entry.Length==1,"exact package manifest member required");
+                var file=package.Read(name);
+                try
+                {
+                    var observation=WindowsPublication.Observe(file,true);var sha=Hash(file);
+                    Require(sha==Text(entry[0],"sha256")&&observation.Bytes==entry[0].GetProperty("bytes").GetInt64(),"package member differs");
+                    pins.Add((name,file,observation,sha));
+                }
+                catch{file.Dispose();throw;}
+            }
+            void CheckPins()
+            {
+                Require(WindowsPublication.Observe(inv,true)==invocationObservation&&Hash(inv)==rawSha&&Hash(manifest)==manifestSha,
+                    "pinned invocation or manifest changed");
+                foreach(var pin in pins)
+                    Require(WindowsPublication.Observe(pin.File,true)==pin.Observation&&Hash(pin.File)==pin.Sha,"pinned package member changed");
+            }
+            CheckPins();
+            string host=Environment.ProcessPath??throw new IOException("PowerShell host unavailable.");
+            Require(Path.GetFileName(host).Equals("pwsh.exe",StringComparison.OrdinalIgnoreCase)&&Environment.Version.Major>=10,
+                "exact local PowerShell 7 .NET 10+ host required");
+            var psi=new ProcessStartInfo(host)
+            {
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                WorkingDirectory=evidence.Root
+            };
+            foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",package.Resolve(ChildName),"-InvocationJson",invocationPath,
+                "-ApprovedInvocationSha256",approvals[0],"-ApprovedReviewSha256",approvals[1],
+                "-ApprovedHistoricalInvocationSha256",approvals[2],"-ApprovedHistoricalCommandSha256",approvals[3],
+                "-ApprovedSourceProofSha256",approvals[4],"-ApprovedCandidateSha256",approvals[5]})
+                psi.ArgumentList.Add(arg);
+            // The launch marker is written before spawning. A missing exit
+            // marker, even if logs look promising, is not successful proof.
+            using var stdout=Log(evidence,"stdout.json");using var stderr=Log(evidence,"stderr.log");
+            WriteNew(evidence,"launch.json",new{algorithm=Algorithm,startedUtc=DateTimeOffset.UtcNow,
+                sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,manifestSha256=manifestSha,
+                invocationBytesSha256=rawSha,invocationSha256=approvals[0],reviewSha256=approvals[1],
+                historicalInvocationSha256=approvals[2],historicalCommandSha256=approvals[3],
+                sourceProofSha256=approvals[4],candidateSha256=approvals[5],supervisorProcessId=Environment.ProcessId,
+                packageMembers=pins.Select(x=>new{name=x.Name,sha256=x.Sha}).ToArray(),
+                terminalReceiptEligible=false,executable=false,archiveEligible=false});
+            using var child=Process.Start(psi)??throw new IOException("Fixed recovery child process unavailable.");
+            try
+            {
+                WriteNew(evidence,"child.json",new{algorithm=Algorithm,childProcessId=child.Id,startedUtc=DateTimeOffset.UtcNow,
+                    invocationSha256=approvals[0],terminalReceiptEligible=false,executable=false,archiveEligible=false});
+            }
+            catch
+            {
+                // If durable child identification cannot be recorded, stop
+                // only this exact newly launched read-only child and refuse.
+                if(!child.HasExited){try{child.Kill(entireProcessTree:true);}catch(InvalidOperationException){}}
+                try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));}catch(TimeoutException){}
+                throw;
+            }
+            using var deadline=new CancellationTokenSource(TimeSpan.FromHours(12)+TimeSpan.FromMinutes(2));
+            ConsoleCancelEventHandler cancel=(_,e)=>{e.Cancel=true;deadline.Cancel();};Console.CancelKeyPress+=cancel;
+            int? exitCode=null;bool completed=false;string category="unconfirmed";string? evidenceSha=null;
+            var outPump=PumpAsync(child.StandardOutput.BaseStream,stdout,MaxStdout,deadline.Token);
+            var errPump=PumpAsync(child.StandardError.BaseStream,stderr,MaxStderr,deadline.Token);
+            var wait=child.WaitForExitAsync(deadline.Token);
+            try
+            {
+                // Cancel promptly on a pump limit, transport error or timeout;
+                // only an actually observed exit + both drained streams qualifies.
+                foreach(var task in new[]{outPump,errPump,wait})
+                    _=task.ContinueWith(t=>{if(t.IsFaulted||t.IsCanceled){try{deadline.Cancel();}catch(ObjectDisposedException){}}},
+                        CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+                await Task.WhenAll(outPump,errPump,wait).WaitAsync(deadline.Token);
+                exitCode=child.ExitCode;category=exitCode==0?"evidence-refused":"child-refused";
+                stdout.Flush(true);stderr.Flush(true);stdout.Dispose();stderr.Dispose();
+                CheckPins();
+                if(exitCode==0)
+                {
+                    using var data=evidence.Read("stdout.json");using var result=JsonDocument.Parse(Read(data,(int)MaxStdout),new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=64});
+                    var root=result.RootElement;MatchApproval(root,approvals);
+                    var proof=root.GetProperty("evidence");evidenceSha=Text(root,"evidenceSha256");
+                    ExecutionContract.Hash(evidenceSha);
+                    var typed=proof.Deserialize<AbandonedReviewedPpsRecoveryEvidence>(ExecutionContract.Json)
+                        ??throw new IOException("Missing native full proof.");
+                    Require(NativeReceiptRoundtrip.Digest(typed)==evidenceSha&&
+                        typed.Algorithm==WindowsHevcUnspecifiedOutputInspector.AbandonedRecoveryAlgorithm&&typed.ReviewSha256==approvals[1]&&
+                        typed.HistoricalInvocationSha256==approvals[2]&&typed.HistoricalCommandSha256==approvals[3]&&
+                        typed.SourceProofSha256==approvals[4]&&typed.Candidate.Sha256==approvals[5]&&
+                        typed.FullDecodePerformed&&!typed.TerminalReceiptEligible&&!typed.Executable&&!typed.ArchiveEligible&&
+                        typed.DtsNormalizationSha256 is not null&&typed.OutputProof.DtsNormalizationSha256==typed.DtsNormalizationSha256&&
+                        typed.OutputProof.DtsNormalization is not null&&NativeReceiptRoundtrip.Digest(typed.OutputProof.DtsNormalization)==typed.DtsNormalizationSha256,
+                        "actual child full read-only evidence differs");
+                    completed=true;category="readonly-proof-observed";
+                }
+            }
+            catch(Exception e) when(e is IOException or OperationCanceledException or JsonException or InvalidOperationException or ArgumentException)
+            {
+                category=deadline.IsCancellationRequested?"cancelled-or-bound":"evidence-refused";
+                if(!child.HasExited){try{child.Kill(entireProcessTree:true);}catch(InvalidOperationException){}}
+                try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));}catch(TimeoutException){}
+                if(child.HasExited)exitCode=child.ExitCode;
+            }
+            finally
+            {
+                Console.CancelKeyPress-=cancel;
+                if(!child.HasExited){try{child.Kill(entireProcessTree:true);}catch(InvalidOperationException){}}
+                deadline.Cancel();
+                try{await Task.WhenAll(outPump,errPump).WaitAsync(TimeSpan.FromSeconds(10));}catch{}
+                stdout.Dispose();stderr.Dispose();
+            }
+            // No exit marker without actual observed child exit; log bytes
+            // may be partial after refusal, never a signed or worker receipt.
+            Require(exitCode is not null&&child.HasExited,"child exit remains unknown");
+            using var finalOut=evidence.Read("stdout.json");using var finalErr=evidence.Read("stderr.log");
+            var receipt=new{algorithm=Algorithm,completed,category,observedExitCode=exitCode,observedUtc=DateTimeOffset.UtcNow,
+                childProcessId=child.Id,invocationSha256=approvals[0],reviewSha256=approvals[1],
+                stdoutBytes=finalOut.Length,stdoutSha256=Hash(finalOut),stderrBytes=finalErr.Length,stderrSha256=Hash(finalErr),
+                recoveryEvidenceSha256=completed?evidenceSha:null,terminalReceiptEligible=false,executable=false,archiveEligible=false};
+            WriteNew(evidence,"exit.json",receipt);
+            return ExecutionContract.Serialize(receipt);
+        }
+        finally{foreach(var pin in pins)pin.File.Dispose();}
+    }
+}
