@@ -16,6 +16,16 @@ public sealed record MatroskaColourProof(
     long TracksEndOffset, int TrackCount, long VideoBlockCount,
     long VideoPayloadBytes, string VideoPayloadSha256, long NonConfigNals, string NonConfigNalSha256);
 
+// HEVC is a separate observation contract. It cannot be substituted for a
+// reviewed AVC source proof and contains no synthetic color assumptions.
+public sealed record HevcMatroskaColourProof(
+    long TrackNumber, ulong TrackUid, string CodecId, string CodecPrivateSha256,
+    string VpsSha256, string SpsSha256, string PpsSha256, int NaluLengthBytes, int Width, int Height,
+    string RangeEvidence, string ColourTripletEvidence, string MetadataSha256,
+    long SegmentDataOffset, long SegmentEndOffset, long TracksDataOffset,
+    long TracksEndOffset, int TrackCount, long VideoBlockCount,
+    long VideoPayloadBytes, string VideoPayloadSha256, long NonConfigNals, string NonConfigNalSha256, string ChromaSitingEvidence);
+
 // Narrow finalized Matroska subset, not a general demuxer. Element IDs and
 // colour defaults: RFC 9559 (https://www.rfc-editor.org/rfc/rfc9559.html).
 // Hash raw AVC frame payloads and NALs, seek over other payloads, and inspect every Cluster/BlockGroup header so
@@ -41,8 +51,28 @@ internal static class MatroskaUnspecifiedColourInspector
         try
         {
             pinned.Position = 0;
-            using var parser = new Parser(pinned, cancellation);
+            using var parser = new Parser(pinned, cancellation, false);
             return parser.Inspect();
+        }
+        finally { pinned.Position = before; }
+    }
+
+    internal static HevcMatroskaColourProof InspectHevc(Stream pinned, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(pinned);
+        if (!pinned.CanRead || !pinned.CanSeek || pinned.Length <= 0 || pinned.Length > MaximumFile)
+            throw new IOException("A bounded, seekable, finalized HEVC Matroska candidate is required.");
+        var before = pinned.Position;
+        try
+        {
+            pinned.Position = 0;
+            using var parser = new Parser(pinned, cancellation, true);
+            var proof = parser.Inspect();
+            return new(proof.TrackNumber, proof.TrackUid, proof.CodecId, proof.CodecPrivateSha256, parser.VpsHash,
+                proof.SpsSha256, proof.PpsSha256, proof.NaluLengthBytes, proof.Width, proof.Height, proof.RangeEvidence,
+                proof.ColourTripletEvidence, proof.MetadataSha256, proof.SegmentDataOffset, proof.SegmentEndOffset,
+                proof.TracksDataOffset, proof.TracksEndOffset, proof.TrackCount, proof.VideoBlockCount,
+                proof.VideoPayloadBytes, proof.VideoPayloadSha256, proof.NonConfigNals, proof.NonConfigNalSha256, parser.ChromaSitingEvidence);
         }
         finally { pinned.Position = before; }
     }
@@ -55,7 +85,7 @@ internal static class MatroskaUnspecifiedColourInspector
     private sealed record Track(long Number, ulong Uid, ulong Type, string Codec,
         byte[]? Private, int Width, int Height, string Range, string Triplet);
 
-    private sealed class Parser(Stream stream, CancellationToken cancellation) : IDisposable
+    private sealed class Parser(Stream stream, CancellationToken cancellation, bool hevc) : IDisposable
     {
         private readonly IncrementalHash metadata = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private readonly IncrementalHash payloads = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -64,6 +94,9 @@ internal static class MatroskaUnspecifiedColourInspector
         private readonly IncrementalHash nalHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private readonly byte[] payloadBuffer = new byte[65536];
         private (string Sps, string Pps, int NaluLength) avcConfig;
+        private string vpsHash = "";
+        public string VpsHash => vpsHash;
+        public string ChromaSitingEvidence { get; private set; } = "absent";
         private long videoPayloadBytes, nonConfigNals, allNals;
         private readonly Dictionary<long, uint> topLevels = new();
         private readonly List<(uint Id, ulong Position)> seekRefs = [];
@@ -332,10 +365,17 @@ internal static class MatroskaUnspecifiedColourInspector
                 {
                     if (videoTrack is not null) throw Refuse("multiple video tracks.");
                     videoTrack = track;
-                    avcConfig = AvcConfiguration(track.Private ?? throw Refuse("missing AVC codec configuration."));
+                    var configuration = track.Private ?? throw Refuse(hevc ? "missing HEVC codec configuration." : "missing AVC codec configuration.");
+                    if (hevc)
+                    {
+                        var hvcC = HevcConfiguration(configuration);
+                        vpsHash = hvcC.Vps;
+                        avcConfig = (hvcC.Sps, hvcC.Pps, hvcC.NaluLength);
+                    }
+                    else avcConfig = AvcConfiguration(configuration);
                 }
             }
-            if (videoTrack is null) throw Refuse("no AVC video track.");
+            if (videoTrack is null) throw Refuse(hevc ? "no HEVC video track." : "no AVC video track.");
         }
 
         private Track TrackEntry(Element master)
@@ -377,8 +417,8 @@ internal static class MatroskaUnspecifiedColourInspector
                 throw Refuse("incomplete track identity.");
             if (type == 1)
             {
-                if (audio || codec != "V_MPEG4/ISO/AVC" || codecPrivate is null || video is null)
-                    throw Refuse("video must be ordinary AVC with CodecPrivate and Video metadata.");
+                if (audio || codec != (hevc ? "V_MPEGH/ISO/HEVC" : "V_MPEG4/ISO/AVC") || codecPrivate is null || video is null)
+                    throw Refuse(hevc ? "video must be ordinary HEVC with CodecPrivate and Video metadata." : "video must be ordinary AVC with CodecPrivate and Video metadata.");
                 return new((long)number, uid, type, codec, codecPrivate, video.Value.Width, video.Value.Height, video.Value.Range, video.Value.Triplet);
             }
             if (video is not null || type is not (2 or 17) ||
@@ -446,6 +486,7 @@ internal static class MatroskaUnspecifiedColourInspector
         {
             var seen = new HashSet<uint>();
             var matrix = "absent"; var transfer = "absent"; var primaries = "absent"; var range = "absent";
+            ulong? chromaHorz = null, chromaVert = null;
             while (stream.Position < master.End)
             {
                 var value = Next(master.End);
@@ -476,11 +517,28 @@ internal static class MatroskaUnspecifiedColourInspector
                         if (UInt(value) != 0) throw Refuse("unsupported separate Cb subsampling.");
                         break;
                     case 0x55B7: case 0x55B8:
-                        if (UInt(value) != 0) throw Refuse("explicit chroma siting needs independent proof.");
+                        var siting = UInt(value);
+                        if (!hevc)
+                        {
+                            if (siting != 0) throw Refuse("explicit chroma siting needs independent proof.");
+                        }
+                        else if (value.Id == 0x55B7) chromaHorz = siting;
+                        else chromaVert = siting;
                         break;
                     default: throw Refuse("unsupported colour metadata (including HDR/light level/mastering metadata).");
                 }
             }
+            // RFC 9559 Tables 13/14: Horz 1 = left collocated, Vert 2 =
+            // half. This narrowly permits the exact left 4:2:0 pair for
+            // HEVC candidates only; SPS and decoded observations must agree.
+            if (hevc)
+                ChromaSitingEvidence = (chromaHorz, chromaVert) switch
+                {
+                    (null, null) => "absent",
+                    (0, 0) => "explicit-unspecified",
+                    (1, 2) => "explicit-left",
+                    _ => throw Refuse("incomplete or conflicting HEVC chroma siting pair.")
+                };
             return (range, $"matrix={matrix};transfer={transfer};primaries={primaries}");
         }
 
@@ -563,8 +621,8 @@ internal static class MatroskaUnspecifiedColourInspector
                 blockHash.AppendData(prefix[..width]);
                 uint length = 0;
                 for (var i = 0; i < width; i++) length = (length << 8) | prefix[i];
-                if (length == 0 || length > MaximumNal || length > end - stream.Position)
-                    throw Refuse("zero, truncated or oversized AVC NAL.");
+                if (length < (hevc ? 3U : 1U) || length > MaximumNal || length > end - stream.Position)
+                    throw Refuse(hevc ? "zero, truncated or oversized HEVC NAL." : "zero, truncated or oversized AVC NAL.");
                 var remaining = (long)length;
                 var first = true;
                 var type = 0;
@@ -577,19 +635,31 @@ internal static class MatroskaUnspecifiedColourInspector
                     if (first)
                     {
                         first = false;
-                        type = bytes[0] & 0x1F;
-                        if ((bytes[0] & 0x80) != 0 || type is not (1 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12))
-                            throw Refuse("unsupported AVC NAL header.");
+                        if (hevc)
+                        {
+                            type = HevcNalType(bytes);
+                            if (type is not (>= 0 and <= 9 or >= 16 and <= 21 or >= 32 and <= 40))
+                                throw Refuse("unsupported HEVC NAL type.");
+                        }
+                        else
+                        {
+                            type = bytes[0] & 0x1F;
+                            if ((bytes[0] & 0x80) != 0 || type is not (1 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12))
+                                throw Refuse("unsupported AVC NAL header.");
+                        }
                     }
                     blockHash.AppendData(bytes);
                     nalHash.AppendData(bytes);
                     remaining -= count;
                 }
                 var digest = Convert.ToHexStringLower(nalHash.GetHashAndReset());
-                if (type is 7 or 8)
+                if (hevc ? type is 32 or 33 or 34 : type is 7 or 8)
                 {
-                    if (digest != (type == 7 ? avcConfig.Sps : avcConfig.Pps))
-                        throw Refuse("in-band AVC configuration NAL differs from avcC.");
+                    var expected = hevc
+                        ? type switch { 32 => vpsHash, 33 => avcConfig.Sps, _ => avcConfig.Pps }
+                        : type == 7 ? avcConfig.Sps : avcConfig.Pps;
+                    if (digest != expected)
+                        throw Refuse(hevc ? "in-band HEVC configuration NAL differs from hvcC." : "in-band AVC configuration NAL differs from avcC.");
                 }
                 else
                 {
@@ -675,6 +745,59 @@ internal static class MatroskaUnspecifiedColourInspector
     }
 
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    // Match the separately qualified HEVC scanner envelope: no multilayer or
+    // temporal-sublayer output, and no reserved/forbidden NAL header values.
+    private static int HevcNalType(ReadOnlySpan<byte> nal)
+    {
+        if (nal.Length < 3 || (nal[0] & 0x81) != 0 || nal[1] != 1)
+            throw new IOException("Matroska colour proof refused: invalid HEVC NAL header or nonzero layer/sublayer.");
+        return (nal[0] >> 1) & 0x3f;
+    }
+
+    // HEVCDecoderConfigurationRecord (ISO/IEC 14496-15). Reject opaque or
+    // additional arrays, including any SEI array not independently examined.
+    // One exact VPS/SPS/PPS each, ordinary Main profile, 8-bit 4:2:0, one
+    // temporal layer. The independent whole-stream scanner verifies RBSP
+    // syntax, VUI semantics and these exact NAL hashes, not this record alone.
+    private static (string Vps, string Sps, string Pps, int NaluLength) HevcConfiguration(byte[] bytes)
+    {
+        if (bytes.Length < 23 || bytes[0] != 1 || (bytes[1] & 0xdf) != 1 ||
+            (bytes[13] & 0xf0) != 0xf0 || (bytes[15] & 0xfc) != 0xfc ||
+            bytes[16] != 0xfd || bytes[17] != 0xf8 || bytes[18] != 0xf8 ||
+            ((bytes[21] >> 3) & 7) != 1 || (bytes[21] & 4) == 0 || (bytes[21] >> 6) == 3 ||
+            (bytes[21] & 3) == 2 || bytes[22] != 3)
+            throw new IOException("Matroska colour proof refused: unsupported HEVCDecoderConfigurationRecord.");
+        // A header explicitly claiming an interlaced source contradicts the
+        // progressive qualification envelope even when independent SPS checks pass.
+        if ((bytes[6] & 0x40) != 0)
+            throw new IOException("Matroska colour proof refused: interlaced HEVC profile constraints.");
+        var offset = 23;
+        var hashes = new Dictionary<int, string>();
+        for (var i = 0; i < 3; i++)
+        {
+            if (bytes.Length - offset < 5)
+                throw new IOException("Matroska colour proof refused: truncated HEVC configuration array.");
+            var header = bytes[offset++];
+            var type = header & 0x3f;
+            if ((header & 0x40) != 0 || type is not (32 or 33 or 34) || hashes.ContainsKey(type) ||
+                BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset, 2)) != 1)
+                throw new IOException("Matroska colour proof refused: duplicate, reserved or unsupported HEVC configuration array.");
+            offset += 2;
+            var count = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset, 2));
+            offset += 2;
+            if (count < 3 || count > bytes.Length - offset)
+                throw new IOException("Matroska colour proof refused: truncated HEVC configuration NAL.");
+            var nal = bytes.AsSpan(offset, count);
+            if (HevcNalType(nal) != type)
+                throw new IOException("Matroska colour proof refused: HEVC configuration NAL type mismatch.");
+            hashes.Add(type, Hash(nal));
+            offset += count;
+        }
+        if (offset != bytes.Length || hashes.Count != 3)
+            throw new IOException("Matroska colour proof refused: trailing or missing HEVC configuration.");
+        return (hashes[32], hashes[33], hashes[34], (bytes[21] & 3) + 1);
+    }
 
     // Strict, bounded AVCDecoderConfigurationRecord (avcC). This validates the
     // framing and captures full raw NAL hashes; the independent AVC scanner

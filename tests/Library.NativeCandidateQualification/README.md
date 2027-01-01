@@ -93,3 +93,13 @@ copied-track evidence. It establishes only an admissible limited-range
 it never claims known primaries/transfer/matrix or absence of actual HDR
 colorimetry. The candidate remains non-executable and non-archive-eligible
 until a separate HEVC output proof/worker qualification.
+
+### Independent HEVC output proof (invented-only qualification)
+
+Use the exact artifact provenance and validate the ZIP/file manifest before running:
+
+```powershell
+pwsh -NoProfile -File .\run-hevc-proof.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools'
+```
+
+The harness creates one invented 1080p AVC source with silent PCM, an invented forced SRT cue and two chapters, then bounded HEVC output fixtures using pinned FFmpeg/x265. It validates the valid output and rejects fabricated BT.709, full range, missing chapters, absent approval, altered source-proof SHA and altered output SHA. Direct parser tests cover unknown/malformed SEI, HDR10+ registered payloads, Dolby Vision/unknown NALs and malformed container metadata. Generated media remains in the unique isolated test directory for controlled cleanup, not production storage. No existing source is used, and no candidate-worker execution, archive eligibility, publication, catalog, Plex or UI/API activation is implemented.

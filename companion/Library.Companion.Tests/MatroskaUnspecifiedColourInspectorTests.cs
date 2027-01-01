@@ -72,6 +72,131 @@ public sealed class MatroskaUnspecifiedColourInspectorTests
     }
     private static void Refused(byte[] bytes) => Assert.ThrowsAny<IOException>(() => Inspect(bytes));
 
+    // Invented hvcC framing only; separate HEVC scanner verifies RBSP syntax.
+    private static readonly byte[] Vps = [0x40, 0x01, 0x80];
+    private static readonly byte[] HevcSps = [0x42, 0x01, 0x80];
+    private static readonly byte[] HevcPps = [0x44, 0x01, 0x80];
+    private static readonly byte[] HevcPicture = [0x26, 0x01, 0x80];
+    private static byte[] HevcArray(byte type, byte[] nal) => Join([type, 0, 1,
+        (byte)(nal.Length >> 8), (byte)nal.Length], nal);
+    private static readonly byte[] Hvcc = Join(
+        [1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x1e, 0xf0, 0, 0xfc, 0xfd, 0xf8, 0xf8, 0, 0, 0x0f, 3],
+        HevcArray(32, Vps), HevcArray(33, HevcSps), HevcArray(34, HevcPps));
+    private static byte[] HevcEntry(byte[]? video = null, byte[]? config = null, params byte[][] extra) => E(0xAE,
+        Join(U(0xD7, 1), U(0x73C5, 9), U(0x83, 1), T(0x86, "V_MPEGH/ISO/HEVC"),
+            E(0x63A2, config ?? Hvcc), video ?? Video(), Join(extra)));
+    private static byte[] HevcFile(byte[]? entry = null, params byte[][] blocks) =>
+        File(Info(), Tracks(entry ?? HevcEntry(), Audio()), Cluster(blocks.Length == 0
+            ? [Block(payload: Avcc(HevcPicture)), Block(track: 0x82)] : blocks));
+    private static HevcMatroskaColourProof InspectHevc(byte[] bytes)
+    {
+        using var input = new MemoryStream(bytes);
+        return MatroskaUnspecifiedColourInspector.InspectHevc(input);
+    }
+    private static void HevcRefused(byte[] bytes) => Assert.ThrowsAny<IOException>(() => InspectHevc(bytes));
+
+    [Fact]
+    public void HevcProofIsIndependentOfAvcAndHashesExactPhysicalVideo()
+    {
+        var first = Avcc(Vps, HevcSps, HevcPps, HevcPicture);
+        var second = Avcc([0x02, 0x01, 0x80]);
+        var file = HevcFile(HevcEntry(Video(E(0x55B0, U(0x55B9, 1), U(0x55BB, 2)))),
+            Block(payload: first), Block(track: 0x82), Block(payload: second));
+        using var input = new MemoryStream(file);
+        input.Position = 4;
+        var proof = MatroskaUnspecifiedColourInspector.InspectHevc(input);
+        Assert.Equal(4, input.Position);
+        Assert.Equal("V_MPEGH/ISO/HEVC", proof.CodecId);
+        Assert.Equal(Hash(Hvcc), proof.CodecPrivateSha256);
+        Assert.Equal(Hash(Vps), proof.VpsSha256);
+        Assert.Equal(Hash(HevcSps), proof.SpsSha256);
+        Assert.Equal(Hash(HevcPps), proof.PpsSha256);
+        Assert.Equal("broadcast-limited", proof.RangeEvidence);
+        Assert.Equal("matrix=absent;transfer=absent;primaries=code2", proof.ColourTripletEvidence);
+        Assert.Equal(2, proof.VideoBlockCount);
+        Assert.Equal(first.Length + second.Length, proof.VideoPayloadBytes);
+        Assert.Equal(Aggregate(first, second), proof.VideoPayloadSha256);
+        Assert.Equal(2, proof.NonConfigNals);
+        Assert.Equal(Aggregate(HevcPicture, [0x02, 0x01, 0x80]), proof.NonConfigNalSha256);
+        Assert.Equal(proof, InspectHevc(file));
+        Refused(file); // HEVC cannot masquerade as AVC
+        HevcRefused(Default()); // AVC cannot masquerade as a HEVC candidate
+        var reversed = InspectHevc(HevcFile(HevcEntry(), Block(payload: second), Block(payload: first)));
+        Assert.NotEqual(proof.VideoPayloadSha256, reversed.VideoPayloadSha256);
+        Assert.NotEqual(proof.NonConfigNalSha256, reversed.NonConfigNalSha256);
+        var mutated = InspectHevc(HevcFile(HevcEntry(), Block(payload: first), Block(payload: Avcc([0x02, 0x01, 0x81]))));
+        Assert.NotEqual(proof.NonConfigNalSha256, mutated.NonConfigNalSha256);
+    }
+
+    [Fact]
+    public void HevcOnlyRecordsExactLeftChromaPairAndRefusesConflict()
+    {
+        Assert.Equal("absent", InspectHevc(HevcFile()).ChromaSitingEvidence);
+        var left = E(0x55B0, U(0x55B7, 1), U(0x55B8, 2));
+        Assert.Equal("explicit-left", InspectHevc(HevcFile(HevcEntry(Video(left)))).ChromaSitingEvidence);
+        var unspecified = E(0x55B0, U(0x55B7, 0), U(0x55B8, 0));
+        Assert.Equal("explicit-unspecified", InspectHevc(HevcFile(HevcEntry(Video(unspecified)))).ChromaSitingEvidence);
+        Refused(Default(Entry(Video(left)))); // AVC source policy unchanged
+        foreach (var fields in new byte[][] {
+            E(0x55B0, U(0x55B7, 1)), E(0x55B0, U(0x55B8, 2)),
+            E(0x55B0, U(0x55B7, 0)), E(0x55B0, U(0x55B7, 0), U(0x55B8, 2)),
+            E(0x55B0, U(0x55B7, 2), U(0x55B8, 2)), E(0x55B0, U(0x55B7, 1), U(0x55B8, 1)),
+            E(0x55B0, U(0x55B7, 3), U(0x55B8, 2)),
+            E(0x55B0, U(0x55B7, 1), U(0x55B7, 1), U(0x55B8, 2))
+        }) HevcRefused(HevcFile(HevcEntry(Video(fields))));
+    }
+
+    [Fact]
+    public void HevcRejectsMalformedConfigArraysAndConflictingProfile()
+    {
+        foreach (var config in new[]
+        {
+            Hvcc[..^1], Join(Hvcc, [0]), Hvcc[..22],
+            Hvcc.Select((b, i) => i == 1 ? (byte)2 : b).ToArray(), // Main10
+            Hvcc.Select((b, i) => i == 17 ? (byte)0xfa : b).ToArray(), // depth10
+            Hvcc.Select((b, i) => i == 16 ? (byte)0xfe : b).ToArray(), // 4:2:2
+            Hvcc.Select((b, i) => i == 13 ? (byte)0x00 : b).ToArray(), // reserved
+            Hvcc.Select((b, i) => i == 6 ? (byte)0xd0 : b).ToArray(), // interlaced
+            Hvcc.Select((b, i) => i == 21 ? (byte)0x17 : b).ToArray(), // two temporal layers
+            Hvcc.Select((b, i) => i == 21 ? (byte)0x0e : b).ToArray(), // reserved length width
+            Hvcc.Select((b, i) => i == 21 ? (byte)0x0b : b).ToArray(), // temporal-id nesting absent
+            Hvcc.Select((b, i) => i == 21 ? (byte)0xcf : b).ToArray(), // reserved constantFrameRate
+            Hvcc.Select((b, i) => i == 23 ? (byte)0x60 : b).ToArray(), // reserved array bit
+            Hvcc.Select((b, i) => i == 23 ? (byte)39 : b).ToArray(), // SEI array
+            Hvcc.Select((b, i) => i == 25 ? (byte)2 : b).ToArray(), // duplicate VPS count
+            Hvcc.Select((b, i) => i == 28 ? (byte)0x42 : b).ToArray(), // array type mismatch
+            Hvcc.Select((b, i) => i == 29 ? (byte)2 : b).ToArray(), // temporal sublayer
+            Hvcc.Select((b, i) => i == 31 ? (byte)32 : b).ToArray(), // duplicate array type
+        }) HevcRefused(HevcFile(HevcEntry(config: config)));
+    }
+
+    [Fact]
+    public void HevcRejectsUnknownNalAndInBandConfigChangesAndMalformedLengths()
+    {
+        foreach (var raw in new byte[][] {
+            [0, 0], [0, 0, 0, 0], [0, 0, 0, 4, 0x26, 1, 0x80], Avcc([0x26, 1]),
+            Avcc([0x7e, 1, 0x80]), Avcc([0x94, 1, 0x80]), Avcc([0x26, 2, 0x80]),
+            Avcc([0x27, 1, 0x80]), Avcc([0x26, 9, 0x80]), Avcc([0x40, 1, 0x81], HevcPicture),
+            Avcc([0x42, 1, 0x81], HevcPicture), Avcc([0x44, 1, 0x81], HevcPicture),
+            Avcc(Vps, HevcSps, HevcPps)
+        }) HevcRefused(HevcFile(HevcEntry(), Block(payload: raw)));
+    }
+
+    [Fact]
+    public void HevcRejectsConflictingContainerMetadataAndOpaqueBlocks()
+    {
+        foreach (var field in new[] { U(0x55B9, 2), U(0x55BB, 9), U(0x55BA, 16), U(0x55BA, 18),
+            U(0x55B1, 1), U(0x55B2, 10), U(0x55BC, 100), E(0x55D0), E(0x55BE) })
+            HevcRefused(HevcFile(HevcEntry(Video(E(0x55B0, field)))));
+        HevcRefused(HevcFile(HevcEntry(null, null, E(0x41E4))));
+        HevcRefused(HevcFile(HevcEntry(null, null, E(0x6D80))));
+        HevcRefused(HevcFile(HevcEntry(), Block(0x82, payload: Avcc(HevcPicture))));
+        var plainBlock = E(0xA1, [0x81, 0, 0, 0], Avcc(HevcPicture));
+        HevcRefused(HevcFile(HevcEntry(), E(0xA0, plainBlock, E(0x75A1))));
+        HevcRefused(HevcFile(HevcEntry(), E(0xA0, plainBlock, E(0xA4, [1]))));
+        Assert.Equal(1, InspectHevc(HevcFile(HevcEntry(), E(0xA0, plainBlock))).VideoBlockCount);
+    }
+
     [Fact]
     public void AbsentColourIsNotInventedAndConfigurationNalHashesAreBound()
     {
