@@ -197,6 +197,75 @@ public sealed class MatroskaUnspecifiedColourInspectorTests
         Assert.Equal(1, InspectHevc(HevcFile(HevcEntry(), E(0xA0, plainBlock))).VideoBlockCount);
     }
 
+    // Invented valid baseline PPS and two variants: only weighted_pred_flag
+    // and/or legal pic_init_qp_minus26 vary. SPS framing is invented here;
+    // the independent full Annex-B scanner checks actual SPS syntax.
+    private static readonly byte[] ReviewedBaseline = [0x68, 0xee, 0x3c, 0x80];
+    private static readonly byte[] ReviewedWeighted = [0x68, 0xef, 0x06, 0xf2];
+    private static readonly byte[] ReviewedQp = [0x68, 0xee, 0x0d, 0xc8];
+    private static readonly byte[] UnreviewedCabac = [0x68, 0xce, 0x3c, 0x80];
+    private static readonly byte[] ReviewedSlice = [0x65, 0xb8, 0x41, 0x80];
+    private static readonly byte[] ContinuationSlice = [0x65, 0x1a, 0xe1, 0x06];
+    private static readonly byte[] WrongPpsSlice = [0x65, 0xb4, 0x10, 0x60];
+    private static byte[] ReviewedEntry(byte[]? baseline = null)
+    {
+        var pps = baseline ?? ReviewedBaseline;
+        return Entry(config: Join([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 5], Sps,
+            [1, (byte)(pps.Length >> 8), (byte)pps.Length], pps, [0xfd, 0xf8, 0xf8, 0]));
+    }
+    private static byte[] ReviewedFile(params byte[][] blocks) => File(Info(), Tracks(ReviewedEntry()), Cluster(blocks));
+    private static (MatroskaColourProof Container, AvcReviewedPpsEvidence PpsEvidence, byte[] BaselineSps, byte[] BaselinePps)
+        InspectReviewed(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        return MatroskaUnspecifiedColourInspector.InspectReviewedPps(stream);
+    }
+
+    [Fact]
+    public void ReviewedPpsV2TracksTransitionsAndActiveSequenceWhileV1IsStrict()
+    {
+        var first = Block(payload: Avcc(ReviewedBaseline, ReviewedSlice));
+        var second = Block(payload: Avcc(ReviewedWeighted, ReviewedWeighted, ReviewedSlice));
+        var third = Block(payload: Avcc(ReviewedQp, ReviewedSlice));
+        var file = ReviewedFile(first, second, third);
+        var proof = InspectReviewed(file);
+        Assert.Equal(Sps, proof.BaselineSps);
+        Assert.Equal(ReviewedBaseline, proof.BaselinePps);
+        Assert.Equal(Hash(ReviewedBaseline), proof.Container.PpsSha256);
+        Assert.Equal(Hash(ReviewedBaseline), proof.PpsEvidence.BaselinePpsSha256);
+        Assert.Equal(3, proof.PpsEvidence.VariantCount);
+        Assert.Equal(2, proof.PpsEvidence.Transitions);
+        Assert.Equal(3, proof.PpsEvidence.VclNals);
+        Assert.Equal(3, proof.Container.VideoBlockCount);
+        Assert.Equal(Aggregate(ReviewedSlice, ReviewedSlice, ReviewedSlice), proof.Container.NonConfigNalSha256);
+        var reordered = InspectReviewed(ReviewedFile(first, third, second));
+        Assert.Equal(proof.PpsEvidence.VariantSetSha256, reordered.PpsEvidence.VariantSetSha256);
+        Assert.NotEqual(proof.PpsEvidence.TransitionSha256, reordered.PpsEvidence.TransitionSha256);
+        Assert.NotEqual(proof.PpsEvidence.ActivePpsSequenceSha256, reordered.PpsEvidence.ActivePpsSequenceSha256);
+        Assert.NotEqual(proof.Container.VideoPayloadSha256, reordered.Container.VideoPayloadSha256);
+        Refused(file);
+        Assert.Equal(1, Inspect(ReviewedFile(first)).VideoBlockCount);
+        // In-band redundant retransmission must not make a new transition.
+        var withoutRepeat = InspectReviewed(ReviewedFile(first, Block(payload: Avcc(ReviewedWeighted, ReviewedSlice)), third));
+        Assert.Equal(proof.PpsEvidence, withoutRepeat.PpsEvidence);
+        Assert.NotEqual(proof.Container.VideoPayloadSha256, withoutRepeat.Container.VideoPayloadSha256);
+    }
+
+    [Fact]
+    public void ReviewedPpsV2RejectsUnreviewedSyntaxAndPictureState()
+    {
+        foreach (var payload in new[]
+        {
+            Avcc(UnreviewedCabac, ReviewedSlice), Avcc([0x68, 0], ReviewedSlice),
+            Avcc(Pps, ReviewedSlice), Avcc(WrongPpsSlice),
+            Avcc([0x67, 0x64, 0, 0x28, 0x81], ReviewedSlice),
+            Avcc(ReviewedSlice, ReviewedWeighted, ContinuationSlice),
+            Avcc(ReviewedSlice, ReviewedWeighted, ReviewedBaseline, ContinuationSlice),
+        })
+            Assert.ThrowsAny<IOException>(() => InspectReviewed(ReviewedFile(Block(payload: payload))));
+        Assert.ThrowsAny<IOException>(() => InspectReviewed(File(Info(), Tracks(ReviewedEntry([0x68, 0])), Cluster(Block(payload: Avcc(ReviewedSlice))))));
+    }
+
     [Fact]
     public void AbsentColourIsNotInventedAndConfigurationNalHashesAreBound()
     {

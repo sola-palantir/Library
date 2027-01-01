@@ -28,6 +28,9 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
     private Sequence? sequence;
     private PictureParameters? pictureParameters;
     private byte[]? spsBytes, ppsBytes;
+    private readonly byte[]? reviewedBaselineSps, reviewedBaselinePps;
+    private readonly AvcReviewedPpsTracker? reviewedPps;
+    private AvcReviewedPpsEvidence? reviewedPpsEvidence;
     private PictureIdentity? identity;
     private int lastMb = -1;
     private bool needsIdr = true;
@@ -43,6 +46,22 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
     {
         if (maximumBytes <= 0 || maximumBytes > 200L * 1024 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         this.maximumBytes = maximumBytes;
+    }
+    /// <summary>Separate source-v2 opt-in. Strict source-v1 constructor remains unchanged.</summary>
+    internal AvcUnspecifiedColourScanner(long maximumBytes, ReadOnlySpan<byte> baselineSps, ReadOnlySpan<byte> baselinePps)
+        : this(maximumBytes)
+    {
+        Require(baselineSps.Length is >= 2 and <= 65536 && baselinePps.Length is >= 2 and <= 65536,
+            "invalid reviewed baseline parameter set lengths");
+        reviewedBaselineSps = baselineSps.ToArray();
+        reviewedBaselinePps = baselinePps.ToArray();
+        reviewedPps = new AvcReviewedPpsTracker(reviewedBaselinePps);
+    }
+    internal AvcReviewedPpsEvidence GetReviewedPpsEvidence()
+    {
+        if (!completed || failed || reviewedPpsEvidence == null)
+            throw new InvalidOperationException("Reviewed PPS evidence requires a successfully completed opt-in scanner.");
+        return reviewedPpsEvidence;
     }
     public override bool CanRead => false;
     public override bool CanSeek => false;
@@ -108,6 +127,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             ConsumeNal(); // Annex B trailing_zero_8bits are hashed but not part of the final NAL.
             Require(sequence != null && pictureParameters != null && pictures > 0 && spsBytes != null && ppsBytes != null,
                 "missing SPS/PPS or coded picture");
+            reviewedPpsEvidence = reviewedPps?.Complete();
             completed = true;
             using var sets = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             sets.AppendData(spsBytes!); sets.AppendData(ppsBytes!);
@@ -137,13 +157,28 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             {
                 case 7:
                     Require(spsBytes == null || raw.SequenceEqual(spsBytes), "non-identical SPS encountered");
+                    if (reviewedBaselineSps != null) Require(raw.SequenceEqual(reviewedBaselineSps), "SPS differs from reviewed avcC baseline");
                     if (spsBytes == null) { sequence = ParseSps(rbsp); spsBytes = raw.ToArray(); }
                     spsCount++;
                     break;
                 case 8:
                     Require(sequence != null, "PPS before SPS");
-                    Require(ppsBytes == null || raw.SequenceEqual(ppsBytes), "non-identical PPS encountered");
-                    if (ppsBytes == null) { pictureParameters = ParsePps(rbsp, sequence!); ppsBytes = raw.ToArray(); }
+                    if (reviewedPps == null)
+                    {
+                        Require(ppsBytes == null || raw.SequenceEqual(ppsBytes), "non-identical PPS encountered");
+                        if (ppsBytes == null) { pictureParameters = ParsePps(rbsp, sequence!); ppsBytes = raw.ToArray(); }
+                    }
+                    else
+                    {
+                        if (ppsBytes == null)
+                        {
+                            Require(raw.SequenceEqual(reviewedBaselinePps), "initial PPS differs from reviewed avcC baseline");
+                            pictureParameters = ParsePps(rbsp, sequence!); ppsBytes = raw.ToArray();
+                        }
+                        reviewedPps.ObservePps(raw);
+                        // Tracker proves the complete immutable slice-prefix semantics (including PPS id,
+                        // CABAC and bottom field order) across all allowed replacements.
+                    }
                     ppsCount++;
                     break;
                 case 1: case 5:
@@ -360,7 +395,8 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
         var s = sequence!; var p = pictureParameters!; var r = new BitReader(data);
         int mb = r.Ue(s.MaxMacroblocks - 1), sliceType = r.Ue(9) % 5;
         Require(sliceType is 0 or 1 or 2 && (!idr || sliceType == 2), "unsupported slice type");
-        Require(r.Ue(255) == p.Id, "slice references absent PPS");
+        int ppsId = r.Ue(255);
+        Require(ppsId == p.Id, "slice references absent PPS");
         int frameNum = (int)r.U(s.FrameNumBits), idrId = idr ? r.Ue(65535) : -1;
         int poc = 0, delta0 = 0, delta1 = 0;
         if (s.PocType == 0)
@@ -385,6 +421,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             Require(!needsIdr && identity == current && mb > lastMb, "slice does not belong to current ordered picture");
             lastMb = mb;
         }
+        reviewedPps?.ObserveVcl(ppsId, mb == 0);
     }
     private void ParseSei(ReadOnlySpan<byte> data)
     {
@@ -489,7 +526,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { hash.Dispose(); nonConfigHash.Dispose(); nal.Dispose(); }
+        if (disposing) { hash.Dispose(); nonConfigHash.Dispose(); nal.Dispose(); reviewedPps?.Dispose(); }
         base.Dispose(disposing);
     }
 }

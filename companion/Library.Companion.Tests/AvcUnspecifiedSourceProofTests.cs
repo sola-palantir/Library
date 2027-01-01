@@ -87,6 +87,35 @@ public sealed class AvcUnspecifiedSourceProofTests
         }
     }
 
+    [Fact]
+    public void ReviewedPpsV2ProofRequiresExactIndependentHistoryAndCannotBecomeV1Plan()
+    {
+        var review = Review();
+        var core = Proof(review) with { Algorithm = AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm };
+        core = core with { Bitstream = core.Bitstream with { Pps = 2 } };
+        var v2 = new AvcReviewedPpsSourceReview(review, AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);
+        var evidence = new AvcReviewedPpsEvidence(core.Container.PpsSha256, 2, Hash('a'), 1, Hash('b'), 1, Hash('c'));
+        var proof = new AvcReviewedPpsSourceProof(v2.Algorithm, AvcUnspecifiedProofPolicy.Digest(v2), core, evidence, evidence);
+        HashSet<string> approved = [AvcUnspecifiedProofPolicy.Digest(v2)];
+        AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(v2, proof, approved);
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchProof(review, core));
+        var plan = Request(review, core);
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.BuildPlan(plan, core, Approve(plan)));
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(v2, proof, new HashSet<string>()));
+        foreach (var bad in new[] {
+            proof with { Executable = true }, proof with { ArchiveEligible = true },
+            proof with { AnnexBPps = evidence with { TransitionSha256 = Hash('0') } },
+            proof with { AnnexBPps = evidence with { ActivePpsSequenceSha256 = Hash('0') } },
+            proof with { AnnexBPps = evidence with { VariantSetSha256 = Hash('0') } },
+            proof with { ContainerPps = evidence with { BaselinePpsSha256 = Hash('0') } },
+            proof with { Core = core with { Algorithm = AvcUnspecifiedProofPolicy.Algorithm } }
+        }) Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(v2, bad, approved));
+        foreach (var bad in new[] { evidence with { VariantCount = 129 }, evidence with { Transitions = 0 },
+            evidence with { VclNals = 0 }, evidence with { VclNals = 3 } })
+            Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(v2,
+                proof with { ContainerPps = bad, AnnexBPps = bad }, approved));
+    }
+
     static JsonElement Video(string codec = "hevc", string range = "tv", string matrix = "unknown",
         string primaries = "unknown", string transfer = "unknown", string sar = "1:1", string pixFmt = "yuv420p") =>
         JsonSerializer.SerializeToElement(new { codec_type = "video", codec_name = codec, pix_fmt = pixFmt, field_order = "progressive",
