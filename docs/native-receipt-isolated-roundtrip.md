@@ -59,7 +59,8 @@ trusted by the sender.
 
 `NativeReceiptLocalSession` is an in-process serialized ingress seam, not a
 network listener or production worker registration service. It independently
-resolves the current exact persisted claim. Wrong key/signature/nonce,
+resolves the current exact persisted claim, active-slot owner and raw revocation
+flags in a single read-only transaction before issuing a challenge. Wrong key/signature/nonce,
 altered evidence, expiry or replay is refused. A valid signed payload consumes
 the session before its revision-checked durable quarantine transaction.
 Failed persistence/expired/revoked/cancelled state cannot be retried under
@@ -74,7 +75,9 @@ No caller assertion or signed digest becomes terminal evidence.
 
 The new console harness is compiled and packaged exclusively from the exact
 committed checkout, with the existing invented AVC dynamic-PPS fixture
-generator. It creates its own queue, state, stage and local invocation in
+generator. Its private self-contained Windows x64 .NET 10 / ASP.NET Core 10
+and SQLite runtime files are manifest-hashed in the qualification package;
+no system runtime installation, API host or production deployment is needed. It creates its own queue, state, stage and local invocation in
 isolated scratch, runs the real native reviewed-PPS worker once, reads the
 actual completed journal/result through the exporter and sends the serialized
 signed result through the API ingress. The harness must prove original

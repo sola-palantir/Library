@@ -439,9 +439,10 @@ decision. This runner cannot publish even a fully requalified candidate.
 ## Isolated native signed receipt roundtrip (invented media only)
 
 The exact tracked package also includes `receipt-roundtrip/NativeReceiptQualification.exe`
-and its framework-dependent win-x64 dependencies (requires Windows x64, .NET 10
-and ASP.NET Core Runtime 10; no API host is started). Verify the ZIP SHA-256 and
-every manifest member before use. Run only with an explicitly isolated existing
+and its self-contained win-x64 .NET 10, ASP.NET Core 10 and SQLite runtime files
+(no system .NET installation or API host required). The entire private runtime
+is included in the qualification package and every file is manifest-hashed.
+Verify the ZIP SHA-256 and every manifest member before use. Run only with an explicitly isolated existing
 local NTFS test parent (at least 51 GiB free) and the exact pinned native tools
 root, separate from any actual library, production state or media folder:
 

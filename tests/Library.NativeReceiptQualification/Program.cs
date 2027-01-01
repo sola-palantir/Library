@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -44,6 +46,26 @@ internal static class NativeReceiptQualification
     private static bool Overlaps(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith(b + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
         b.StartsWith(a + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    // Resolve actual local NTFS volume paths while the original Scope
+    // handles are alive. Refuse drive-letter/short-name aliases before the
+    // generated fixture or any worker output can be created.
+    private static string PhysicalDirectory(string root)
+    {
+        Require(new DriveInfo(Path.GetPathRoot(root)!).DriveFormat=="NTFS","Local NTFS root required.");
+        using var handle=CreateFile(root,0,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+        if(handle.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
+        var buffer=new StringBuilder(32768);
+        uint count=GetFinalPathNameByHandle(handle,buffer,(uint)buffer.Capacity,1);
+        if(count==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+        Require(count<buffer.Capacity && buffer.ToString().StartsWith(@"\\?\Volume{",StringComparison.OrdinalIgnoreCase),
+            "Canonical local volume physical path required.");
+        return buffer.ToString().TrimEnd('\\');
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(string name,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
+
     private static Dictionary<string, string> Files(string root)
     {
         var paths = Directory.GetFiles(root);
@@ -96,7 +118,8 @@ internal static class NativeReceiptQualification
         string profile = label == "CPU" ? ReviewedPpsCandidateContract.Cpu : ReviewedPpsCandidateContract.Gpu;
         using var parentScope = new Scope(parent);
         using var toolScope = new Scope(tools);
-        Require(!Overlaps(parent, tools), "Isolated test parent and pinned tool root must not overlap.");
+        Require(!Overlaps(parent, tools) && !Overlaps(PhysicalDirectory(parentScope.Root),PhysicalDirectory(toolScope.Root)),
+            "Isolated test parent and pinned tool root must not overlap physically.");
         var drive = new DriveInfo(Path.GetPathRoot(parent)!);
         Require(drive.DriveFormat == "NTFS" && drive.AvailableFreeSpace >= 51L << 30, "Local NTFS scratch with 51 GiB free required.");
         string? home = null;

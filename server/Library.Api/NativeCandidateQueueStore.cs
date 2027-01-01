@@ -441,6 +441,25 @@ public sealed class NativeCandidateQueueStore
             row.Command,row.Capability,row.Grant,row.Approval);
     }
 
+    // Read-only transactional issuance check: the challenge producer must
+    // inspect the exact persisted active slot and revocation flags, not merely
+    // a running status in a returned snapshot. Admission still rechecks
+    // current authority when the receipt arrives.
+    internal void ValidateReceiptChallengeClaim(NativeCandidateResultBinding binding,DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        Utc(now);
+        using var db=Connect();using var tx=db.BeginTransaction(deferred:true);
+        CheckHistory(db,tx);
+        var row=Load(db,tx,binding.Command.JobId);
+        Require(row.Snapshot.State.Status=="running","receipt challenge requires a running claim");
+        MatchClaim(db,tx,row,binding.ClaimId,binding.Capability.WorkerId,now);
+        Require(ExecutionContract.Serialize(ResultBinding(row))==ExecutionContract.Serialize(binding) &&
+            row.Snapshot.LastContactUtc is { } contact && contact<=now && now-contact<MaximumProposalContactGap,
+            "receipt challenge differs from exact current fresh claim");
+        tx.Commit();
+    }
+
     private static bool FreshResultContact(NativeCandidateQueueSnapshot snapshot,
         NativeCandidateResultProposal proposal,DateTimeOffset now) =>
         snapshot.LastContactUtc is { } contact && contact<=now && now-contact<MaximumProposalContactGap &&

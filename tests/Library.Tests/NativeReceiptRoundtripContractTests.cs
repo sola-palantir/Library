@@ -278,6 +278,45 @@ public sealed class NativeReceiptRoundtripContractTests
     }
 
     [Theory]
+    [InlineData("missing-slot")]
+    [InlineData("wrong-slot-owner")]
+    [InlineData("raw-revoked-grant")]
+    [InlineData("raw-revoked-approval")]
+    public void IssuanceRefusesCorruptSlotOrRawRevocationEvenWhenStoredStatusIsRunning(string corruption)
+    {
+        using var db=new LocalDb();
+        using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=Fixture(key);var b=AdmitClaim(db.Store,p);
+        // Another pending invented job allows testing a changed slot owner
+        // without defeating the foreign-key constraint.
+        var review=b.Command.SourceReview.Review with { SourceAssetId=31,SourceCopyId=32,
+            Source=b.Command.SourceReview.Review.Source with { RelativePath="invented/other.mkv",
+                Observation=new FileObservation(10000,1,"123:4:7") } };
+        var other=b.Command with { JobId=I('3'),SourceReview=b.Command.SourceReview with { Review=review } };
+        var approval=b.Approval with { ApprovalId=I('2'),CommandSha256=D(other) };
+        db.Store.Admit(other,b.Capability,b.Grant,approval,Now);
+        using(var sql=new SqliteConnection(new SqliteConnectionStringBuilder {DataSource=db.Pathname,Pooling=false,ForeignKeys=true}.ToString()))
+        {
+            sql.Open();using var cmd=sql.CreateCommand();
+            cmd.CommandText=corruption switch
+            {
+                "missing-slot"=>"DELETE FROM active_slot WHERE slot=1",
+                "wrong-slot-owner"=>"UPDATE active_slot SET job_id=$other WHERE slot=1",
+                "raw-revoked-grant"=>"UPDATE grants SET revoked=1 WHERE id=$grant",
+                _=>"UPDATE jobs SET approval_revoked=1 WHERE id=$job"
+            };
+            cmd.Parameters.AddWithValue("$other",other.JobId);
+            cmd.Parameters.AddWithValue("$grant",b.Grant.GrantId);
+            cmd.Parameters.AddWithValue("$job",b.Command.JobId);
+            Assert.Equal(1,cmd.ExecuteNonQuery());
+        }
+        var bytes=File.ReadAllBytes(db.Pathname);
+        Assert.Equal("running",db.Store.Get(b.Command.JobId).State.Status);
+        Refuse(()=>NativeReceiptLocalSession.Create(db.Store,b,p.Challenge.InvocationSha256,key.ExportSubjectPublicKeyInfo(),Now));
+        Assert.Equal(bytes,File.ReadAllBytes(db.Pathname));
+    }
+
+    [Theory]
     [InlineData("revoked")]
     [InlineData("cancelled")]
     [InlineData("stale")]

@@ -41,18 +41,9 @@ public sealed class NativeReceiptLocalSession : IDisposable
         binding=JsonSerializer.Deserialize<NativeCandidateResultBinding>(ExecutionContract.Serialize(binding),Strict)
             ?? throw new InvalidDataException("Missing native receipt binding.");
         var key=publicKeySpki.ToArray();
-        var snapshot=store.Get(binding.Command.JobId);
-        var claim=snapshot.Claim;
-        if(snapshot.State.Status!="running" || claim is null ||
-            binding.QueueInstanceId!=store.InstanceId || binding.ClaimId!=claim.ClaimId ||
-            binding.ClaimRevision!=claim.Revision || binding.ClaimedUtc!=claim.ClaimedUtc ||
-            binding.ExpiresUtc!=claim.ExpiresUtc || snapshot.State.CommandSha256!=ReviewedPpsCandidateContract.Digest(binding.Command) ||
-            claim.CommandSha256!=snapshot.State.CommandSha256 || claim.WorkerId!=binding.Capability.WorkerId ||
-            snapshot.State.GrantSha256!=NativeCandidateSupervision.Digest(binding.Grant) ||
-            snapshot.State.ApprovalSha256!=NativeCandidateSupervision.Digest(binding.Approval) ||
-            snapshot.State.GrantId!=binding.Grant.GrantId || snapshot.State.ApprovalId!=binding.Approval.ApprovalId ||
-            snapshot.LastContactUtc is not { } contact || now<contact || now-contact>=TimeSpan.FromMinutes(5))
-            throw new InvalidDataException("Exact current fresh claimed state required for local receipt challenge.");
+        // Resolve current persisted claim, active-slot owner and revocation
+        // flags together in one read-only transaction before issuing work.
+        store.ValidateReceiptChallengeClaim(binding,now);
         var expires=now.AddMinutes(5);
         if(expires>binding.ExpiresUtc)expires=binding.ExpiresUtc;
         var challenge=new NativeReceiptChallenge(NativeReceiptRoundtrip.Version,Guid.NewGuid().ToString("N"),

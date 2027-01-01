@@ -115,20 +115,30 @@ def main():
                 raise SystemExit(f'Harness worker reference changed: {name}')
         shutil.rmtree(source / 'bin')
         shutil.rmtree(source / 'obj')
-        # Isolated console only; include framework-dependent win-x64 publish
-        # with its actual SQLite native/runtime dependencies, never host API.
+        # Isolated console only; include self-contained win-x64 publish
+        # with its private .NET/ASP.NET and SQLite runtime dependencies.
+        # Never install a system runtime or host the API.
         # Build from the same archived source with the exact generated
         # commit/tree provenance already compiled into the primary harness.
         receipt = checkout / 'tests/Library.NativeReceiptQualification'
         receipt_output = package / 'receipt-roundtrip'
         run(['dotnet', 'publish', str(receipt / 'NativeReceiptQualification.csproj'), '-c', 'Release',
-             '-r', 'win-x64', '--self-contained', 'false', '-o', str(receipt_output),
+             '-r', 'win-x64', '--self-contained', 'true', '-o', str(receipt_output),
              '-p:QualificationProvenanceFile=' + str(source / 'QualificationProvenance.cs')], checkout, env=env)
         for required in ('NativeReceiptQualification.exe', 'NativeReceiptQualification.dll',
                          'NativeReceiptQualification.runtimeconfig.json', 'Library.Api.dll',
-                         'Library.Companion.dll', 'Library.Execution.dll', 'e_sqlite3.dll'):
+                         'Library.Companion.dll', 'Library.Execution.dll', 'e_sqlite3.dll',
+                         'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'System.Private.CoreLib.dll',
+                         'Microsoft.AspNetCore.Hosting.dll'):
             if not (receipt_output / required).is_file():
                 raise SystemExit(f'Missing receipt-roundtrip runtime dependency: {required}')
+        runtime_config = json.loads((receipt_output / 'NativeReceiptQualification.runtimeconfig.json').read_text())
+        runtime_options = runtime_config['runtimeOptions']
+        frameworks = {item['name']: item['version'] for item in runtime_options.get('includedFrameworks', [])}
+        if ('framework' in runtime_options or 'frameworks' in runtime_options or
+                set(frameworks) != {'Microsoft.NETCore.App', 'Microsoft.AspNetCore.App'} or
+                any(not re.fullmatch(r'10\.0\.\d+', version) for version in frameworks.values())):
+            raise SystemExit('Receipt roundtrip must carry exact self-contained .NET and ASP.NET 10 runtime frameworks.')
         receipt_source = package / 'receipt-roundtrip-source'
         receipt_source.mkdir()
         for name in ('NativeReceiptQualification.csproj', 'Program.cs'):
@@ -136,8 +146,9 @@ def main():
         payload = sorted(p for p in package.rglob('*') if p.is_file())
         manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation and retained-output read-only mismatch and DTS-duration diagnosis, invented signed receipt quarantine roundtrip; never production',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
-                    'target': 'Windows x64 PowerShell 7 on .NET >=10',
-                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, separate fixed small source and 1080p GPU optional editorial-clock fixtures and dual-digest local qualification runner and isolated win-x64 receipt roundtrip; no user media or native tools packaged',
+                    'target': 'Windows x64 PowerShell 7 on .NET >=10 for main harness; self-contained win-x64 .NET 10 receipt console',
+                    'receipt_runtime': frameworks,
+                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, separate fixed small source and 1080p GPU optional editorial-clock fixtures and dual-digest local qualification runner and isolated self-contained win-x64 receipt roundtrip; no user media or native tools packaged',
                     'files': [{'path': p.relative_to(package).as_posix(), 'sha256': digest(p), 'bytes': p.stat().st_size} for p in payload]}
         (package / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         # Fixed ZIP timestamp and ordering; contents are independently hashed.
