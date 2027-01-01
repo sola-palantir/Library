@@ -29,6 +29,8 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
             strictReview.Algorithm!=DiagnosticAlgorithm || approvedDiagnostic.Algorithm!=DiagnosticAlgorithm ||
             approvedDiagnostic.ReviewSha256!=AvcUnspecifiedProofPolicy.Digest(strictReview) ||
             approvedDiagnostic.FullDecodePerformed || approvedDiagnostic.Executable || approvedDiagnostic.ArchiveEligible ||
+            approvedDiagnostic.FfmpegSha256!=review.FfmpegSha256 || approvedDiagnostic.FfprobeSha256!=review.FfprobeSha256 ||
+            approvedDiagnostic.Bitstream.ColourTripletEvidence!="explicit-unspecified" ||
             review.FfmpegSha256!=NativeMediaProcessor.FfmpegSha256 || review.FfprobeSha256!=NativeMediaProcessor.FfprobeSha256 ||
             !review.Candidate.RelativePath.EndsWith(".mkv.partial",StringComparison.OrdinalIgnoreCase))
             throw new IOException("Exact separate read-only DTS diagnostic approvals required.");
