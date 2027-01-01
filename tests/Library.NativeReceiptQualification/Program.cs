@@ -137,16 +137,19 @@ internal static class NativeReceiptQualification
 
     public static async Task<int> Main(string[] args)
     {
+        if(args.Length>0&&args[0]=="--dispatch-child")return await ManagedDispatchWorker.RunAsync(args);
         if (args.Length is < 2 or > 4 || args.Length >= 3 && args[2] is not ("CPU" or "GPU") ||
-            args.Length == 4 && args[3] != "TERMINAL")
+            args.Length == 4 && args[3] is not ("TERMINAL" or "DISPATCH" or "DISPATCH-CANCEL" or "DISPATCH-DISCONNECT"))
         {
-            Console.Error.WriteLine("Usage: NativeReceiptQualification <isolated NTFS test parent> <pinned native tools root> [CPU|GPU] [TERMINAL]");
+            Console.Error.WriteLine("Usage: NativeReceiptQualification <isolated NTFS test parent> <pinned native tools root> [CPU|GPU] [TERMINAL|DISPATCH|DISPATCH-CANCEL|DISPATCH-DISCONNECT]");
             return 2;
         }
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException("Windows x64 only.");
         string parent = Absolute(args[0]), tools = Absolute(args[1]);
         string label = args.Length >= 3 ? args[2] : "CPU";
         bool terminal = args.Length == 4;
+        string mode=args.Length==4?args[3]:"QUARANTINE";
+        bool dispatched=mode.StartsWith("DISPATCH",StringComparison.Ordinal);
         string profile = label == "CPU" ? ReviewedPpsCandidateContract.Cpu : ReviewedPpsCandidateContract.Gpu;
         using var parentScope = new Scope(parent);
         using var toolScope = new Scope(tools);
@@ -155,6 +158,9 @@ internal static class NativeReceiptQualification
         var drive = new DriveInfo(Path.GetPathRoot(parent)!);
         Require(drive.DriveFormat == "NTFS" && drive.AvailableFreeSpace >= 51L << 30, "Local NTFS scratch with 51 GiB free required.");
         string? home = null;
+        NativeCandidateQueueStore? managedStore=null;
+        NativeCandidateClaimReceipt? managedClaim=null;
+        ManagedDispatchController? managedDispatch=null;
         var checks = new List<string>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(25));
         var ct = timeout.Token;
@@ -210,7 +216,11 @@ internal static class NativeReceiptQualification
             // installed-worker registration. Trusted fixture controller only.
             string database = Path.Combine(home, "receipt-queue.sqlite");
             string? witness = null;
-            using var signer = terminal ? new NativeReceiptQualificationSigner() : null;
+            using var signer = terminal&&!dispatched ? new NativeReceiptQualificationSigner() : null;
+            await using var dispatch = dispatched ? await ManagedDispatchController.StartAsync(home,tools,invocationSha256,commandSha256,ct) : null;
+            managedDispatch=dispatch;
+            byte[]? receiptKey=dispatch?.ReceiptKey??signer?.PublicKeySpki;
+            if(dispatched)checks.Add("distinct self-contained Companion child authenticated over private inherited stdio pipe");
             if (terminal)
             {
                 // External admin witness is in its own dedicated sibling
@@ -232,7 +242,7 @@ internal static class NativeReceiptQualification
             if (terminal)
             {
                 pairing = new NativeCandidateTerminalPairing(1, Id(), instance, capability, QualificationProvenance.Tree,
-                    "source", "stage", Convert.ToBase64String(signer!.PublicKeySpki), now, now.AddHours(1));
+                    "source", "stage", Convert.ToBase64String(receiptKey!), now, now.AddHours(1));
                 store.ProvisionTerminalPairing(pairing, Digest(pairing), now);
                 checks.Add("explicit fixture admin pairing binds exact queue, installation tree, worker capability, roots and inaccessible signer key");
             }
@@ -245,16 +255,45 @@ internal static class NativeReceiptQualification
             var binding = new NativeCandidateResultBinding(instance, claim.ClaimId, claim.Revision, claim.ClaimedUtc, claim.ExpiresUtc,
                 command, capability, grant, approval);
             AssertSlot(database, command.JobId);
+            if(dispatched){managedStore=store;managedClaim=claim;}
             checks.Add("actual durable SQLite admission and one reserved claim");
             var progress = new Progress(store, claim);
-            var result = await new WindowsReviewedPpsCandidateWorker(configuration, tools, [commandSha256], progress)
-                .ExecuteAsync(command, ct);
+            ReviewedPpsCandidateResult result;
+            NativeCandidateProgress[] actualProgress;
+            if(dispatch is not null)
+            {
+                var execution=await dispatch.RunAsync(store,claim,binding,mode,ct);
+                actualProgress=execution.Progress;
+                if(mode!="DISPATCH")
+                {
+                    var unresolved=store.Get(command.JobId);
+                    Require(execution.Result is null&&unresolved.State.Status=="review-required"&&
+                        unresolved.CompletedCandidate is null&&Same(sourceFiles,Files(source)),"Uncertain dispatch released claim or changed original.");
+                    AssertSlot(database,command.JobId);
+                    var reopenedUnresolved=NativeCandidateQueueStore.OpenTerminalQualification(database,instance,witness!).Get(command.JobId);
+                    Require(reopenedUnresolved.State==unresolved.State&&Digest(reopenedUnresolved.Claim)==Digest(unresolved.Claim),"Uncertain dispatch changed after reopen.");
+                    WriteNew(Path.Combine(home,"managed-dispatch-failure-evidence.json"),ExecutionContract.Serialize(new {
+                        passed=true,syntheticOnly=true,mode,sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,
+                        commandSha256,invocationSha256,controllerProcessId=Environment.ProcessId,workerProcessId=dispatch.ProcessId,
+                        durableStatus=unresolved.State.Status,unresolved.ReviewReason,activeSlotRetained=true,archiveEligible=false,
+                        actualProgress,sourceHashesUnchanged=true,workerExitCode=dispatch.ExitCode,authenticatedCancelReview=mode=="DISPATCH-CANCEL",
+                        noTerminalResult=true,checks,childDiagnostics=dispatch.Diagnostics}));
+                    Console.WriteLine("PASS isolated dispatch uncertainty proof: "+home);
+                    return 0;
+                }
+                result=execution.Result??throw new IOException("Missing dispatched result.");
+            }
+            else
+            {
+                result=await new WindowsReviewedPpsCandidateWorker(configuration,tools,[commandSha256],progress).ExecuteAsync(command,ct);
+                actualProgress=progress.Read();
+            }
             string final = Path.Combine(stage, result.RelativePath);
             Require(!result.ArchiveEligible && result.CommandSha256 == commandSha256 && result.Source == proof.Core.Source &&
                 result.RelativePath == ReviewedPpsCandidateContract.Destination(command) && result.Output.Bytes > 0 &&
                 result.OutputProof.Core.Frames.Count == 48 && result.Sha256 == Hash(final) && !File.Exists(final + ".partial") &&
                 Same(sourceFiles, Files(source)), "Native worker result or source/candidate identities differ.");
-            var actualProgress = progress.Read();
+
             Require(actualProgress.Length == 2 && actualProgress[0].Phase == "hashing-source" &&
                 actualProgress[1].Phase == "candidate-ready" && actualProgress[1].CandidateBytes == result.Output.Bytes,
                 "Actual native boundary progress missing or inconsistent.");
@@ -289,14 +328,15 @@ internal static class NativeReceiptQualification
             else challenge = session!.Challenge;
             var phases = new List<string>();
             void Phase(string phase) { if (phases.Count >= 128) throw new IOException("Receipt phase budget exceeded."); phases.Add(phase); }
-            async Task<NativeSignedReceipt> Export() => terminal
-                ? await signer!.ExportAsync(invocationPath, QualificationProvenance.Commit, QualificationProvenance.Tree,
+            async Task<NativeSignedReceipt> Export() => dispatch is not null
+                ? await dispatch.ExportAsync(store,claim,challenge,Phase,ct)
+                : terminal ? await signer!.ExportAsync(invocationPath, QualificationProvenance.Commit, QualificationProvenance.Tree,
                     invocationSha256, commandSha256, challenge, ct, Phase)
                 : await WindowsHevcUnspecifiedOutputInspector.ExportCompletedReceiptAsync(invocationPath,
                     QualificationProvenance.Commit, QualificationProvenance.Tree, invocationSha256, commandSha256,
                     challenge, key!, ct, Phase);
 
-            if (terminal)
+            if (terminal&&!dispatched)
             {
                 Require(challenge.InstallationTree == QualificationProvenance.Tree, "Challenge omitted exact paired installation tree.");
                 var wrongTree = QualificationProvenance.Tree == new string('a',40) ? new string('b',40) : new string('a',40);
@@ -311,6 +351,8 @@ internal static class NativeReceiptQualification
 
             // An invented torn-journal marker is the only deliberately
             // created invalid state. Existing journals/media remain untouched.
+            if(!dispatched)
+            {
             var marker = Path.Combine(state, "receipt-invented.journal.partial");
             WriteNew(marker, "invented incomplete journal marker");
             try
@@ -325,6 +367,7 @@ internal static class NativeReceiptQualification
             Require(Same(journalFiles, Files(state)), "Original invented journal bytes changed during refusal.");
             checks.Add("actual torn-journal marker refused before receipt creation; untouched original journal bytes");
             phases.Clear();
+            }
 
             var signed = await Export();
             var json = ExecutionContract.Serialize(signed);
@@ -337,7 +380,7 @@ internal static class NativeReceiptQualification
                 !signed.Payload.Proposal.ArchiveEligible && !signed.Payload.Proposal.Executable &&
                 Same(sourceFiles, Files(source)) && Same(stagedFiles, Files(stage)) && Same(journalFiles, Files(state)) &&
                 Hash(invocationPath) == invocationBytesSha256, "Read-only receipt export changed actual source/stage/journal/invocation evidence.");
-            NativeReceiptRoundtrip.Verify(signed, challenge, terminal ? signer!.PublicKeySpki : key!.ExportSubjectPublicKeyInfo(), DateTimeOffset.UtcNow);
+            NativeReceiptRoundtrip.Verify(signed, challenge, terminal ? receiptKey! : key!.ExportSubjectPublicKeyInfo(), DateTimeOffset.UtcNow);
             checks.Add("actual read-only full native re-verification and ECDSA-signed bounded receipt; every source/stage/journal byte hash unchanged");
 
             var badSignature = Convert.FromBase64String(signed.Signature); badSignature[0] ^= 1;
@@ -459,16 +502,32 @@ internal static class NativeReceiptQualification
                 nativeResultSha256 = signed.Payload.Proposal.NativeResultSha256,
                 durableStatus = reopened.State.Status, terminalQualification = terminal, activeSlotRetained = !terminal,
                 nextClaimId, signedReceiptSha256 = signedSha256, completedCandidate = reopened.CompletedCandidate,
-                adminWitnessSha256 = terminal ? Hash(witness!) : null, archiveEligible = false, executable = false }));
+                adminWitnessSha256 = terminal ? Hash(witness!) : null, archiveEligible = false, executable = false,
+                managedDispatch=dispatched,controllerProcessId=Environment.ProcessId,workerProcessId=dispatch?.ProcessId,
+                childDiagnostics=dispatch?.Diagnostics }));
             Console.WriteLine("PASS isolated native receipt " + (terminal ? "candidate-only completion" : "quarantine") + " roundtrip: " + evidence);
             return 0;
         }
         catch (Exception error)
         {
+            // A failure after a durable managed claim always retains its
+            // reservation. If it is still active and authority is current,
+            // record explicit uncertainty; otherwise leave it fail-closed.
+            if(managedStore is not null&&managedClaim is not null)
+            {
+                try
+                {
+                    var unresolved=managedStore.Get(managedClaim.JobId);
+                    if(unresolved.State.Status is "running" or "cancel-requested")
+                        managedStore.ReportReview(managedClaim.JobId,managedClaim.ClaimId,managedClaim.WorkerId,"disconnected",DateTimeOffset.UtcNow);
+                }
+                catch{/* no repair, retry or release of existing durable state */}
+            }
             if (home != null)
                 WriteNew(Path.Combine(home, "receipt-roundtrip-failure.json"), ExecutionContract.Serialize(new {
                     passed = false, syntheticOnly = true, sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree,
-                    profile, checks, errorType = error.GetType().FullName, error = error.Message }));
+                    profile, checks, errorType = error.GetType().FullName, error = error.Message,
+                    childDiagnostics=managedDispatch?.Diagnostics??(error as ManagedDispatchLaunchException)?.Diagnostics }));
             Console.Error.WriteLine("FAIL isolated native receipt qualification: " + error.Message);
             return 1;
         }
