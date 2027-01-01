@@ -158,6 +158,34 @@ public static class AbandonedReviewedPpsRecoveryNativeTest
         Require(observedPhases.Contains("recovery-hash-before")&&observedPhases.Contains("verify-inventory")&&!observedPhases.Contains("recovery-hash-after"),
             "Expected actual independent source/output proof attempt and explicit no-DTS recovery refusal.");
         Require(Same(baseline,Inventory(source,state,stage,invocations))&&Same(originals,Inventory(source)),"Final generated source, genuine intent and retained partial changed.");
+        // This deliberately malformed structural envelope has no real output
+        // proof. Even a fresh wrapper digest cannot promote it to successful
+        // supervisor evidence, including attempts to forge checked identities.
+        var incomplete=new AbandonedReviewedPpsRecoveryEvidence(exact.Algorithm,D(exact),exact,invocationSha,commandSha,
+            exact.IntentSha256,proof.Core.Source,candidate,D(proof),proof,null!,null);
+        string[] approvals=[recoveryInvocationSha,D(exact),invocationSha,commandSha,D(proof),candidate.Sha256];
+        foreach(var invalid in new[]{
+            incomplete with{IntentSha256=new string('e',64)},
+            incomplete with{Review=exact with{IntentSha256=new string('e',64)}},
+            incomplete with{Source=proof.Core.Source with{Sha256=new string('e',64)}},
+            incomplete with{Candidate=candidate with{Observation=candidate.Observation with{Identity="forged-identity"}}},
+            incomplete with{FullDecodePerformed=false},incomplete with{TerminalReceiptEligible=true},
+            incomplete with{Executable=true},incomplete with{ArchiveEligible=true},incomplete})
+        {
+            var bytes=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(new {
+                algorithm=exact.Algorithm,sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,
+                invocationBytesSha256=Hash(recoveryPath),invocationSha256=recoveryInvocationSha,reviewSha256=D(exact),
+                historicalInvocationSha256=invocationSha,historicalCommandSha256=commandSha,
+                sourceProofSha256=D(proof),candidateSha256=candidate.Sha256,evidenceSha256=D(invalid),evidence=invalid,
+                terminalReceiptEligible=false,executable=false,archiveEligible=false}));
+            try{_=AbandonedRecoverySupervisor.ValidateActualEvidence(bytes,approved,approvals);
+                throw new InvalidOperationException("Forged or incomplete stdout unexpectedly accepted.");}
+            catch(IOException error) when(error.Message.Contains("Recovery supervisor refused",StringComparison.Ordinal)) {}
+        }
+        checks.Add("supervisor refuses freshly digested forged or incomplete typed output envelopes");
+        string pinTests=Directory.CreateDirectory(Path.Combine(home,"invented-supervisor-log-pinning")).FullName;
+        using(var pinScope=new Scope(pinTests)) AbandonedRecoverySupervisor.QualifyPinnedLogs(pinScope,checks.Add);
+        Require(Same(baseline,Inventory(source,state,stage,invocations)),"Supervisor refusal regressions changed genuine abandoned fixture.");
         string resultPath=Path.Combine(home,"abandoned-recovery-native-refusal-evidence.json");
         Write(resultPath,ExecutionContract.Serialize(new{passed=true,syntheticOnly=true,nativeRefusalOnly=true,
             nativeDtsPositiveQualified=false,recoveryEvidenceProduced=false,fullDecodePerformed=false,terminalReceiptEligible=false,executable=false,archiveEligible=false,

@@ -85,6 +85,93 @@ public static class AbandonedRecoverySupervisor
             False(value,"terminalReceiptEligible")&&False(value,"executable")&&False(value,"archiveEligible"),
             "exact approved recovery envelope and provenance differ");
     }
+    // The evidence is never authoritative outside this read-only verification
+    // contract. Re-validate all immutable typed bindings independently of the
+    // exit code, including the exact review, historical intent, source/output
+    // proofs and sole approved DTS normalization evidence.
+    internal static string ValidateActualEvidence(byte[] bytes,JsonElement preview,string[] approvals)
+    {
+        using var result=JsonDocument.Parse(bytes,new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=64});
+        var root=result.RootElement;MatchApproval(root,approvals);
+        Require(Text(root,"invocationBytesSha256")==Text(preview,"invocationBytesSha256"),"child invocation bytes differ");
+        var proof=root.GetProperty("evidence");string evidenceSha=Text(root,"evidenceSha256");
+        ExecutionContract.Hash(evidenceSha);
+        var strict=new JsonSerializerOptions(ExecutionContract.Json){
+            PropertyNameCaseInsensitive=false,UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+            AllowDuplicateProperties=false,MaxDepth=64};
+        var typed=proof.Deserialize<AbandonedReviewedPpsRecoveryEvidence>(strict)
+            ??throw new IOException("Missing native full proof.");
+        var reviewed=preview.GetProperty("review").Deserialize<AbandonedReviewedPpsRecoveryReview>(strict)
+            ??throw new IOException("Missing exact approved review.");
+        var historical=reviewed.HistoricalCommand;
+        var source=historical.SourceReview.Review.Source;var candidate=reviewed.Candidate;
+        string D<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
+        Require(ExecutionContract.Serialize(typed)==proof.GetRawText()&&D(typed)==evidenceSha&&
+            typed.Algorithm==WindowsHevcUnspecifiedOutputInspector.AbandonedRecoveryAlgorithm&&
+            typed.ReviewSha256==approvals[1]&&D(typed.Review)==approvals[1]&&D(reviewed)==approvals[1]&&
+            ExecutionContract.Serialize(typed.Review)==ExecutionContract.Serialize(reviewed)&&
+            reviewed.Algorithm==WindowsHevcUnspecifiedOutputInspector.AbandonedRecoveryAlgorithm&&
+            typed.HistoricalInvocationSha256==approvals[2]&&reviewed.HistoricalInvocationSha256==approvals[2]&&
+            typed.HistoricalCommandSha256==approvals[3]&&reviewed.HistoricalCommandSha256==approvals[3]&&D(historical)==approvals[3]&&
+            typed.IntentSha256==reviewed.IntentSha256&&typed.IntentSha256==approvals[3]&&
+            historical.DtsDurationPolicy==ReviewedPpsCandidateContract.DtsDurationPolicy&&
+            historical.SourceProofSha256==approvals[4]&&reviewed.SourceProofSha256==approvals[4]&&
+            typed.SourceProofSha256==approvals[4]&&typed.Source==source&&typed.Candidate==candidate&&candidate.Sha256==approvals[5]&&
+            candidate.RootId==historical.TargetRootId&&candidate.RelativePath==ReviewedPpsCandidateContract.Destination(historical)+".partial"&&
+            typed.FullDecodePerformed&&!typed.TerminalReceiptEligible&&!typed.Executable&&!typed.ArchiveEligible,
+            "actual child review, command, intent, source/candidate or disposition differs");
+        var sp=typed.SourceProof;var op=typed.OutputProof;
+        Require(sp is not null&&sp.Core is not null&&D(sp)==approvals[4]&&
+            sp.Algorithm==ReviewedPpsCandidateContract.SourceAlgorithm&&sp.ReviewSha256==D(historical.SourceReview)&&sp.Core.Source==source&&
+            sp.Core.FfmpegSha256==NativeMediaProcessor.FfmpegSha256&&sp.Core.FfprobeSha256==NativeMediaProcessor.FfprobeSha256&&
+            !sp.Executable&&!sp.ArchiveEligible&&op is not null&&op.Core is not null&&
+            op.Algorithm=="hevc-unspecified-colour-reviewed-pps-output-proof-v2"&&op.Core.Algorithm==op.Algorithm&&
+            op.Core.FfmpegSha256==sp.Core.FfmpegSha256&&op.Core.FfprobeSha256==sp.Core.FfprobeSha256&&
+            !op.Executable&&!op.ArchiveEligible&&!op.Core.Executable&&!op.Core.ArchiveEligible&&
+            op.SourceProofSha256==approvals[4]&&op.Core.SourceProofSha256==approvals[4]&&op.Core.Source==source&&op.Core.Candidate==candidate&&
+            op.ReviewSha256==D(new HevcUnspecifiedOutputReview(historical.SourceReview.Review,approvals[4],candidate))&&
+            op.Core.ReviewSha256==op.ReviewSha256&&op.Core.Bitstream is not null&&op.Core.Bitstream.ColourTripletEvidence=="explicit-unspecified"&&
+            typed.DtsNormalizationSha256 is not null&&op.DtsNormalizationSha256==typed.DtsNormalizationSha256&&
+            op.DtsNormalization is not null&&D(op.DtsNormalization)==typed.DtsNormalizationSha256,
+            "actual child source/output proof or normalized DTS binding differs");
+        var dts=op.DtsNormalization;
+        Require(dts.Algorithm==ReviewedPpsCandidateContract.DtsDurationPolicy&&!dts.Executable&&!dts.ArchiveEligible&&
+            dts.Source==source&&dts.Candidate==candidate&&dts.Review is not null&&dts.Review.Source==source&&dts.Review.Candidate==candidate&&
+            dts.Review.Policy==historical.DtsDurationPolicy&&dts.Review.SourceProofSha256==approvals[4]&&
+            dts.Review.FfmpegSha256==sp.Core.FfmpegSha256&&dts.Review.FfprobeSha256==sp.Core.FfprobeSha256&&D(dts.Review)==dts.ReviewSha256,
+            "actual child DTS normalization source, candidate, review or policy differs");
+        return evidenceSha;
+    }
+
+    // Invented-only qualification helper uses the identical pinned logging
+    // creation path and verifies an attempted overwrite/rename is refused.
+    internal static void QualifyPinnedLogs(Scope fresh,Action<string> check)
+    {
+        using var stdout=Log(fresh,"stdout.json");using var stderr=Log(fresh,"stderr.log");
+        var outInitial=WindowsPublication.Observe(stdout,true);var errInitial=WindowsPublication.Observe(stderr,true);
+        byte[] a=Encoding.UTF8.GetBytes("invented stdout"),b=Encoding.UTF8.GetBytes("invented stderr");
+        stdout.Write(a);stderr.Write(b);stdout.Flush(true);stderr.Flush(true);
+        var o=WindowsPublication.Observe(stdout,true);var e=WindowsPublication.Observe(stderr,true);
+        Require(o.Identity==outInitial.Identity&&e.Identity==errInitial.Identity,"log identity differs");
+        void Refused(Action attempt)
+        {
+            try{attempt();}
+            catch(IOException){return;}
+            catch(UnauthorizedAccessException){return;}
+            throw new IOException("Pinned log replacement unexpectedly succeeded.");
+        }
+        foreach(string name in new[]{"stdout.json","stderr.log"})
+        {
+            string path=fresh.Resolve(name);
+            Refused(()=>File.Move(path,path+".changed"));
+            Refused(()=>{using var F=new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);});
+        }
+        Require(Read(stdout,1024).AsSpan().SequenceEqual(a)&&Read(stderr,1024).AsSpan().SequenceEqual(b)&&
+            Hash(stdout)==HashBytes(a)&&Hash(stderr)==HashBytes(b)&&WindowsPublication.Observe(stdout,true)==o&&WindowsPublication.Observe(stderr,true)==e,
+            "pinned log bytes or observed identity changed");
+        check("actual supervisor logs exclude replacement/write through validation and hashing");
+    }
+
     public static string Run(string packageRoot,string invocationPath,string evidenceDirectory,string approvedManifestSha256,
         string approvedInvocationSha256,string approvedReviewSha256,string approvedHistoricalInvocationSha256,
         string approvedHistoricalCommandSha256,string approvedSourceProofSha256,string approvedCandidateSha256)
@@ -166,6 +253,7 @@ public static class AbandonedRecoverySupervisor
             // The launch marker is written before spawning. A missing exit
             // marker, even if logs look promising, is not successful proof.
             using var stdout=Log(evidence,"stdout.json");using var stderr=Log(evidence,"stderr.log");
+            var initialOut=WindowsPublication.Observe(stdout,true);var initialErr=WindowsPublication.Observe(stderr,true);
             WriteNew(evidence,"launch.json",new{algorithm=Algorithm,startedUtc=DateTimeOffset.UtcNow,
                 sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,manifestSha256=manifestSha,
                 invocationBytesSha256=rawSha,invocationSha256=approvals[0],reviewSha256=approvals[1],
@@ -202,24 +290,13 @@ public static class AbandonedRecoverySupervisor
                         CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
                 await Task.WhenAll(outPump,errPump,wait).WaitAsync(deadline.Token);
                 exitCode=child.ExitCode;category=exitCode==0?"evidence-refused":"child-refused";
-                stdout.Flush(true);stderr.Flush(true);stdout.Dispose();stderr.Dispose();
+                stdout.Flush(true);stderr.Flush(true);
                 CheckPins();
                 if(exitCode==0)
                 {
-                    using var data=evidence.Read("stdout.json");using var result=JsonDocument.Parse(Read(data,(int)MaxStdout),new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=64});
-                    var root=result.RootElement;MatchApproval(root,approvals);
-                    var proof=root.GetProperty("evidence");evidenceSha=Text(root,"evidenceSha256");
-                    ExecutionContract.Hash(evidenceSha);
-                    var typed=proof.Deserialize<AbandonedReviewedPpsRecoveryEvidence>(ExecutionContract.Json)
-                        ??throw new IOException("Missing native full proof.");
-                    Require(NativeReceiptRoundtrip.Digest(typed)==evidenceSha&&
-                        typed.Algorithm==WindowsHevcUnspecifiedOutputInspector.AbandonedRecoveryAlgorithm&&typed.ReviewSha256==approvals[1]&&
-                        typed.HistoricalInvocationSha256==approvals[2]&&typed.HistoricalCommandSha256==approvals[3]&&
-                        typed.SourceProofSha256==approvals[4]&&typed.Candidate.Sha256==approvals[5]&&
-                        typed.FullDecodePerformed&&!typed.TerminalReceiptEligible&&!typed.Executable&&!typed.ArchiveEligible&&
-                        typed.DtsNormalizationSha256 is not null&&typed.OutputProof.DtsNormalizationSha256==typed.DtsNormalizationSha256&&
-                        typed.OutputProof.DtsNormalization is not null&&NativeReceiptRoundtrip.Digest(typed.OutputProof.DtsNormalization)==typed.DtsNormalizationSha256,
-                        "actual child full read-only evidence differs");
+                    // All child pumps are drained and the original log handles
+                    // still deny write/delete. Parse these very same bytes.
+                    evidenceSha=ValidateActualEvidence(Read(stdout,(int)MaxStdout),p,approvals);
                     completed=true;category="readonly-proof-observed";
                 }
             }
@@ -236,17 +313,39 @@ public static class AbandonedRecoverySupervisor
                 if(!child.HasExited){try{child.Kill(entireProcessTree:true);}catch(InvalidOperationException){}}
                 deadline.Cancel();
                 try{await Task.WhenAll(outPump,errPump).WaitAsync(TimeSpan.FromSeconds(10));}catch{}
-                stdout.Dispose();stderr.Dispose();
+                // Keep the original read/write log handles held through final
+                // parse, hash and atomic exit marker. Never reopen either path.
             }
-            // No exit marker without actual observed child exit; log bytes
-            // may be partial after refusal, never a signed or worker receipt.
-            Require(exitCode is not null&&child.HasExited,"child exit remains unknown");
-            using var finalOut=evidence.Read("stdout.json");using var finalErr=evidence.Read("stderr.log");
+            // No exit marker without actual observed child exit and stopped
+            // pumps; partial refusal logs are not a signed or worker receipt.
+            Require(exitCode is not null&&child.HasExited&&outPump.IsCompleted&&errPump.IsCompleted,
+                "child exit or log drain remains unknown");
+            stdout.Flush(true);stderr.Flush(true);
+            var finalOut=WindowsPublication.Observe(stdout,true);var finalErr=WindowsPublication.Observe(stderr,true);
+            Require(finalOut.Identity==initialOut.Identity&&finalErr.Identity==initialErr.Identity&&
+                finalOut.Bytes==stdout.Length&&finalErr.Bytes==stderr.Length&&finalOut.Bytes<=MaxStdout&&finalErr.Bytes<=MaxStderr,
+                "original log identity or byte bound differs");
+            string finalOutSha=Hash(stdout),finalErrSha=Hash(stderr);
+            void CheckFinalLogs()
+            {
+                Require(WindowsPublication.Observe(stdout,true)==finalOut&&WindowsPublication.Observe(stderr,true)==finalErr&&
+                    Hash(stdout)==finalOutSha&&Hash(stderr)==finalErrSha,"original pinned log bytes or observation changed");
+            }
+            if(completed)
+            {
+                // Revalidate the exact same pinned bytes used for the marker.
+                Require(ValidateActualEvidence(Read(stdout,(int)MaxStdout),p,approvals)==evidenceSha,"pinned result evidence changed");
+                CheckPins();
+            }
+            CheckFinalLogs();
             var receipt=new{algorithm=Algorithm,completed,category,observedExitCode=exitCode,observedUtc=DateTimeOffset.UtcNow,
                 childProcessId=child.Id,invocationSha256=approvals[0],reviewSha256=approvals[1],
-                stdoutBytes=finalOut.Length,stdoutSha256=Hash(finalOut),stderrBytes=finalErr.Length,stderrSha256=Hash(finalErr),
+                stdoutBytes=finalOut.Bytes,stdoutSha256=finalOutSha,stderrBytes=finalErr.Bytes,stderrSha256=finalErrSha,
                 recoveryEvidenceSha256=completed?evidenceSha:null,terminalReceiptEligible=false,executable=false,archiveEligible=false};
             WriteNew(evidence,"exit.json",receipt);
+            // Both logs remain pinned until after atomically publishing this
+            // marker; a later external edit can only invalidate its hashes.
+            CheckFinalLogs();
             return ExecutionContract.Serialize(receipt);
         }
         finally{foreach(var pin in pins)pin.File.Dispose();}
