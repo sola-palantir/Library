@@ -116,6 +116,19 @@ internal static class ReviewedPpsCandidatePolicy
             command.SourceProofSha256, candidate, result.OutputProof);
         if (result.OutputProof.Core.Bitstream.ColourTripletEvidence != "explicit-unspecified")
             throw new IOException("Candidate encoder must produce explicit code-2 unknown colour triplet.");
+        CheckProfileTiming(command.Profile, result.OutputProof.Core.Bitstream);
+    }
+
+    // Candidate-specific qualification is narrower than generic syntax proof.
+    // The pinned x265 profile must not introduce HRD timing; the independently
+    // observed pinned NVENC output emits one 16/6-bit timing payload per picture.
+    internal static void CheckProfileTiming(string profile, HevcBitstreamProof bits)
+    {
+        if (profile == Cpu && bits.PictureTimingSeiPayloads == 0 &&
+            bits.PictureTimingAuCpbDelayBits == 0 && bits.PictureTimingDpbOutputDelayBits == 0) return;
+        if (profile == Gpu && bits.Pictures > 0 && bits.PictureTimingSeiPayloads == bits.Pictures &&
+            bits.Sei == bits.Pictures && bits.PictureTimingAuCpbDelayBits == 16 && bits.PictureTimingDpbOutputDelayBits == 6) return;
+        throw new IOException("Encoder timing syntax differs from the exact qualified candidate profile.");
     }
 
     // Global exclusive media-worker lease prevents concurrent work; durable

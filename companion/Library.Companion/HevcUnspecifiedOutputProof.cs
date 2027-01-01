@@ -134,6 +134,13 @@ internal static class HevcUnspecifiedOutputPolicy
             container.VideoPayloadBytes != packets.Bytes || container.VideoPayloadSha256 != packets.PayloadSha256 ||
             container.NonConfigNals <= 0 || container.NonConfigNals != bits.NonConfigNals ||
             container.NonConfigNalSha256 != bits.NonConfigNalSha256 ||
+            bits.Sei < 0 || container.SeiNals != bits.Sei || bits.NonConfigNals < bits.Pictures ||
+            bits.Sei > bits.NonConfigNals - bits.Pictures ||
+            container.PictureTimingSeiPayloads != bits.PictureTimingSeiPayloads ||
+            (bits.PictureTimingSeiPayloads == 0
+                ? bits.PictureTimingAuCpbDelayBits != 0 || bits.PictureTimingDpbOutputDelayBits != 0
+                : bits.PictureTimingSeiPayloads != bits.Pictures || bits.Sei != bits.Pictures ||
+                    bits.PictureTimingAuCpbDelayBits is < 1 or > 32 || bits.PictureTimingDpbOutputDelayBits is < 1 or > 32) ||
             !copied.SequenceEqual(source.CopiedPackets))
             throw new IOException("HEVC output does not preserve complete source frame/timeline/track and limited-unspecified semantics.");
         foreach (var hash in new[] { container.CodecPrivateSha256, container.MetadataSha256, container.VpsSha256,
@@ -295,7 +302,7 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
         if (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256)
             throw new IOException("Pinned output verification tools required.");
         phase?.Invoke("verify-inventory");
-        var container = MatroskaUnspecifiedColourInspector.InspectHevc(candidate, ct);
+        var (container, baselineVps, baselineSps, baselinePps) = MatroskaUnspecifiedColourInspector.InspectHevcWithConfig(candidate, ct);
         async Task Probe(FileStream file, string[] args, Stream sink, long bound)
         {
             var result = await NativeProcess.RunFullTitle(tools.Resolve("bin/ffprobe.exe"), ["-v", "error", "-max_alloc", "67108864",
@@ -315,7 +322,7 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
         var chapterSha = HevcUnspecifiedOutputPolicy.ValidateInventory(proof, sourceProbe, outputProbe, container, out var video);
         var index = video.GetProperty("index").GetInt32();
         HevcBitstreamProof bits;
-        using (var scanner = new HevcUnspecifiedColourScanner(review.Candidate.Observation.Bytes))
+        using (var scanner = new HevcUnspecifiedColourScanner(review.Candidate.Observation.Bytes, baselineVps, baselineSps, baselinePps))
         {
             var result = await NativeProcess.RunHevcUnspecifiedProof(tools.Resolve("bin/ffmpeg.exe"), candidate, scanner, review.Candidate.Observation.Bytes, ct);
             if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.Stderr))

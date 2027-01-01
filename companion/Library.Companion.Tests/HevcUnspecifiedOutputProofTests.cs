@@ -112,6 +112,42 @@ public sealed class HevcUnspecifiedOutputProofTests
     }
 
     [Fact]
+    public void DeclaredTimingProofRequiresIndependentExactSeiCountsAndCompletePictureAssociation()
+    {
+        var source = Source(Probe(false)); var candidate = Candidate();
+        var container = Container() with { NonConfigNals = 48, SeiNals = 24, PictureTimingSeiPayloads = 24 };
+        var bits = Bits() with { Nals = 51, NonConfigNals = 48, Sei = 24, PictureTimingSeiPayloads = 24,
+            PictureTimingAuCpbDelayBits = 16, PictureTimingDpbOutputDelayBits = 6 };
+        var packets = new AvcVideoPacketProof(24,1000,H('a'),H('2'));
+        var frames = new AvcFrameProof(24,H('b'),source.Frames.SemanticSha256);
+        void Match(HevcMatroskaColourProof c, HevcBitstreamProof b) =>
+            HevcUnspecifiedOutputPolicy.Match(source,candidate,c,b,packets,frames,source.CopiedPackets);
+        Match(container,bits);
+        Assert.Throws<IOException>(()=>Match(container with { SeiNals=23 },bits));
+        Assert.Throws<IOException>(()=>Match(container with { PictureTimingSeiPayloads=23 },bits));
+        Assert.Throws<IOException>(()=>Match(container,bits with { PictureTimingAuCpbDelayBits=0 }));
+        Assert.Throws<IOException>(()=>Match(container,bits with { PictureTimingDpbOutputDelayBits=33 }));
+        Assert.Throws<IOException>(()=>Match(container with { PictureTimingSeiPayloads=23 },bits with { PictureTimingSeiPayloads=23 }));
+        Assert.Throws<IOException>(()=>Match(container with { SeiNals=25, NonConfigNals=49 },bits with { Sei=25, NonConfigNals=49, Nals=52 }));
+        Assert.Throws<IOException>(()=>Match(Container(),Bits() with { PictureTimingAuCpbDelayBits=16 }));
+    }
+
+    [Fact]
+    public void ExactCandidateProfilesRefuseDifferentEncoderTiming()
+    {
+        var cpu=Bits();
+        var gpu=cpu with { Sei=24, PictureTimingSeiPayloads=24, PictureTimingAuCpbDelayBits=16, PictureTimingDpbOutputDelayBits=6 };
+        ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Cpu,cpu);
+        ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu);
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Cpu,gpu));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,cpu));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { PictureTimingAuCpbDelayBits=15 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { PictureTimingDpbOutputDelayBits=7 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { PictureTimingSeiPayloads=23 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { Sei=25 }));
+    }
+
+    [Fact]
     public void ReviewedPpsReceiptBindsFullSourceProofAndDistinctNonArchiveOutput()
     {
         var sourceReview = new AvcReviewedPpsSourceReview(Review(), AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);

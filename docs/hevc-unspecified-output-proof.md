@@ -52,3 +52,23 @@ SEI, multi-layer/temporal encodes and unqualified GPU output remain refused.
 The exact future worker, resource controls/publication/recovery, encoder profile,
 and actual source-specific qualification require separate gates. No real source
 may be encoded using this verifier.
+
+### Narrow generated HEVC HRD picture timing
+
+The exact pinned NVENC synthetic output includes a prefix picture-timing SEI
+(type 1) before each VCL picture, with VUI NAL HRD declared. The initial prefix
+can arrive before `hevc_mp4toannexb` injects the hvcC parameter sets. The independent
+direct Matroska scanner returns the exact bounded hvcC VPS/SPS/PPS bytes; the
+Annex-B parser validates these before any prefix interpretation and still
+requires actual byte-identical in-band VPS/SPS/PPS evidence. No arbitrary
+unbound timing payload or omitted configuration is accepted.
+
+Only the bounded, single-layer, NAL-only, no-sub-picture HRD syntax is admitted;
+frame/field information, clock/timecode, DU complexity, VCL HRD and opaque or
+HDR SEI remain refused. Every timing payload must use exactly its declared
+removal/output-delay field widths and legal terminating alignment, be prefix
+only, and associate exactly once with the next picture. Direct container
+payload boundary parsing counts SEI NALs/type-1 payloads independently; exact
+nonconfiguration NAL sequence hashes and both counts must match the full
+Annex-B syntax proof. The existing bounded non-HRD SEI types remain unchanged.
+This establishes syntax and association, not a general HRD buffer-model proof.

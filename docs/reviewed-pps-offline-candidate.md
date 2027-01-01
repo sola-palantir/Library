@@ -54,3 +54,16 @@ means candidate-ready only after verified publication and completion record.
 Queued controls are not changed. Real user media execution and any production
 enablement require separate approval and qualification of the exact worker,
 source and encoder combination; Windows invented CPU and GPU gates are distinct.
+
+### Generated NVENC timing metadata
+
+Native invented NVENC output emits a regular prefix picture-timing SEI even
+with extra and unregistered SEI disabled. The independent output verifier
+requires the declared narrow HEVC NAL-only HRD syntax, exact hvcC parameter
+sets, exact payload/field widths and one prefix timing payload per picture.
+Direct container and full Annex-B SEI counts and byte digests must agree.
+The immutable GPU profile additionally requires the observed 16-bit AU CPB and
+6-bit DPB delays and exactly one timing payload/SEI NAL per picture; CPU
+requires no such timing. No metadata is stripped as a workaround; HDR, timecode, unsupported SEI and
+unqualified syntax still refuse. Exact native GPU qualification must pass the
+same output checks as CPU.
