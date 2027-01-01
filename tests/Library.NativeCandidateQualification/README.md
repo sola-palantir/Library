@@ -155,6 +155,17 @@ source-specific approval. Existing v1 and default v2 calls remain strict.
 The returned v2 proof includes the two independently matching clock semantic
 digests/counts and decoded clock count, without creating an output file.
 
+A packaged, separately runnable invented-only fixture is available through
+run-avc-reviewed-pps-proof.ps1 -OptionalEditorialClock (same TestParent
+and ToolsRoot arguments; mutually exclusive with InitialVariant). The
+package contains a fixed compressed generated AVC clip, not any user source.
+The harness verifies its exact committed compressed and expanded SHA-256
+before creating a fresh isolated copy, checks strict v1 and default v2
+refusals plus wrong approval/source identity, then requires the affirmative
+read-only proof's exact 48-picture independent clock digest, decoder count
+and unchanged source bytes. No candidate encode is performed.
+
+
 ### Protected offline reviewed-PPS candidate worker (invented only)
 
 Run CPU and GPU **separately** with the exact verified artifact, locally pinned

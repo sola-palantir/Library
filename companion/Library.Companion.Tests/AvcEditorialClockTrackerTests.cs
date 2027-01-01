@@ -103,6 +103,7 @@ public sealed class AvcEditorialClockTrackerTests
         scanner.Write(annex);
         var bitstream=scanner.Complete();
         Assert.Equal(48,direct.Clock.Clocks);
+        Assert.Equal("0c5cfcaa9246a10fd25910bedf97df59ec951d2f147391a9a9d023772de45919",direct.Clock.SemanticSha256);
         Assert.Equal(direct.Clock,scanner.GetEditorialClockEvidence());
         Assert.Equal(direct.PpsEvidence,scanner.GetReviewedPpsEvidence());
         Assert.Equal(direct.Container.NonConfigNalSha256,bitstream.NonConfigNalSha256);

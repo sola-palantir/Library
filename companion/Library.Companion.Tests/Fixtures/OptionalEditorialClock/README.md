@@ -11,7 +11,8 @@ clock in every picture-timing SEI, retaining original CPB/DPB fields.
 The fixture uses odd positive and negative offsets, signed 24-bit extrema,
 day rollover from 23:59:59:20 and an editorial jump. Its clock order follows
 presentation timestamps, not coded-picture order. A rebuilt finite Matroska
-contains the same invented packet timestamps and nonvideo payloads; obsolete
+contains the same invented packet timestamps and nonvideo payloads and its
+exact 2002ms duration; obsolete
 streamed seek metadata is omitted.
 
 The H264 file is an independent FFmpeg stream-copy extraction with the
@@ -22,8 +23,11 @@ proof, and complete decoder count; it does not preserve or re-emit clocks.
 
 Uncompressed SHA-256 (recorded when generated in isolated cloud scratch):
 
-- invented.mkv: 1932d3ae6917478b702782d44657b3557b410796eff62c52df23c48107d8f098
+- invented.mkv: 8b2d06908f0c698727b5c7487d4a3a930af797cad8dab69573babd45d27db915
 - invented.h264: 2ad8606174e7d3cd0118bdee086e2a92dc21d480c22e365e3c6bbb97409d8f2f
 - invented-frames.txt: bb0626394b22b09dddaaf81e96f327dd9e0d9c0b80e7510df1f66e64c5994869
 
 The underlying video/audio/subtitle material is entirely generated test content.
+
+The independent coded-picture semantic digest from the FFmpeg bitstream trace is
+0c5cfcaa9246a10fd25910bedf97df59ec951d2f147391a9a9d023772de45919.
