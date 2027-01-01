@@ -468,3 +468,32 @@ failure retains all evidence and does not automatically retry. Never supply
 a real title path, application data directory, Plex directory or production
 state root. The package optionally includes source under
 `receipt-roundtrip-source/`; it is not a separate production installer.
+
+### Explicit isolated terminal qualification mode
+
+```powershell
+.\receipt-roundtrip\NativeReceiptQualification.exe 'C:\Qualified-Synthetic-Receipt-Scratch' 'C:\Pinned-Native-Media-Tools' CPU TERMINAL
+```
+
+Use `GPU TERMINAL` for the same isolated generated NVENC case. The fourth
+argument is mandatory to opt into candidate-only terminal qualification; the
+legacy invocation above still uses quarantine and retains the active slot.
+This explicit mode creates separate sibling controller SQLite and admin
+witness directories in the invented fixture folder, provisions exact fixture
+pairing and authorization digests, and uses an ephemeral native signer whose
+private key is never exported. It accepts the full read-only reverified signed
+receipt only after all exact binding checks, records `candidate-completed`
+with both archive/execute flags false, and releases only the singleton active
+slot. Source, copy, physical file, job, approval and staging reservations stay
+permanent. The harness verifies persisted exact signed receipt bytes/digest and
+external witness across reopen, refuses a replay and duplicate source admission,
+and claims a second independently observed invented source with fresh exact
+reviewed PPS proof, without starting a second encode. The first source,
+candidate and journals must remain byte-for-byte unchanged.
+
+This is an isolated qualification fixture, not production authentication,
+installed-worker key custody, an archive result, a scheduler, an HTTP/API route,
+or permission to use actual library media. The external witness deliberately
+fails closed on interrupted/rollback state and is not a backup or recovery
+mechanism. Keep all generated evidence, controller state and separate witness;
+never retry by resetting a real queue or replacing witness state.

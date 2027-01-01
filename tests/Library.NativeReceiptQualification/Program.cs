@@ -13,7 +13,7 @@ using Microsoft.Data.Sqlite;
 // Invented-only, no listener, no server process or production registration.
 // The single local process holds an ephemeral signing key and an isolated
 // queue. The real Windows worker must create and independently reverify the
-// complete candidate before the signed receipt is quarantined.
+// complete candidate before signed receipt quarantine or explicitly paired candidate-only completion.
 internal static class NativeReceiptQualification
 {
     private const string InvocationAlgorithm = "reviewed-pps-local-full-title-invocation-v1";
@@ -96,25 +96,57 @@ internal static class NativeReceiptQualification
             Console.WriteLine($"Observed {progress.Phase}: {progress.CompletedMilestones}/{progress.TotalMilestones}");
         }
     }
-    private static void AssertSlot(string database, string job)
+    private static void AssertSlot(string database, string? job)
     {
         var cs = new SqliteConnectionStringBuilder { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Pooling = false };
         using var connection = new SqliteConnection(cs.ConnectionString); connection.Open();
         using var query = connection.CreateCommand();
         query.CommandText = "SELECT job_id FROM active_slot WHERE slot=1";
-        Require(query.ExecuteScalar() is string id && id == job, "Active slot must remain reserved by quarantined claim.");
+        var active = query.ExecuteScalar();
+        Require(job is null ? active is null : active is string id && id == job,
+            "Active queue slot does not match exact expected claim/absence.");
+    }
+
+    private static void AssertPermanentReservations(string database, ReviewedPpsCandidateCommand command, NativeCandidateApproval approval)
+    {
+        var cs = new SqliteConnectionStringBuilder { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Pooling = false };
+        using var connection = new SqliteConnection(cs.ConnectionString); connection.Open();
+        using var query = connection.CreateCommand();
+        query.CommandText = "SELECT key FROM source_reservations WHERE job_id=$job";
+        query.Parameters.AddWithValue("$job", command.JobId);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        using (var rows = query.ExecuteReader()) while (rows.Read()) keys.Add(rows.GetString(0));
+        Require(keys.SetEquals(NativeCandidateSupervision.SourceReservationKeys(command)), "Permanent source reservations changed.");
+        query.CommandText = "SELECT approval_id,stage_key,status FROM jobs WHERE id=$job";
+        using var row = query.ExecuteReader();
+        Require(row.Read() && row.GetString(0) == approval.ApprovalId && !string.IsNullOrWhiteSpace(row.GetString(1)) &&
+            row.GetString(2) == "candidate-completed" && !row.Read(), "Permanent completed job/approval/stage reservation changed.");
+    }
+
+    private static void AssertExactTerminalReceipt(string database, string job, string session, string json, string signedSha256)
+    {
+        var cs = new SqliteConnectionStringBuilder { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Pooling = false };
+        using var connection = new SqliteConnection(cs.ConnectionString); connection.Open();
+        using var query = connection.CreateCommand();
+        query.CommandText = "SELECT session_id,signed_sha256,receipt_json FROM terminal_receipts WHERE job_id=$job";
+        query.Parameters.AddWithValue("$job", job);
+        using var row = query.ExecuteReader();
+        Require(row.Read() && row.GetString(0) == session && row.GetString(1) == signedSha256 &&
+            row.GetString(2) == json && !row.Read(), "Exact signed terminal receipt bytes/digest did not persist.");
     }
 
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length is not (2 or 3) || args.Length == 3 && args[2] is not ("CPU" or "GPU"))
+        if (args.Length is < 2 or > 4 || args.Length >= 3 && args[2] is not ("CPU" or "GPU") ||
+            args.Length == 4 && args[3] != "TERMINAL")
         {
-            Console.Error.WriteLine("Usage: NativeReceiptQualification <isolated NTFS test parent> <pinned native tools root> [CPU|GPU]");
+            Console.Error.WriteLine("Usage: NativeReceiptQualification <isolated NTFS test parent> <pinned native tools root> [CPU|GPU] [TERMINAL]");
             return 2;
         }
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException("Windows x64 only.");
         string parent = Absolute(args[0]), tools = Absolute(args[1]);
-        string label = args.Length == 3 ? args[2] : "CPU";
+        string label = args.Length >= 3 ? args[2] : "CPU";
+        bool terminal = args.Length == 4;
         string profile = label == "CPU" ? ReviewedPpsCandidateContract.Cpu : ReviewedPpsCandidateContract.Gpu;
         using var parentScope = new Scope(parent);
         using var toolScope = new Scope(tools);
@@ -145,7 +177,16 @@ internal static class NativeReceiptQualification
                 proof.Core.Source.RootId == "source" && proof.Core.Source.Sha256 == Hash(fixture) && proof.Core.Frames.Count == 48 &&
                 proof.ContainerPps.VariantCount == 2 && proof.ContainerPps == proof.AnnexBPps && !proof.ArchiveEligible && !proof.Executable,
                 "Exact freshly generated dynamic PPS proof required.");
+            string nextPath = Path.Combine(source, "invented-next.mkv");
+            if (terminal)
+            {
+                using var fixtureScope = new Scope(source);
+                using var read = fixtureScope.Read("invented.mkv");
+                using var copy = new FileStream(nextPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                await read.CopyToAsync(copy, ct); copy.Flush(true);
+            }
             var sourceFiles = Files(source);
+            Require(!terminal || sourceFiles.ContainsKey("invented-next.mkv"), "Second source must be inside original paired root before baseline.");
             var review = new AvcUnspecifiedSourceReview(proof.Core.Source, 1, 1, ["eng"], [new(1,"eng","main"),new(2,"eng","subtitle")], true);
             var reviewV2 = new AvcReviewedPpsSourceReview(review, ReviewedPpsCandidateContract.SourceAlgorithm);
             Require(Digest(reviewV2) == proof.ReviewSha256, "Generated exact source review changed.");
@@ -168,12 +209,33 @@ internal static class NativeReceiptQualification
             // Exact generated command admission, no real grant issuer or
             // installed-worker registration. Trusted fixture controller only.
             string database = Path.Combine(home, "receipt-queue.sqlite");
-            var store = NativeCandidateQueueStore.Create(database);
+            string? witness = null;
+            using var signer = terminal ? new NativeReceiptQualificationSigner() : null;
+            if (terminal)
+            {
+                // External admin witness is in its own dedicated sibling
+                // directory, not within SQLite/controller state or worker roots.
+                var queueDirectory = Directory.CreateDirectory(Path.Combine(home, "receipt-controller-state")).FullName;
+                var witnessDirectory = Directory.CreateDirectory(Path.Combine(home, "receipt-admin-witness")).FullName;
+                database = Path.Combine(queueDirectory, "queue.sqlite");
+                witness = Path.Combine(witnessDirectory, "witness.json");
+                Require(!Overlaps(queueDirectory, witnessDirectory), "Admin witness must be outside queue state.");
+            }
+            var store = terminal ? NativeCandidateQueueStore.CreateTerminalQualification(database, witness!) :
+                NativeCandidateQueueStore.Create(database);
             string instance = store.InstanceId;
             var capability = new NativeCandidateCapability(1, Id(), QualificationProvenance.Commit,
                 NativeCandidateSupervision.FfmpegSha256, NativeCandidateSupervision.FfprobeSha256, [profile],
                 [new("source", NativeCandidateSupervision.SourceRole), new("stage", NativeCandidateSupervision.StageRole)]);
             var now = DateTimeOffset.UtcNow;
+            NativeCandidateTerminalPairing? pairing = null;
+            if (terminal)
+            {
+                pairing = new NativeCandidateTerminalPairing(1, Id(), instance, capability, QualificationProvenance.Tree,
+                    "source", "stage", Convert.ToBase64String(signer!.PublicKeySpki), now, now.AddHours(1));
+                store.ProvisionTerminalPairing(pairing, Digest(pairing), now);
+                checks.Add("explicit fixture admin pairing binds exact queue, installation tree, worker capability, roots and inaccessible signer key");
+            }
             var grant = new NativeCandidateGrant(1, Id(), capability.WorkerId, Digest(capability), "source", "stage", now, now.AddHours(1));
             var approval = new NativeCandidateApproval(1, Id(), grant.GrantId, commandSha256, command.SourceProofSha256,
                 NativeCandidateSupervision.HdrAbsent, NativeCandidateSupervision.NativeEvidence, now, now.AddHours(1), Digest(grant));
@@ -207,13 +269,45 @@ internal static class NativeReceiptQualification
                 journalFiles.ContainsKey(prefix + ".candidate-validated.json") &&
                 journalFiles.ContainsKey(prefix + ".candidate-completed.json") && stagedFiles.Count == 1,
                 "Actual native journal intent/validated/completed files required.");
-            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            using var session = NativeReceiptLocalSession.Create(store, binding, invocationSha256, key.ExportSubjectPublicKeyInfo(), DateTimeOffset.UtcNow);
-            var challenge = session.Challenge;
+            using var key = terminal ? null : ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var session = terminal ? null : NativeReceiptLocalSession.Create(store, binding, invocationSha256,
+                key!.ExportSubjectPublicKeyInfo(), DateTimeOffset.UtcNow);
+            NativeReceiptChallenge challenge;
+            string? authorizationSha256 = null;
+            if (terminal)
+            {
+                now = DateTimeOffset.UtcNow;
+                var authorization = new NativeCandidateTerminalAuthorization(1, Id(), Digest(pairing!), binding,
+                    invocationSha256, now, now.AddMinutes(5));
+                authorizationSha256 = Digest(authorization);
+                challenge = store.AuthorizeTerminalReceipt(authorization, authorizationSha256, now);
+                running = store.Get(command.JobId);
+                Require(running.State.Status == "running" && running.CompletedCandidate is null && running.Progress == actualProgress[^1],
+                    "Terminal authorization changed native claim status or progress.");
+                checks.Add("explicit durable fixture admin authorization binds exact native invocation and claimed command");
+            }
+            else challenge = session!.Challenge;
             var phases = new List<string>();
-            async Task<NativeSignedReceipt> Export() => await WindowsHevcUnspecifiedOutputInspector.ExportCompletedReceiptAsync(
-                invocationPath, QualificationProvenance.Commit, QualificationProvenance.Tree, invocationSha256, commandSha256,
-                challenge, key, ct, phase => { if (phases.Count >= 128) throw new IOException("Receipt phase budget exceeded."); phases.Add(phase); });
+            void Phase(string phase) { if (phases.Count >= 128) throw new IOException("Receipt phase budget exceeded."); phases.Add(phase); }
+            async Task<NativeSignedReceipt> Export() => terminal
+                ? await signer!.ExportAsync(invocationPath, QualificationProvenance.Commit, QualificationProvenance.Tree,
+                    invocationSha256, commandSha256, challenge, ct, Phase)
+                : await WindowsHevcUnspecifiedOutputInspector.ExportCompletedReceiptAsync(invocationPath,
+                    QualificationProvenance.Commit, QualificationProvenance.Tree, invocationSha256, commandSha256,
+                    challenge, key!, ct, Phase);
+
+            if (terminal)
+            {
+                Require(challenge.InstallationTree == QualificationProvenance.Tree, "Challenge omitted exact paired installation tree.");
+                var wrongTree = QualificationProvenance.Tree == new string('a',40) ? new string('b',40) : new string('a',40);
+                bool refused = false;
+                try { await signer!.ExportAsync(invocationPath, QualificationProvenance.Commit, wrongTree,
+                    invocationSha256, commandSha256, challenge, ct, Phase); }
+                catch (IOException e) when (e.Message.Contains("installation provenance", StringComparison.Ordinal)) { refused = true; }
+                Require(refused && phases.Count == 0 && store.Get(command.JobId).State == running.State,
+                    "Native exporter accepted wrong paired installation tree or began proof.");
+                checks.Add("paired installation tree mismatch refused before native proof");
+            }
 
             // An invented torn-journal marker is the only deliberately
             // created invalid state. Existing journals/media remain untouched.
@@ -243,43 +337,130 @@ internal static class NativeReceiptQualification
                 !signed.Payload.Proposal.ArchiveEligible && !signed.Payload.Proposal.Executable &&
                 Same(sourceFiles, Files(source)) && Same(stagedFiles, Files(stage)) && Same(journalFiles, Files(state)) &&
                 Hash(invocationPath) == invocationBytesSha256, "Read-only receipt export changed actual source/stage/journal/invocation evidence.");
-            NativeReceiptRoundtrip.Verify(signed, challenge, key.ExportSubjectPublicKeyInfo(), DateTimeOffset.UtcNow);
+            NativeReceiptRoundtrip.Verify(signed, challenge, terminal ? signer!.PublicKeySpki : key!.ExportSubjectPublicKeyInfo(), DateTimeOffset.UtcNow);
             checks.Add("actual read-only full native re-verification and ECDSA-signed bounded receipt; every source/stage/journal byte hash unchanged");
 
             var badSignature = Convert.FromBase64String(signed.Signature); badSignature[0] ^= 1;
             var tampered = ExecutionContract.Serialize(signed with { Signature = Convert.ToBase64String(badSignature) });
+            NativeCandidateQueueSnapshot Accept(string value, long revision) => terminal
+                ? store.AcceptTerminalReceipt(value, revision, DateTimeOffset.UtcNow)
+                : session!.AcceptJson(value, revision, DateTimeOffset.UtcNow);
             bool badRefused = false;
-            try { session.AcceptJson(tampered, running.State.Revision, DateTimeOffset.UtcNow); }
+            var witnessBefore = terminal ? Hash(witness!) : null;
+            try { Accept(tampered, running.State.Revision); }
             catch (InvalidDataException) { badRefused = true; }
-            Require(badRefused && store.Get(command.JobId).State == running.State && store.Get(command.JobId).QuarantinedResult is null,
-                "Bad signature changed or consumed exact running claim.");
-            var accepted = session.AcceptJson(json, running.State.Revision, DateTimeOffset.UtcNow);
+            Require(badRefused && store.Get(command.JobId).State == running.State && store.Get(command.JobId).QuarantinedResult is null &&
+                (!terminal || Hash(witness!) == witnessBefore),
+                "Bad signature changed or consumed exact running claim or admin witness.");
+            var accepted = Accept(json, running.State.Revision);
             var proposalSha256 = NativeCandidateResultContract.Digest(signed.Payload.Proposal);
-            Require(accepted.State.Status == "review-required" && accepted.ReviewReason == "unverified-result-proposal" &&
-                accepted.QuarantinedResult?.ProposalSha256 == proposalSha256 && accepted.Claim?.ClaimId == claim.ClaimId &&
-                accepted.Progress == actualProgress[^1], "Valid receipt did not produce quarantine with retained claim/progress.");
-            AssertSlot(database, command.JobId);
+            var signedSha256 = Digest(signed);
+            if (terminal)
+            {
+                Require(accepted.State.Status == "candidate-completed" && accepted.CompletedCandidate is not null &&
+                    accepted.QuarantinedResult is null && accepted.Claim?.ClaimId == claim.ClaimId &&
+                    accepted.Progress == actualProgress[^1] && accepted.CompletedCandidate.PairingSha256 == Digest(pairing!) &&
+                    accepted.CompletedCandidate.AuthorizationSha256 == authorizationSha256 &&
+                    accepted.CompletedCandidate.SessionId == challenge.SessionId &&
+                    accepted.CompletedCandidate.SignedReceiptSha256 == signedSha256 &&
+                    accepted.CompletedCandidate.ProposalSha256 == proposalSha256 &&
+                    accepted.CompletedCandidate.NativeResultSha256 == signed.Payload.Proposal.NativeResultSha256 &&
+                    accepted.CompletedCandidate.Candidate == signed.Payload.Proposal.Candidate &&
+                    !accepted.CompletedCandidate.ArchiveEligible && !accepted.CompletedCandidate.Executable,
+                    "Valid terminal receipt did not complete exact candidate-only state.");
+                AssertExactTerminalReceipt(database, command.JobId, challenge.SessionId, json, signedSha256);
+                AssertSlot(database, null);
+                AssertPermanentReservations(database, command, approval);
+            }
+            else
+            {
+                Require(accepted.State.Status == "review-required" && accepted.ReviewReason == "unverified-result-proposal" &&
+                    accepted.QuarantinedResult?.ProposalSha256 == proposalSha256 && accepted.Claim?.ClaimId == claim.ClaimId &&
+                    accepted.Progress == actualProgress[^1], "Valid receipt did not produce quarantine with retained claim/progress.");
+                AssertSlot(database, command.JobId);
+            }
             bool replayRefused = false;
-            try { session.AcceptJson(json, accepted.State.Revision, DateTimeOffset.UtcNow); }
+            var witnessAfterAcceptance = terminal ? Hash(witness!) : null;
+            try { Accept(json, accepted.State.Revision); }
             catch (InvalidDataException) { replayRefused = true; }
-            Require(replayRefused, "Single-use receipt challenge replay accepted.");
-            var reopened = NativeCandidateQueueStore.Open(database, instance).Get(command.JobId);
-            Require(reopened.State == accepted.State && reopened.QuarantinedResult?.ProposalSha256 == proposalSha256 &&
-                reopened.QuarantinedResult is not null &&
-                Digest(reopened.QuarantinedResult.Proposal) == proposalSha256 && reopened.Claim?.ClaimId == claim.ClaimId,
-                "Durable quarantine/proposal evidence not preserved after reopen.");
-            AssertSlot(database, command.JobId);
+            Require(replayRefused && (!terminal || Hash(witness!) == witnessAfterAcceptance),
+                "Single-use receipt challenge replay accepted or changed admin witness.");
+            var reopenedStore = terminal ? NativeCandidateQueueStore.OpenTerminalQualification(database, instance, witness!) :
+                NativeCandidateQueueStore.Open(database, instance);
+            var reopened = reopenedStore.Get(command.JobId);
+            string? nextClaimId = null;
+            if (terminal)
+            {
+                Require(reopened.State == accepted.State && reopened.CompletedCandidate is not null &&
+                    Digest(reopened.CompletedCandidate) == Digest(accepted.CompletedCandidate) &&
+                    reopened.Claim?.ClaimId == claim.ClaimId, "Exact durable terminal receipt record not preserved after reopen.");
+                AssertExactTerminalReceipt(database, command.JobId, challenge.SessionId, json, signedSha256);
+                AssertSlot(database, null);
+                AssertPermanentReservations(database, command, approval);
+                // Re-admitting the completed source with new job/approval IDs
+                // remains forbidden even after release of the singleton slot.
+                var duplicate = command with { JobId = Id() };
+                var duplicateApproval = approval with { ApprovalId = Id(), CommandSha256 = Digest(duplicate) };
+                bool duplicateRefused = false;
+                try { reopenedStore.Admit(duplicate, capability, grant, duplicateApproval, DateTimeOffset.UtcNow); }
+                catch (InvalidDataException) { duplicateRefused = true; }
+                catch (SqliteException error) when (error.SqliteErrorCode == 19) { duplicateRefused = true; }
+                Require(duplicateRefused, "Terminal completion released a permanent source reservation.");
+
+                // Independently observed second invented file identity and
+                // fresh native source proof. This is a claim-only test; do
+                // not run a second worker or manufacture a second result.
+                string nextState = Directory.CreateDirectory(Path.Combine(home, "receipt-next-proof-state")).FullName;
+                var nextConfiguration = new WindowsWorkerConfiguration(nextState, configuration.Roots);
+                Require(nextConfiguration.Roots.SequenceEqual(configuration.Roots) &&
+                    sourceFiles["invented-next.mkv"] == Hash(nextPath), "Second source must retain exact original paired root mapping.");
+                var nextObserved = await new WindowsMediaWorker(nextConfiguration).InspectAsync("source", "invented-next.mkv", ct);
+                Require(nextObserved.Observation.Identity != proof.Core.Source.Observation.Identity &&
+                    nextObserved.Sha256 == proof.Core.Source.Sha256 && nextObserved.Sha256 == Hash(nextPath),
+                    "Second invented identity is not a distinct exact observed file.");
+                var nextReview = new AvcReviewedPpsSourceReview(review with
+                { Source = nextObserved, SourceAssetId = 2, SourceCopyId = 2 }, ReviewedPpsCandidateContract.SourceAlgorithm);
+                var nextProof = await new WindowsAvcUnspecifiedSourceInspector(nextConfiguration, tools).InspectReviewedPpsAsync(
+                    nextReview, new HashSet<string>(StringComparer.Ordinal) { Digest(nextReview) }, ct);
+                Require(nextProof.Core.Source == nextObserved && nextProof.Core.Frames.Count == 48 &&
+                    nextProof.ReviewSha256 == Digest(nextReview) && !nextProof.Executable && !nextProof.ArchiveEligible,
+                    "Second invented native source proof differs.");
+                var nextCommand = new ReviewedPpsCandidateCommand(nextReview, Digest(nextProof), Id(), "stage", profile, true);
+                now = DateTimeOffset.UtcNow;
+                var nextApproval = new NativeCandidateApproval(1, Id(), grant.GrantId, Digest(nextCommand), nextCommand.SourceProofSha256,
+                    NativeCandidateSupervision.HdrAbsent, NativeCandidateSupervision.NativeEvidence, now, grant.ExpiresUtc, Digest(grant));
+                var next = reopenedStore.Admit(nextCommand, capability, grant, nextApproval, now);
+                var nextClaim = reopenedStore.Claim(nextCommand.JobId, next.State.Revision, capability.WorkerId, DateTimeOffset.UtcNow);
+                nextClaimId = nextClaim.ClaimId;
+                Require(reopenedStore.Get(nextCommand.JobId).State.Status == "running" &&
+                    reopenedStore.Get(nextCommand.JobId).Progress is null && Hash(nextPath) == nextObserved.Sha256,
+                    "Distinct next claim missing or unexpected second native execution.");
+                AssertSlot(database, nextCommand.JobId);
+                AssertPermanentReservations(database, command, approval);
+                Require(reopenedStore.Get(command.JobId).State == accepted.State, "Second claim rewrote completed candidate state.");
+                AssertExactTerminalReceipt(database, command.JobId, challenge.SessionId, json, signedSha256);
+                checks.Add("valid signed receipt completed candidate-only; replay/source re-admit refused; immutable terminal record/witness reopened; distinct actual source proof claimed next, no second encode");
+            }
+            else
+            {
+                Require(reopened.State == accepted.State && reopened.QuarantinedResult?.ProposalSha256 == proposalSha256 &&
+                    reopened.QuarantinedResult is not null && Digest(reopened.QuarantinedResult.Proposal) == proposalSha256 &&
+                    reopened.Claim?.ClaimId == claim.ClaimId, "Durable quarantine/proposal evidence not preserved after reopen.");
+                AssertSlot(database, command.JobId);
+                checks.Add("bad signature/state unchanged; valid signed receipt quarantined; replay refused; exact persisted proposal and active slot preserved after reopen");
+            }
             Require(Same(sourceFiles, Files(source)) && Same(stagedFiles, Files(stage)) && Same(journalFiles, Files(state)),
                 "Original source/candidate/journal changed during ingress or restart.");
-            checks.Add("bad signature/state unchanged; valid signed receipt quarantined; replay refused; exact persisted proposal and active slot preserved after reopen");
             WriteNew(Path.Combine(home, "signed-receipt.json"), json);
             var evidence = Path.Combine(home, "receipt-roundtrip-evidence.json");
             WriteNew(evidence, ExecutionContract.Serialize(new { passed = true, syntheticOnly = true,
                 sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree, profile, commandSha256, invocationSha256,
                 proposalSha256, candidate = signed.Payload.Proposal.Candidate, checks, actualProgress, receiptPhases = phases,
                 nativeResultSha256 = signed.Payload.Proposal.NativeResultSha256,
-                durableStatus = reopened.State.Status, activeSlotRetained = true, archiveEligible = false, executable = false }));
-            Console.WriteLine("PASS isolated native receipt quarantine roundtrip: " + evidence);
+                durableStatus = reopened.State.Status, terminalQualification = terminal, activeSlotRetained = !terminal,
+                nextClaimId, signedReceiptSha256 = signedSha256, completedCandidate = reopened.CompletedCandidate,
+                adminWitnessSha256 = terminal ? Hash(witness!) : null, archiveEligible = false, executable = false }));
+            Console.WriteLine("PASS isolated native receipt " + (terminal ? "candidate-only completion" : "quarantine") + " roundtrip: " + evidence);
             return 0;
         }
         catch (Exception error)

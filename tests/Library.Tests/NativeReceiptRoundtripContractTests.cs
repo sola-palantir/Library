@@ -125,6 +125,9 @@ public sealed class NativeReceiptRoundtripContractTests
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var p = Fixture(key,dts);
         Verify(p,key);
+        Assert.DoesNotContain("installationTree",Json(p.Challenge),StringComparison.Ordinal);
+        Assert.DoesNotContain("installationTree",p.FreshEvidenceJson,StringComparison.Ordinal);
+        Refuse(()=>Verify(ChangeFresh(p,node=>node["installationTree"]=new string('a',40)),key));
         var signed = new NativeSignedReceipt(p,Sign(p,key));
         var copy = JsonSerializer.Deserialize<NativeSignedReceipt>(Json(signed),ExecutionContract.Json)!;
         NativeReceiptRoundtrip.Verify(copy,p.Challenge,key.ExportSubjectPublicKeyInfo(),Now);
