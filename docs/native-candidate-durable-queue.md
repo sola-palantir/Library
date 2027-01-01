@@ -10,13 +10,20 @@ operations exist in this foundation.
 ## Persistence and trust
 
 The state file requires an existing canonical local directory, a new
-`.sqlite` filename for creation, exact application ID and schema version for
-opening. Existing files are never overwritten or adopted, and absent files
+`.sqlite` filename for creation, exact application ID, schema version and canonical schema fingerprint for
+opening. Every table, index and constraint must match compiled DDL; a matching
+version marker alone is insufficient. Each opened store pins its durable
+instance UUID and checks it on subsequent connections and inside mutations. Existing files are never overwritten or adopted, and absent files
 are never recreated on open. A future deployment configuration must provision
 a distinct ACL-protected state directory, physically separate it from catalog,
 media, stage, and tools roots, and integrate state backup/restore and upgrade
 before activation. This version deliberately has no migration path and no
-implicit startup recovery. Current catalog backup/upgrade behavior is
+implicit startup recovery. Deployment must persist the expected instance UUID
+independently and supply it to the required expected-ID Open at restart.
+Opening a path without an expected UUID is not supported.
+An older snapshot of the *same* instance has the same UUID: externally trusted
+state-generation/backup lineage and native journal reconciliation are required
+to detect rollback before activation. Never accept restored history silently. Current catalog backup/upgrade behavior is
 untouched: existing backup workflows do not cover this separate inactive
 database. Do not activate a controller until deployment explicitly supports it.
 
@@ -33,7 +40,10 @@ scope with the existing supervision contract, and stores exact immutable JSON
 and digests. An immediate SQLite transaction reserves consumed approval ID,
 job ID, source asset/copy/file identity, deterministic stage destination (same
 stem covers the partial), and inserts state atomically. Unique constraints, not
-application precheck sets, protect races. Reused grants must match exact original
+application precheck sets, protect races. Every mutation transaction also
+audit-checks the bounded complete job history (including cancelled jobs) against
+exact source keys/owners and deterministic stage keys; a lost, extra, or altered
+reservation refuses all mutations without repair. Reused grants must match exact original
 bytes and not be revoked. State capacity is bounded to 256 admissions; this
 preview foundation never silently purges reservations, even for a cancelled job.
 The database is not a new catalog: no verified library copy or archive evidence

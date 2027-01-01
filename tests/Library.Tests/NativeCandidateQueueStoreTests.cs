@@ -48,8 +48,14 @@ public sealed class NativeCandidateQueueStoreTests
         readonly string home=Path.Combine(Path.GetTempPath(),"native-candidate-queue-"+Guid.NewGuid().ToString("N"));
         public TempDb() => Directory.CreateDirectory(home);
         public string Pathname => Path.Combine(home,"queue.sqlite");
-        public NativeCandidateQueueStore Create() => NativeCandidateQueueStore.Create(Pathname);
-        public NativeCandidateQueueStore Open() => NativeCandidateQueueStore.Open(Pathname);
+        string? instanceId;
+        public NativeCandidateQueueStore Create()
+        {
+            var created=NativeCandidateQueueStore.Create(Pathname);
+            instanceId=created.InstanceId;
+            return created;
+        }
+        public NativeCandidateQueueStore Open() => NativeCandidateQueueStore.Open(Pathname,instanceId??Id());
         public void Dispose()
         {
             SqliteConnection.ClearAllPools();
@@ -276,6 +282,77 @@ public sealed class NativeCandidateQueueStoreTests
         }
         store=db.Open();Refuses(()=>Claim(store,pending,now:Now.AddMinutes(7)));
         AssertQueued(store,pending);Assert.Equal("review-required",store.Get(f.Command.JobId).State.Status);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("extra")]
+    [InlineData("orphan")]
+    [InlineData("wrong-owner")]
+    [InlineData("stage")]
+    public void CorruptCancelledHistoryRefusesAllMutationsWithoutRepair(string corruption)
+    {
+        using var db=new TempDb();var store=db.Create();var f=Create();Admit(store,f);
+        store.Control(f.Command.JobId,0,"cancel",Now);
+        var other=Create(33,44);Admit(store,other);
+        using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=db.Pathname,Pooling=false,ForeignKeys=false}.ToString()))
+        {
+            raw.Open();using var cmd=raw.CreateCommand();
+            cmd.CommandText=corruption switch
+            {
+                "missing"=>"DELETE FROM source_reservations WHERE key='asset:11'",
+                "extra"=>"INSERT INTO source_reservations(key,job_id) VALUES('extra',$other)",
+                "orphan"=>"INSERT INTO source_reservations(key,job_id) VALUES('orphan','missing-job')",
+                "wrong-owner"=>"UPDATE source_reservations SET job_id=$other WHERE key='asset:11'",
+                _=>"UPDATE jobs SET stage_key='unrecognized-stage' WHERE id=$job"
+            };
+            cmd.Parameters.AddWithValue("$other",other.Command.JobId);
+            cmd.Parameters.AddWithValue("$job",f.Command.JobId);
+            Assert.Equal(1,cmd.ExecuteNonQuery());
+        }
+        var bytes=File.ReadAllBytes(db.Pathname);
+        var sameSource=Create(11,22,identity:f.Command.SourceReview.Review.Source.Observation.Identity);
+        Refuses(()=>Admit(db.Open(),sameSource));
+        Refuses(()=>Claim(db.Open(),other));
+        Refuses(()=>store.Control(other.Command.JobId,0,"pause",Now));
+        Refuses(()=>store.RevokeGrant(other.Grant.GrantId,Now));
+        Refuses(()=>store.Sweep(Now,TimeSpan.FromMinutes(5)));
+        Assert.Equal(bytes,File.ReadAllBytes(db.Pathname));
+    }
+
+    [Theory]
+    [InlineData("DROP TABLE source_reservations")]
+    [InlineData("DROP TABLE source_reservations; CREATE TABLE source_reservations(key TEXT NOT NULL,job_id TEXT NOT NULL REFERENCES jobs(id))")]
+    [InlineData("CREATE INDEX extra_index ON jobs(stage_key)")]
+    public void SameMarkerAlteredSchemaCannotBeOpenedOrUsed(string sql)
+    {
+        using var db=new TempDb();var store=db.Create();
+        using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=db.Pathname,Pooling=false}.ToString()))
+        {
+            raw.Open();using var cmd=raw.CreateCommand();cmd.CommandText=sql;cmd.ExecuteNonQuery();
+        }
+        var bytes=File.ReadAllBytes(db.Pathname);
+        Refuses(()=>db.Open());
+        Refuses(()=>Admit(store,Create()));
+        Assert.Equal(bytes,File.ReadAllBytes(db.Pathname));
+    }
+
+    [Fact]
+    public void ExistingStoreAndExplicitRestartIdentityRefuseReplacementWithValidDatabase()
+    {
+        using var db=new TempDb();using var replacement=new TempDb();
+        var original=db.Create();var other=replacement.Create();
+        var originalId=original.InstanceId;
+        Assert.NotEqual(originalId,other.InstanceId);
+        Assert.Equal(originalId,NativeCandidateQueueStore.Open(db.Pathname,originalId).InstanceId);
+        // Both are invented files with exactly the same schema but distinct
+        // durable instance identities; no existing connection is pooled/live.
+        File.Copy(replacement.Pathname,db.Pathname,true);
+        var bytes=File.ReadAllBytes(db.Pathname);
+        Refuses(()=>Admit(original,Create()));
+        Refuses(()=>NativeCandidateQueueStore.Open(db.Pathname,originalId));
+        Assert.Equal(other.InstanceId,NativeCandidateQueueStore.Open(db.Pathname,other.InstanceId).InstanceId);
+        Assert.Equal(bytes,File.ReadAllBytes(db.Pathname));
     }
 
     [Fact]
