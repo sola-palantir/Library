@@ -5,6 +5,8 @@ import {
   candidateActions,
   canStartCandidate,
   candidateModePresentation,
+  fullTitleApprovalActive,
+  fullTitleScope,
   candidateStartKey,
   candidateStartRequest,
   candidateProfile,
@@ -20,6 +22,7 @@ import type {
   CandidateJob,
   CandidateMode,
   CandidateQueueView,
+  CandidateScope,
 } from "./candidateQueue";
 import "./candidateJobs.css";
 
@@ -89,9 +92,11 @@ function Metric({
 function CandidateEvidence({
   job,
   mode,
+  scope,
 }: {
   job: CandidateJob;
   mode: CandidateMode;
+  scope?: CandidateScope | null;
 }) {
   const snapshot = job.snapshot;
   const result = snapshot.completedCandidate;
@@ -102,8 +107,8 @@ function CandidateEvidence({
         className="candidate-evidence accepted"
         data-testid="completed-evidence"
       >
-        <h4>{candidateModePresentation(mode).receiptTitle}</h4>
-        <p>{candidateModePresentation(mode).receiptNote}</p>
+        <h4>{candidateModePresentation(mode, scope).receiptTitle}</h4>
+        <p>{candidateModePresentation(mode, scope).receiptNote}</p>
         <Facts
           items={[
             ["Candidate relative path", result.candidate.relativePath],
@@ -169,9 +174,11 @@ function CandidateEvidence({
 function CandidateReview({
   job,
   mode,
+  scope,
 }: {
   job: CandidateJob;
   mode: CandidateMode;
+  scope?: CandidateScope | null;
 }) {
   const { command, snapshot } = job;
   const review = command.sourceReview.review;
@@ -183,7 +190,7 @@ function CandidateReview({
       <Facts
         items={[
           ["Profile", candidateProfile(job.profile)],
-          ["Evidence origin", candidateModePresentation(mode).origin],
+          ["Evidence origin", candidateModePresentation(mode, scope).origin],
           ["Revision", integer(snapshot.state.revision)],
           ["Last contact", utc(snapshot.lastContactUtc)],
           ["Job ID", job.jobId, true],
@@ -257,6 +264,8 @@ function CandidateReview({
 function CandidateCard({
   job,
   mode,
+  scope,
+  approvalActive,
   controlsEnabled,
   online,
   startAttempted,
@@ -264,6 +273,8 @@ function CandidateCard({
 }: {
   job: CandidateJob;
   mode: CandidateMode;
+  scope?: CandidateScope | null;
+  approvalActive: boolean;
   controlsEnabled: boolean;
   online: boolean;
   startAttempted: boolean;
@@ -296,7 +307,8 @@ function CandidateCard({
       ? (progress.label ?? "Claim active · measured progress unavailable")
       : "No measured progress available";
   const actions = candidateActions(mode, snapshot, job.launchPending);
-  const startAvailable = canStartCandidate(mode, job, startAttempted);
+  const startAvailable =
+    approvalActive && canStartCandidate(mode, job, startAttempted);
   const pendingLaunch =
     mode === "managed-native" &&
     job.launchPending === true &&
@@ -503,7 +515,9 @@ function CandidateCard({
                 {active
                   ? "Running work cannot pause or resume. Cancellation requests a stop; it does not confirm one."
                   : mode === "managed-native"
-                    ? "Launch is separate from queue-only pause, resume and cancel; only the controller's exact approved generated plan can start."
+                    ? scope === fullTitleScope
+                      ? "Launch is separate from queue-only controls. Only the exact approved full-title plan can start within its fixed UTC window."
+                      : "Launch is separate from queue-only pause, resume and cancel; only the controller's exact approved generated plan can start."
                     : "Queue-only control · does not start an encoder or modify any source."}
               </p>
             </>
@@ -530,9 +544,9 @@ function CandidateCard({
               </p>
             )}
         </section>
-        <CandidateReview job={job} mode={mode} />
+        <CandidateReview job={job} mode={mode} scope={scope} />
       </div>
-      <CandidateEvidence job={job} mode={mode} />
+      <CandidateEvidence job={job} mode={mode} scope={scope} />
     </article>
   );
 }
@@ -659,7 +673,8 @@ export function CandidateJobs() {
         matching.snapshot.state.revision !== job.snapshot.state.revision ||
         matching.commandSha256 !== job.commandSha256 ||
         (action === "start"
-          ? !canStartCandidate(
+          ? !fullTitleApprovalActive(latest) ||
+            !canStartCandidate(
               latest.mode,
               matching,
               attemptedStarts.current.has(candidateStartKey(matching)),
@@ -756,7 +771,8 @@ export function CandidateJobs() {
 
   const mode = view?.mode;
   const native = mode === "native-evidence" || mode === "managed-native";
-  const modeView = candidateModePresentation(mode);
+  const modeView = candidateModePresentation(mode, view?.scope);
+  const approvalActive = view ? fullTitleApprovalActive(view) : false;
   const jobs = view?.jobs ?? [];
   const count = (statuses: string[]) =>
     jobs.filter((job) => statuses.includes(job.snapshot.state.status)).length;
@@ -805,6 +821,33 @@ export function CandidateJobs() {
           </p>
         </div>
       </div>
+      {view?.scope === fullTitleScope && (
+        <section className="candidate-review" data-testid="full-title-approval">
+          <h4>Fixed administrator approval window</h4>
+          <Facts
+            items={[
+              ["Approved from UTC", utc(view.approvedFromUtc)],
+              ["Approved until UTC", utc(view.approvedUntilUtc)],
+              [
+                "Exact approved plan SHA-256",
+                view.approvedPlanSha256 ?? "Unavailable",
+                true,
+              ],
+              [
+                "Launch authority",
+                approvalActive
+                  ? "Within approved window"
+                  : "Not active · no automatic renewal",
+              ],
+            ]}
+          />
+          <p className="candidate-note">
+            Approval expiry never makes historical evidence current or
+            authorizes source deletion, replacement, catalog import, promotion
+            or archive.
+          </p>
+        </section>
+      )}
       {message && (
         <div
           className={"alert " + (message.error ? "error" : "")}
@@ -848,6 +891,8 @@ export function CandidateJobs() {
             job={job}
             key={job.jobId}
             mode={mode!}
+            scope={view?.scope}
+            approvalActive={approvalActive}
             controlsEnabled={controlsEnabled}
             online={online}
             startAttempted={attemptedStarts.current.has(candidateStartKey(job))}

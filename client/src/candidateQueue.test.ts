@@ -4,6 +4,8 @@ import {
   candidateActions,
   canStartCandidate,
   candidateModePresentation,
+  fullTitleApprovalActive,
+  fullTitleScope,
   candidateStartKey,
   candidateStartRequest,
   candidateProgress,
@@ -774,4 +776,79 @@ test("receipt verification read model rejects malformed, unqualified or inconsis
     ),
     null,
   );
+});
+
+test("full-title scope is separately validated and never renews the exact UTC approval", () => {
+  const old = fixture();
+  const job = { ...old.jobs[0], launchAllowed: true, launchPending: false };
+  const managed = {
+    ...old,
+    mode: "managed-native",
+    jobs: [job],
+    scope: fullTitleScope,
+    approvedFromUtc: "2027-01-01T00:00:00+00:00",
+    approvedUntilUtc: "2027-01-02T00:00:00+00:00",
+    approvedPlanSha256: hash,
+  };
+  const valid = parseCandidateQueue(managed);
+  assert.deepEqual(valid, managed);
+  assert.equal(
+    fullTitleApprovalActive(valid, Date.parse("2027-01-01T00:00:00Z")),
+    true,
+  );
+  assert.equal(
+    fullTitleApprovalActive(valid, Date.parse("2027-01-02T00:00:00Z")),
+    false,
+  );
+  assert.equal(
+    fullTitleApprovalActive(valid, Date.parse("2026-12-31T23:59:59Z")),
+    false,
+  );
+  assert.equal(fullTitleApprovalActive(old, Date.now()), true);
+  const mode = candidateModePresentation("managed-native", fullTitleScope);
+  assert.match(mode.badge, /full-title/i);
+  assert.match(mode.notice, /no renewal/i);
+  assert.match(mode.notice, /archive authorization/i);
+  assert.match(mode.receiptNote, /historical/i);
+  assert.doesNotMatch(mode.notice, /generated|invented/i);
+  for (const bad of [
+    { ...managed, mode: "invented-queue" },
+    { ...managed, scope: "unqualified" },
+    { ...managed, scope: null },
+    { ...managed, approvedPlanSha256: null },
+    { ...managed, approvedFromUtc: "2027-01-01T00:00:00-06:00" },
+    { ...managed, approvedUntilUtc: "2027-01-02T00:00:01Z" },
+    { ...managed, approvedUntilUtc: managed.approvedFromUtc },
+    { ...managed, jobs: [job, job] },
+    {
+      ...managed,
+      jobs: [
+        {
+          ...job,
+          command: {
+            ...job.command,
+            dtsDurationPolicy:
+              "diagnostic-dts-hdma-matroska-default-duration-v1",
+          },
+        },
+      ],
+    },
+    {
+      ...managed,
+      jobs: [
+        {
+          ...job,
+          command: {
+            ...job.command,
+            sourceReview: {
+              ...job.command.sourceReview,
+              editorialClockPolicy:
+                "discard-validated-progressive-avc-editorial-clock-v1",
+            },
+          },
+        },
+      ],
+    },
+  ])
+    assert.throws(() => parseCandidateQueue(bad));
 });

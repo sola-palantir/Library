@@ -151,4 +151,47 @@ public sealed class NativeCandidateProgressReporterTests
         Assert.Throws<IOException>(()=>reporter.Report(Encode(2,100000,1)));
         Assert.Equal(3,reporter.Count);
     }
+    [Fact]
+    public void LongNativeNonEncodingPhaseRepeatsOnlyActualObservationAtBoundedCadence()
+    {
+        long now=0;var sent=new List<NativeCandidateProgress>();using var stop=new CancellationTokenSource();
+        var reporter=new NativeCandidateProgressReporter(sent.Add,stop.Token,false,Maximum,()=>now);
+        Assert.False(reporter.RepeatNonEncodingPhase()); // no first actual phase
+        reporter.Report(Phase("hashing-source",0));
+        now=29999;Assert.False(reporter.RepeatNonEncodingPhase());
+        now=30000;Assert.True(reporter.RepeatNonEncodingPhase());
+        Assert.Equal(sent[0] with {Sequence=2},sent[1]);
+        reporter.Report(Phase("preflight-inventory",1));
+        reporter.Report(Phase("preflight-frames",2));
+        for(int i=0;i<1440;i++)
+        {
+            now+=30000;
+            Assert.True(reporter.RepeatNonEncodingPhase());
+            Assert.Equal("preflight-frames",sent[^1].Phase);
+            Assert.Equal(2,sent[^1].CompletedMilestones);
+            Assert.Null(sent[^1].FramesPerSecond);Assert.Null(sent[^1].EncodeEtaSeconds);
+        }
+        reporter.Report(Phase("preflight-packets",3));reporter.Report(Encode(1,48,12));
+        now+=30000;Assert.False(reporter.RepeatNonEncodingPhase()); // no stale measured telemetry
+        reporter.Report(Phase("verify-inventory",5,1000));reporter.Report(Phase("verify-frames",6,1000));
+        reporter.Report(Phase("verify-packets",7,1000));reporter.Report(Phase("verify-decode",8,1000));
+        now+=30000;Assert.True(reporter.RepeatNonEncodingPhase());
+        Assert.Equal(1000,sent[^1].CandidateBytes);
+        reporter.Report(Phase("verify-hashes",9,1000));reporter.Report(Phase("publishing",10,1000));
+        reporter.Report(Phase("candidate-ready",11,1000));
+        now+=30000;Assert.False(reporter.RepeatNonEncodingPhase());
+        Assert.Equal(Enumerable.Range(1,sent.Count).Select(n=>(long)n),sent.Select(x=>x.Sequence));
+        Assert.True(reporter.Count<NativeCandidateProgressHistory.MaximumReports);
+        stop.Cancel();Assert.Throws<OperationCanceledException>(()=>reporter.RepeatNonEncodingPhase());
+    }
+    [Fact]
+    public void LegacyBoundaryModeCannotEmitPeriodicPhaseObservations()
+    {
+        long now=0;var sent=new List<NativeCandidateProgress>();
+        var reporter=new NativeCandidateProgressReporter(sent.Add,default,true,Maximum,()=>now);
+        reporter.Report(Phase("hashing-source",0));now=60000;
+        Assert.False(reporter.RepeatNonEncodingPhase());
+        reporter.Report(Phase("candidate-ready",11,1000));
+        Assert.Equal(2,sent.Count);
+    }
 }

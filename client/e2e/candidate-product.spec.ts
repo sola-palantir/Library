@@ -428,3 +428,119 @@ test("actual product browser renders durable controls and truthful candidate pro
     fullPage: true,
   });
 });
+
+// Rendering-only projection of a full-title administrator scope. The actual
+// React route is exercised, but no Windows plan, real media, or native dispatch
+// exists in this browser test. All candidate mutations are explicitly blocked.
+test("full-title scope presentation distinguishes fixed approval from generated qualification", async ({
+  page,
+}, testInfo) => {
+  test.skip(enabled, "Separate catalog-only synthetic UI projection");
+  const hash = "a".repeat(64),
+    id = "b".repeat(32);
+  const profile = "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
+  const command = {
+    sourceReview: {
+      review: {
+        source: {
+          rootId: "source",
+          relativePath: "invented-projection.mkv",
+          observation: { bytes: 1000, ticks: 1, identity: "1:2:3" },
+          sha256: hash,
+        },
+        sourceAssetId: 1,
+        sourceCopyId: 1,
+        originalLanguages: ["eng"],
+        tracks: [{ index: 1, language: "eng", role: "main" }],
+        confirmSourceComplete: true,
+      },
+      algorithm: "avc-unspecified-colour-reviewed-pps-whole-title-v2",
+    },
+    sourceProofSha256: hash,
+    jobId: id,
+    targetRootId: "stage",
+    profile,
+    confirmFullTitle: true,
+  };
+  let expired = false;
+  const now = Date.now();
+  const projection = () => ({
+    mode: "managed-native",
+    label: "Invented presentation projection only",
+    controlToken: hash,
+    scope: "admin-reviewed-strict-full-title-v1",
+    approvedFromUtc: new Date(now - 60 * 60 * 1000).toISOString(),
+    approvedUntilUtc: new Date(
+      now + (expired ? -1000 : 60 * 60 * 1000),
+    ).toISOString(),
+    approvedPlanSha256: hash,
+    jobs: [
+      {
+        jobId: id,
+        sourceLabel: "Invented full-title projection",
+        sourceSha256: hash,
+        commandSha256: hash,
+        sourceProofSha256: hash,
+        profile,
+        command,
+        snapshot: {
+          state: {
+            jobId: id,
+            status: "queued",
+            revision: 1,
+            commandSha256: hash,
+            approvalId: id,
+            grantId: id,
+            workerId: id,
+            approvalSha256: hash,
+            grantSha256: hash,
+          },
+        },
+        launchAllowed: true,
+        launchPending: false,
+      },
+    ],
+  });
+  let mutations = 0;
+  await page.route("**/api/native-candidates**", async (route) => {
+    if (route.request().method() !== "GET") {
+      mutations++;
+      return route.abort();
+    }
+    return route.fulfill({ status: 200, json: projection() });
+  });
+  await page.route("**/api/execution", async (route) => {
+    const actual = await route.fetch();
+    await route.fulfill({
+      response: actual,
+      json: { ...(await actual.json()), candidateQueueEnabled: true },
+    });
+  });
+  await navigate(page);
+  await page
+    .getByRole("button", { name: "Candidate jobs", exact: true })
+    .click();
+  await expect(page.getByTestId("candidate-mode")).toContainText(
+    "Approved full-title",
+  );
+  await expect(page.getByTestId("full-title-approval")).toContainText(
+    "Within approved window",
+  );
+  await expect(page.getByTestId("full-title-approval")).toContainText(hash);
+  const start = page.getByRole("button", {
+    name: "Start approved candidate",
+    exact: true,
+  });
+  await expect(start).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("full-title-approval-projection.png"),
+    fullPage: true,
+  });
+  expired = true;
+  await page.getByRole("button", { name: "Refresh candidate queue" }).click();
+  await expect(page.getByTestId("full-title-approval")).toContainText(
+    "Not active",
+  );
+  await expect(start).toHaveCount(0);
+  expect(mutations).toBe(0);
+});

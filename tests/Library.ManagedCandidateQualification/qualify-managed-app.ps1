@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovedPlanSha256,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [ValidateRange(1024,65535)][int]$Port = 5097,
-    [ValidateSet('complete','cancel','cancel-reproof')][string]$Disposition = 'complete'
+    [ValidateSet('complete','cancel','cancel-reproof')][string]$Disposition = 'complete',
+    [switch]$FullTitleSynthetic
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -36,13 +37,18 @@ function ChildPath([string]$Root,[string]$Relative) {
 }
 Require ($IsWindows -and [Environment]::Is64BitProcess) 'Windows x64 qualification only.'
 $Package = Canonical $Package; $Parent = Canonical $Parent; $EvidenceDirectory = Canonical $EvidenceDirectory
-Require ((Split-Path $Parent -Leaf) -cmatch '^library-candidate-managed-qualification-[a-f0-9]{32}$') 'Exact generated fixture parent required.'
+$parentPattern = if ($FullTitleSynthetic) { '^library-candidate-full-title-[a-f0-9]{32}$' } else { '^library-candidate-managed-qualification-[a-f0-9]{32}$' }
+Require ((Split-Path $Parent -Leaf) -cmatch $parentPattern) 'Exact isolated generated test parent required.'
 Require (-not (Test-Path -LiteralPath $EvidenceDirectory)) 'Fresh evidence directory required.'
 Require (-not $EvidenceDirectory.StartsWith($Parent + '\',[StringComparison]::OrdinalIgnoreCase) -and $EvidenceDirectory -cne $Parent) 'Evidence must stay outside the exact prepared scratch parent.'
 Require (-not $EvidenceDirectory.StartsWith($Package + '\',[StringComparison]::OrdinalIgnoreCase) -and $EvidenceDirectory -cne $Package) 'Evidence must stay outside the verified package.'
 $planPath = Join-Path $Parent 'managed-candidate-plan.json'
 Require ((HashFile $planPath) -ceq $ApprovedPlanSha256) 'Approved exact plan bytes differ.'
 $plan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json -Depth 64
+if ($FullTitleSynthetic) {
+    Require ($null -ne $plan.PSObject.Properties['scope'] -and $plan.scope -ceq 'admin-reviewed-strict-full-title-v1' -and
+        $null -ne $plan.PSObject.Properties['approvedUntilUtc'] -and [DateTimeOffset]$plan.approvedUntilUtc -gt [DateTimeOffset]::UtcNow) 'Exact unexpired full-title scope required.'
+} else { Require ($null -eq $plan.PSObject.Properties['scope']) 'Generated fixture scope must stay distinct.' }
 $manifest = Get-Content -LiteralPath (Join-Path $Package 'manifest.json') -Raw | ConvertFrom-Json -Depth 64
 Require ($plan.installationCommit -ceq $manifest.source_commit -and $plan.installationTree -ceq $manifest.git_tree) 'Plan/package provenance differs.'
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -57,9 +63,23 @@ Require (@($all | Where-Object { -not $_.PSIsContainer }).Count -eq $seen.Count 
 Require ($plan.managerExecutable -ceq (Join-Path $Package 'manager\Library.Manager.exe') -and $plan.companionExecutable -ceq (Join-Path $Package 'companion\Library.Companion.exe')) 'Plan apphosts must use the exact verified package.'
 Require ((HashFile $plan.managerExecutable) -ceq $plan.managerSha256 -and (HashFile $plan.companionExecutable) -ceq $plan.companionSha256) 'Plan executable pin differs.'
 $fixture = Split-Path $plan.invocationPath -Parent
-Require ((Split-Path $fixture -Parent) -ceq $Parent -and (Split-Path $fixture -Leaf) -cmatch '^avc-reviewed-pps-synthetic-[a-f0-9]{32}$') 'Exact generated invocation fixture required.'
+$fixturePattern = if ($FullTitleSynthetic) { '^invocation$' } else { '^avc-reviewed-pps-synthetic-[a-f0-9]{32}$' }
+Require ((Split-Path $fixture -Parent) -ceq $Parent -and (Split-Path $fixture -Leaf) -cmatch $fixturePattern) 'Exact generated invocation fixture required.'
 Require ((HashFile $plan.invocationPath) -ceq $plan.invocationBytesSha256) 'Approved invocation bytes differ.'
-$source = Join-Path $fixture 'source\invented.mkv'
+if ($FullTitleSynthetic) {
+    $invocation = Get-Content -LiteralPath $plan.invocationPath -Raw | ConvertFrom-Json -Depth 64
+    $sourceRoot = @($invocation.configuration.roots | Where-Object { $_.id -ceq 'source' -and $_.role -ceq 'source' })
+    Require ($sourceRoot.Count -eq 1 -and (Split-Path $sourceRoot[0].path -Leaf) -ceq 'source' -and
+        (Split-Path (Split-Path $sourceRoot[0].path -Parent) -Leaf) -cmatch '^avc-reviewed-pps-synthetic-[a-f0-9]{32}$' -and
+        (Split-Path (Split-Path (Split-Path $sourceRoot[0].path -Parent) -Parent) -Leaf) -cmatch '^library-candidate-full-title-synthetic-source-[a-f0-9]{32}$') 'Only separately generated external source roots may be qualified by this runner.'
+    $sourceParent = Split-Path (Split-Path $sourceRoot[0].path -Parent) -Parent
+    Require (-not $EvidenceDirectory.StartsWith($sourceParent + '\',[StringComparison]::OrdinalIgnoreCase) -and
+        $EvidenceDirectory -ine $sourceParent) 'Evidence must stay outside separately generated source scratch.'
+    $source = Join-Path $sourceRoot[0].path 'invented.mkv'
+    $proof = Get-Content -LiteralPath (Join-Path $fixture 'source-proof.json') -Raw | ConvertFrom-Json -Depth 64
+    Require ($plan.command.sourceReview.review.source.relativePath -ceq 'invented.mkv' -and $proof.core.frames.count -eq 48 -and
+        $proof.containerPps.variantCount -eq 2 -and (HashFile (Join-Path $fixture 'source-proof.json')) -ceq $plan.generatedEvidenceSha256) 'Expected exact generated proof inside full-title scope.'
+} else { $source = Join-Path $fixture 'source\invented.mkv' }
 $stage = Join-Path $fixture 'receipt-worker-stage'
 $sourceSha = HashFile $source
 $sourceInventory = SourceInventory (Split-Path $source -Parent)
@@ -77,7 +97,8 @@ $startInfo.RedirectStandardOutput = $true; $startInfo.RedirectStandardError = $t
 foreach ($key in @($startInfo.Environment.Keys)) {
     if ($key -match '^(Library__|LIBRARY_|ASPNETCORE_|DOTNET_ENVIRONMENT$|Kestrel__)') { [void]$startInfo.Environment.Remove($key) }
 }
-$startInfo.Environment['ASPNETCORE_ENVIRONMENT'] = 'CandidateQualification'
+$startInfo.Environment['ASPNETCORE_ENVIRONMENT'] = if ($FullTitleSynthetic) { 'CandidateFullTitle' } else { 'CandidateQualification' }
+if ($FullTitleSynthetic) { $startInfo.Environment['Library__CandidateFullTitleScope'] = 'true' }
 $startInfo.Environment['Library__CandidateQueueFixture'] = 'true'
 $startInfo.Environment['Library__ExecutionBackend'] = 'windows-worker'
 $startInfo.Environment['Library__DataPath'] = Join-Path $Parent 'catalog'
@@ -179,6 +200,7 @@ function State {
     Require ($response.StatusCode -eq 200) 'Managed candidate state unavailable.'
     $view = $response.Content | ConvertFrom-Json -Depth 64
     Require ($view.mode -ceq 'managed-native' -and @($view.jobs).Count -eq 1 -and $view.jobs[0].jobId -ceq $jobId -and $view.jobs[0].commandSha256 -ceq $plan.commandSha256) 'Unexpected actual managed job identity.'
+    if ($FullTitleSynthetic) { Require ($view.scope -ceq $plan.scope -and $view.approvedUntilUtc -eq $plan.approvedUntilUtc) 'Actual full-title scope/lifetime not bound to review.' }
     return $view
 }
 function PackagedChildren {
@@ -316,6 +338,11 @@ try {
     $script:qualificationPhase = 'terminal-validation'
     Require ((HashFile $source) -ceq $sourceSha -and (SourceInventory (Split-Path $source -Parent)) -ceq $sourceInventory -and (HashFile $planPath) -ceq $ApprovedPlanSha256 -and (HashFile $plan.invocationPath) -ceq $plan.invocationBytesSha256) 'Original source inventory or reviewed plan changed.'
     Require ((Request POST $route @{expectedRevision=$snapshot.state.revision;commandSha256=$plan.commandSha256} $token).StatusCode -eq 409) 'Duplicate start after observed disposition was not refused.'
+    if ($FullTitleSynthetic) {
+        Require ((HashFile (Join-Path $fixture 'source-proof.json')) -ceq $plan.generatedEvidenceSha256) 'Exact approved source proof changed.'
+        Require ([DateTimeOffset]$snapshot.claim.expiresUtc -eq [DateTimeOffset]$plan.approvedUntilUtc) 'Claim lifetime differs from exact approved plan.'
+        $checks.Add('exact full-title approval expiry and source-proof bytes preserved')
+    }
     $checks.Add('all bounded generated source files intact; final duplicate start refused')
     $terminal = $true
     $script:qualificationPhase = 'child-exit'
@@ -330,7 +357,7 @@ try {
     Require ($observedChildren.manager.Count -eq 1 -and $observedChildren.companion.Count -eq 1 -and $observedChildren.manager.Contains($finalView.childDiagnostics.processId)) 'Expected exactly one observed path-verified Manager and Companion PID, tied to native exit evidence.'
     $checks.Add('exact packaged Manager and Companion children observed and exited with expected disposition code')
     $finalReceiptObservation = if ($null -ne $snapshot.PSObject.Properties['receiptVerification']) { $snapshot.receiptVerification } else { $null }
-    $summary = [ordered]@{ passed=$true; browserTested=$false; sourceCommit=$manifest.source_commit; gitTree=$manifest.git_tree; planSha256=$ApprovedPlanSha256; commandSha256=$plan.commandSha256; originalSha256=$sourceSha; candidateSha256=$candidateSha; disposition=$Disposition; claimId=$claimId; reviewReason=$snapshot.reviewReason; childExitCode=$finalView.childDiagnostics.exitCode; managerPids=@($observedChildren.manager); companionPids=@($observedChildren.companion); completed=$completed; progress=$snapshot.progress; receiptVerification=$finalReceiptObservation; sourceInventory=($sourceInventory | ConvertFrom-Json); checks=$checks; observations=$observations }
+    $summary = [ordered]@{ passed=$true; browserTested=$false; fullTitleSynthetic=[bool]$FullTitleSynthetic; sourceCommit=$manifest.source_commit; gitTree=$manifest.git_tree; planSha256=$ApprovedPlanSha256; commandSha256=$plan.commandSha256; originalSha256=$sourceSha; candidateSha256=$candidateSha; disposition=$Disposition; claimId=$claimId; reviewReason=$snapshot.reviewReason; childExitCode=$finalView.childDiagnostics.exitCode; managerPids=@($observedChildren.manager); companionPids=@($observedChildren.companion); completed=$completed; progress=$snapshot.progress; receiptVerification=$finalReceiptObservation; sourceInventory=($sourceInventory | ConvertFrom-Json); checks=$checks; observations=$observations }
 } catch {
     MarkFailure $_.Exception
     throw "Managed qualification failed in phase $($script:failure.phase); see sanitized failure evidence."

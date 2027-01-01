@@ -50,7 +50,7 @@ public static class ManagedCandidateDispatchWorker
     }
     static bool SameOrUnder(string path,string root)=>path.Equals(root,StringComparison.OrdinalIgnoreCase)||
         path.StartsWith(root+"\\",StringComparison.OrdinalIgnoreCase);
-    static string Physical(Scope scope)
+    internal static string Physical(Scope scope)
     {
         Require(new DriveInfo(Path.GetPathRoot(scope.Root)!).DriveFormat=="NTFS","local NTFS required");
         using var h=CreateFile(scope.Root,0,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
@@ -107,12 +107,13 @@ public static class ManagedCandidateDispatchWorker
         NativeReceiptQualificationSigner signer,string invocationPath,NativeReceiptLocalInvocation input,
         string installationCommit,string installationTree,string approvedInvocationSha256,string approvedCommandSha256,
         CancellationToken ct,Action? additionalInputCheck=null,Action<ReviewedPpsCandidateResult>? additionalResultCheck=null,
-        Action<string,string>? diagnostic=null,bool boundaryOnly=true)
+        Action<string,string>? diagnostic=null,bool boundaryOnly=true,bool fullTitle=false,DateTimeOffset? absoluteExpiry=null)
     {
         string phase="local-invocation-preflight";
         try
         {
             Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Windows x64 only");
+            Require(!fullTitle||(!boundaryOnly&&absoluteExpiry is { } expires&&expires.Offset==TimeSpan.Zero&&expires>DateTimeOffset.UtcNow),"full-title absolute authority required");
             ArgumentNullException.ThrowIfNull(channel);ArgumentNullException.ThrowIfNull(signer);
             Require(Commit(installationCommit)&&Commit(installationTree),"exact pinned installation provenance required");
             ExecutionContract.Hash(approvedInvocationSha256);ExecutionContract.Hash(approvedCommandSha256);
@@ -172,7 +173,7 @@ public static class ManagedCandidateDispatchWorker
                 invocationScope.AssertPinnedRead(invocationName,invocationFile);
                 sourceScope.AssertPinnedRead(review.Source.RelativePath,sourceFile);
                 toolsScope.AssertPinnedRead("bin/ffmpeg.exe",ffmpeg);toolsScope.AssertPinnedRead("bin/ffprobe.exe",ffprobe);
-                Require(WindowsPublication.Observe(sourceFile,true)==review.Source.Observation&&Hash(sourceFile)==review.Source.Sha256&&
+                Require(WindowsPublication.Observe(sourceFile,true)==review.Source.Observation&&(fullTitle||Hash(sourceFile)==review.Source.Sha256)&&
                     WindowsPublication.Observe(sourceFile,true)==review.Source.Observation&&
                     WindowsPublication.Observe(invocationFile,true)==invocationObservation&&Hash(invocationFile)==bytesSha&&
                     invocationBytes.AsSpan().SequenceEqual(ReadBytes(invocationFile,131072))&&
@@ -194,6 +195,7 @@ public static class ManagedCandidateDispatchWorker
             phase="validate-start-binding";
             ValidateStart(start,command,commandSha,invocationSha,installationCommit);
             var binding=start.Binding;
+            Require(!fullTitle||binding.ExpiresUtc<=absoluteExpiry&&binding.Grant.ExpiresUtc<=absoluteExpiry,"full-title claim exceeds local approval");
             using var active=CancellationTokenSource.CreateLinkedTokenSource(ct);
             active.CancelAfter(binding.ExpiresUtc-DateTimeOffset.UtcNow);
             var workCt=active.Token;
@@ -212,8 +214,35 @@ public static class ManagedCandidateDispatchWorker
                 var control=channel.ReceiveAsync(workCt);
                 started=true;
                 phase="native-execution";
+                // Full title hashing and each independent verification phase may
+                // take minutes. Re-observe only the last actual non-encoding
+                // phase, while the native operation is pending. No authority
+                // extension or stale encode FPS is emitted.
+                using var progressStop=CancellationTokenSource.CreateLinkedTokenSource(workCt);
+                async Task KeepNativeContact()
+                {
+                    try{await progress.RepeatNonEncodingContactAsync(progressStop.Token);}
+                    catch(OperationCanceledException) when(progressStop.IsCancellationRequested){/* normal stop */}
+                    catch{active.Cancel();throw;}
+                }
+                var nativeContact=fullTitle?Task.Run(KeepNativeContact):Task.CompletedTask;
                 var run=new WindowsReviewedPpsCandidateWorker(configuration,tools,[commandSha],progress).ExecuteAsync(command,workCt);
-                if(await Task.WhenAny(run,control)==control||control.IsCompleted)
+                Task firstNative;
+                try
+                {
+                    firstNative=fullTitle?await Task.WhenAny(run,control,nativeContact):await Task.WhenAny(run,control);
+                    if(firstNative==nativeContact&&fullTitle&&!run.IsCompleted)
+                    {
+                        active.Cancel();try{await run;}catch{/* no success */}await nativeContact;
+                        throw new IOException("Native contact ended before execution finished.");
+                    }
+                }
+                finally
+                {
+                    progressStop.Cancel();
+                    await nativeContact;
+                }
+                if(firstNative==control||control.IsCompleted)
                 {
                     reason="disconnected";
                     try{ValidateCancel(await control,binding,commandSha);reason="cancelled-unconfirmed";}
@@ -242,7 +271,7 @@ public static class ManagedCandidateDispatchWorker
                     additionalResultCheck(checkCopy);
                 }
                 using(var completed=stageScope.Read(result.RelativePath))
-                    Require(WindowsPublication.Observe(completed,true)==result.Output&&Hash(completed)==result.Sha256&&
+                    Require(WindowsPublication.Observe(completed,true)==result.Output&&(fullTitle||Hash(completed)==result.Sha256)&&
                         WindowsPublication.Observe(completed,true)==result.Output,"completed candidate bytes or identity differ");
                 if(control.IsCompleted)
                 {
@@ -266,6 +295,7 @@ public static class ManagedCandidateDispatchWorker
                     challenge.PublicKeySha256==NativeReceiptRoundtrip.PublicKeyDigest(signer.PublicKeySpki),
                     "challenge differs from exact local command, claim, installation or signer");
                 NativeReceiptRoundtrip.ValidateChallenge(challenge,DateTimeOffset.UtcNow);
+                Require(fullTitle?challenge.ReceiptLifetimePolicy==NativeReceiptVerificationContract.LongLifetimePolicy&&challenge.ExpiresUtc<=absoluteExpiry:challenge.ReceiptLifetimePolicy is null,"receipt policy differs from local plan scope");
                 reason="retained-partial";
                 // Heartbeats share the EXISTING challenge expiry and active
                 // claim lifetime. They are contact only; never renew authority.

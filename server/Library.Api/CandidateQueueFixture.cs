@@ -42,8 +42,14 @@ internal sealed class CandidateQueueFixture
     // review connection is allowed. Never reuse/overwrite an existing queue.
     internal static CandidateQueueFixture? CreateIfRequested(LibraryOptions options,string environment)
     {
-        if(!options.CandidateQueueFixture)return null;
-        Require(environment=="CandidateQualification"&&options.ExecutionBackend==ExecutionMode.Windows&&
+        Require(!options.CandidateFullTitleScope || options.CandidateQueueFixture,
+            "Full-title scope requires explicit isolated candidate gate.");
+        if(!options.CandidateQueueFixture)
+        {
+            Require(environment!="CandidateFullTitle","Full-title environment requires explicit isolated candidate gate.");
+            return null;
+        }
+        Require(environment==(options.CandidateFullTitleScope?"CandidateFullTitle":"CandidateQualification")&&options.ExecutionBackend==ExecutionMode.Windows&&
             options.Roots.Count==0&&options.WorkerQualification is null&&options.ReviewSession is null&&
             options.ReadOnlyConnection is null&&options.FfmpegPath is null&&options.FfprobePath is null&&
             !options.EnableSampleRemux&&!options.EnableSampleEncode&&!options.EnableSampleHandoff&&options.SampleHandoffGrant is null&&
@@ -54,6 +60,8 @@ internal sealed class CandidateQueueFixture
         Require(Path.IsPathFullyQualified(options.DataPath)&&data==options.DataPath&&Path.GetFileName(data)=="catalog",
             "Candidate fixture requires a canonical dedicated catalog path.");
         var parent=Directory.GetParent(data)??throw new InvalidOperationException("Dedicated fixture parent required.");
+        Require(!options.CandidateFullTitleScope || (options.CandidateManagedPlanPath is not null && options.CandidateManagedPlanSha256 is not null),
+            "Full-title scope requires an exact administrator-approved plan and digest.");
         if(options.CandidateManagedPlanPath is not null||options.CandidateManagedPlanSha256 is not null)
         {
             var actual=ManagedCandidateAppSession.Create(options,parent.FullName);

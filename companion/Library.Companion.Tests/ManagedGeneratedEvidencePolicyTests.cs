@@ -114,4 +114,38 @@ public sealed class ManagedGeneratedEvidencePolicyTests
         var modified=f.Proof with {Core=f.Proof.Core with {ProbeSha256=H('f')}};
         Assert.Throws<IOException>(()=>ManagedGeneratedEvidencePolicy.MatchFresh(f.Plan.Command,f.Proof,modified));
     }
+
+    [Fact]
+    public void ApprovedFullTitleProofAcceptsOnlyExactCanonicalStrictTypedEvidence()
+    {
+        var f=Fixture(frames:24,variants:1,audioCodec:"aac");
+        byte[] bytes=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(f.Proof));
+        var plan=f.Plan with {Scope="admin-reviewed-strict-full-title-v1",
+            GeneratedEvidenceSha256=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))};
+        ManagedCandidateAppPlanContract.ValidateFullTitleProof(bytes,plan);
+        var parsed=ManagedFullTitleEvidencePolicy.Read(bytes,plan);
+        Assert.Equal(ExecutionContract.Serialize(f.Proof),ExecutionContract.Serialize(parsed));
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.Read(bytes,plan with {Scope=null}));
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.Read(bytes,plan with {GeneratedEvidenceSha256=H('f')}));
+        var changed=Encoding.UTF8.GetBytes(" "+Encoding.UTF8.GetString(bytes));
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.Read(changed,plan with
+            {GeneratedEvidenceSha256=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(changed))}));
+        Assert.ThrowsAny<Exception>(()=>ManagedFullTitleEvidencePolicy.MatchSource(plan.Command with
+            {SourceProofSha256=H('f')},parsed));
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.MatchSource(plan.Command with
+            {DtsDurationPolicy=ReviewedPpsCandidateContract.DtsDurationPolicy},parsed));
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.MatchSource(plan.Command with
+            {SourceReview=plan.Command.SourceReview with {EditorialClockPolicy=ReviewedPpsCandidateContract.OptionalEditorialClockPolicy}},parsed));
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.MatchSource(plan.Command,parsed with {Executable=true}));
+    }
+
+    [Fact]
+    public void FullTitleResultMustMatchReviewedProofAndRemainStrictCandidateOnly()
+    {
+        var f=Fixture();var result=Result(f);
+        ManagedFullTitleEvidencePolicy.MatchResult(f.Plan.Command,f.Proof,result);
+        var modified=f.Proof with {Core=f.Proof.Core with {ProbeSha256=H('f')}};
+        Assert.Throws<InvalidDataException>(()=>ManagedFullTitleEvidencePolicy.MatchResult(f.Plan.Command,modified,result));
+        Assert.Throws<IOException>(()=>ManagedFullTitleEvidencePolicy.MatchResult(f.Plan.Command,f.Proof,result with {ArchiveEligible=true}));
+    }
 }

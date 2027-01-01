@@ -130,3 +130,28 @@ The script builds from a disposable `git archive` of exactly that commit; no
 untracked sources or local binaries enter the package. It checks self-contained
 private runtime dependencies, verifies every ZIP payload byte against the
 manifest, and refuses to overwrite a prior artifact. No native run is implied.
+
+
+## Qualify the separate full-title scope using generated input only
+
+With the same verified exact package and pinned native tool root, create two
+fresh, empty physically disjoint NTFS parents:
+library-candidate-full-title-<32 lowercase hex UUID> and
+library-candidate-full-title-synthetic-source-<32 lowercase hex UUID>.
+
+```powershell
+.\prep\NativeReceiptQualification.exe --prepare-managed-full-title `
+  '<fresh full-title parent>' '<fresh synthetic source parent>' '<pinned tools>' `
+  '<verified package>\manager\Library.Manager.exe' `
+  '<verified package>\companion\Library.Companion.exe' GPU
+```
+
+The prep console generates only invented input, establishes the exact
+48-frame native strict proof, invokes the actual Companion local preparation
+entry, and prints the exact reviewed plan SHA. No queue or encode until
+separately starting the approved plan. Use the existing runner with that SHA,
+new explicit -FullTitleSynthetic switch, fresh evidence directory and unused
+port. It refuses inputs outside the separately generated scratch and strict
+invented proof shape. CPU and GPU require distinct fresh preparations.
+Cancellation dispositions are unchanged; no actual user media, install,
+production deployment, overwrite or archive is involved.

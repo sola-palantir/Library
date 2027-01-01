@@ -99,4 +99,49 @@ public sealed class CandidateProductFixtureTests
         Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateQualification"));
         Assert.Equal("paused",NativeCandidateQueueStore.Open(path,instance).Get(gpu.Command.JobId).State.Status);
     }
+    [Fact]
+    public void FullTitleScopeRequiresSeparateExplicitGateEnvironmentAndExactPlanWithoutCreatingState()
+    {
+        using var scratch=new Scratch();var options=scratch.Options();
+        options.CandidateQueueFixture=false;options.CandidateFullTitleScope=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"Production"));
+        options.CandidateFullTitleScope=false;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateFullTitle"));
+        options.CandidateQueueFixture=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateFullTitle"));
+        options.CandidateFullTitleScope=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateQualification"));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"Production"));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.ExplicitLoopbackPort(options,Configuration("http://0.0.0.0:5080")));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateFullTitle"));
+        options.CandidateManagedPlanSha256=new string('a',64);
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateFullTitle"));
+        options.CandidateManagedPlanSha256=null;
+        options.CandidateManagedPlanPath=Path.Combine(scratch.Parent,"managed-candidate-plan.json");
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateFullTitle"));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(scratch.Parent));
+    }
+    [Fact]
+    public void ExpiredFullTitleActiveFailureUsesConservativeSweepAndRetainsActiveSlot()
+    {
+        using var scratch=new Scratch();var options=scratch.Options();
+        Assert.NotNull(CandidateQueueFixture.CreateIfRequested(options,"CandidateQualification"));
+        var path=Path.Combine(scratch.Parent,"candidate-queue.sqlite");
+        var cs=new SqliteConnectionStringBuilder {DataSource=path,Mode=SqliteOpenMode.ReadOnly,Pooling=false};
+        string instance;
+        using(var conn=new SqliteConnection(cs.ConnectionString))
+        {conn.Open();using var cmd=conn.CreateCommand();cmd.CommandText="SELECT instance_id FROM queue_identity";instance=(string)cmd.ExecuteScalar()!;}
+        var store=NativeCandidateQueueStore.Open(path,instance);
+        var active=Assert.Single(store.ListReviews(),row=>row.Snapshot.State.Status=="running");
+        var claim=Assert.IsType<NativeCandidateClaimReceipt>(active.Snapshot.Claim);
+        // The invented fixture exercises only the existing durable failure
+        // disposition with a virtual clock; no actual full-title work occurs.
+        ManagedCandidateAppSession.RetainFailedActiveClaim(store,claim,true,claim.ExpiresUtc);
+        var after=NativeCandidateQueueStore.Open(path,instance).Get(claim.JobId);
+        Assert.Equal("review-required",after.State.Status);Assert.Equal("authority-expired-or-revoked",after.ReviewReason);
+        Assert.Equal(claim.ClaimId,after.Claim!.ClaimId);Assert.Null(after.CompletedCandidate);Assert.Null(after.QuarantinedResult);
+        using var verify=new SqliteConnection(cs.ConnectionString);verify.Open();using var query=verify.CreateCommand();
+        query.CommandText="SELECT job_id FROM active_slot WHERE slot=1";
+        Assert.Equal(claim.JobId,query.ExecuteScalar());
+    }
 }

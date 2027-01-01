@@ -36,6 +36,37 @@ internal sealed class NativeCandidateProgressReporter : IProgress<Rf20Progress>
     internal long Count {get{lock(gate)return history.Count;}}
     internal NativeCandidateProgress[] Snapshot(){lock(gate)return history.Snapshot();}
 
+    // Only the explicitly approved full-title worker runs this timer and
+    // only while its real native execution task is pending. Repeat the last
+    // actual non-encoding phase as contact, not an estimate of progress.
+    // Never replay stale FPS/ETA, invent a phase, or repeat candidate-ready.
+    internal const long NonEncodingContactIntervalMilliseconds=30000;
+    internal bool RepeatNonEncodingPhase()
+    {
+        lock(gate)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            long now=elapsed();
+            if(now<0||now<lastObserved)
+                throw new IOException("Managed native progress elapsed clock regressed.");
+            lastObserved=now;
+            if(boundaryOnly||history.Last is not { } last||last.Phase is "encoding" or "candidate-ready"||
+                now-lastSent<NonEncodingContactIntervalMilliseconds)return false;
+            var observation=last with {Sequence=checked(history.Count+1)};
+            history.ValidateNext(observation);
+            send(observation);
+            history.Append(observation);
+            lastSent=now;
+            return true;
+        }
+    }
+    internal async Task RepeatNonEncodingContactAsync(CancellationToken stop)
+    {
+        using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(NonEncodingContactIntervalMilliseconds));
+        while(await timer.WaitForNextTickAsync(stop))
+            RepeatNonEncodingPhase();
+    }
+
     public void Report(Rf20Progress actual)
     {
         // The older synthetic qualification wrapper deliberately sampled two
