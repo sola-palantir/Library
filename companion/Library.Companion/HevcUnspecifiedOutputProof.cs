@@ -141,6 +141,12 @@ internal static class HevcUnspecifiedOutputPolicy
                 ? bits.PictureTimingAuCpbDelayBits != 0 || bits.PictureTimingDpbOutputDelayBits != 0
                 : bits.PictureTimingSeiPayloads != bits.Pictures || bits.Sei != bits.Pictures ||
                     bits.PictureTimingAuCpbDelayBits is < 1 or > 32 || bits.PictureTimingDpbOutputDelayBits is < 1 or > 32) ||
+            bits.ShortTermSpsSelectedSlices != 0 || bits.IdrPictures < 0 || bits.IdrPictures > bits.Pictures ||
+            (bits.ShortTermSpsSets == 0
+                ? bits.ShortTermSpsNegativePictures != 0 || bits.ShortTermSliceExplicitSets != 0
+                : bits.ShortTermSpsSets != 1 || bits.ShortTermSpsNegativePictures != 5 ||
+                    bits.PictureTimingSeiPayloads != bits.Pictures || bits.IdrPictures <= 0 ||
+                    bits.ShortTermSliceExplicitSets != bits.Pictures - bits.IdrPictures) ||
             !copied.SequenceEqual(source.CopiedPackets))
             throw new IOException("HEVC output does not preserve complete source frame/timeline/track and limited-unspecified semantics.");
         foreach (var hash in new[] { container.CodecPrivateSha256, container.MetadataSha256, container.VpsSha256,

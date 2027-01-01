@@ -125,10 +125,14 @@ internal static class ReviewedPpsCandidatePolicy
     internal static void CheckProfileTiming(string profile, HevcBitstreamProof bits)
     {
         if (profile == Cpu && bits.PictureTimingSeiPayloads == 0 &&
-            bits.PictureTimingAuCpbDelayBits == 0 && bits.PictureTimingDpbOutputDelayBits == 0) return;
+            bits.PictureTimingAuCpbDelayBits == 0 && bits.PictureTimingDpbOutputDelayBits == 0 &&
+            bits.ShortTermSpsSets == 0 && bits.ShortTermSpsNegativePictures == 0 &&
+            bits.ShortTermSpsSelectedSlices == 0 && bits.ShortTermSliceExplicitSets == 0) return;
         if (profile == Gpu && bits.Pictures > 0 && bits.PictureTimingSeiPayloads == bits.Pictures &&
-            bits.Sei == bits.Pictures && bits.PictureTimingAuCpbDelayBits == 16 && bits.PictureTimingDpbOutputDelayBits == 6) return;
-        throw new IOException("Encoder timing syntax differs from the exact qualified candidate profile.");
+            bits.Sei == bits.Pictures && bits.PictureTimingAuCpbDelayBits == 16 && bits.PictureTimingDpbOutputDelayBits == 6 &&
+            bits.ShortTermSpsSets == 1 && bits.ShortTermSpsNegativePictures == 5 && bits.ShortTermSpsSelectedSlices == 0 &&
+            bits.IdrPictures > 0 && bits.IdrPictures <= bits.Pictures && bits.ShortTermSliceExplicitSets == bits.Pictures - bits.IdrPictures) return;
+        throw new IOException("Encoder timing/reference syntax differs from the exact qualified candidate profile.");
     }
 
     // Global exclusive media-worker lease prevents concurrent work; durable

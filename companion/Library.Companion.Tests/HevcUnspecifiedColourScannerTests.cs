@@ -38,7 +38,7 @@ public sealed class HevcUnspecifiedColourScannerTests
         b.F(progressive); b.F(!progressive); b.F(); b.F(true);
         b.U(0, 32); b.U(0, 11); b.F(); b.U(120, 8);
     }
-    private static void Ordering(Bits b) { b.F(true); b.Ue(4); b.Ue(2); b.Ue(5); }
+    private static void Ordering(Bits b, uint buffering = 4) { b.F(true); b.Ue(buffering); b.Ue(2); b.Ue(5); }
     private static byte[] Vps(int id = 0)
     {
         var b = new Bits(); b.U((uint)id, 4); b.F(true); b.F(true); b.U(0, 6); b.U(0, 3); b.F(true); b.U(65535, 16);
@@ -47,12 +47,21 @@ public sealed class HevcUnspecifiedColourScannerTests
     private static byte[] Sps(bool vui = true, bool signal = true, bool full = false, int[]? colour = null,
         bool progressive = true, bool field = false, uint bitDepth = 0, uint chroma = 1, uint id = 0, int vps = 0, uint[]? chromaLoc = null, bool hrd = false, bool nalHrd = true, bool vclHrd = false,
         bool subpic = false, uint cpbCountMinus1 = 0, int auBits = 16, int dpbBits = 6, bool frameFieldInfo = false,
-        bool fixedGeneral = true, bool fixedWithin = true, bool lowDelay = false)
+        bool fixedGeneral = true, bool fixedWithin = true, bool lowDelay = false,
+        uint spsRpsCount = 0, uint spsNeg = 5, uint spsPos = 0, uint spsDelta = 0, bool spsLastUsed = false,
+        bool longTerm = false, bool temporalMvp = false, uint buffering = 5)
     {
         var b = new Bits(); b.U((uint)vps, 4); b.U(0, 3); b.F(true); Profile(b, progressive); b.Ue(id); b.Ue(chroma);
         b.Ue(1920); b.Ue(1080); b.F(); b.Ue(bitDepth); b.Ue(bitDepth); b.Ue(4);
-        Ordering(b); b.Ue(0); b.Ue(3); b.Ue(0); b.Ue(3); b.Ue(0); b.Ue(0);
-        b.F(); b.F(); b.F(true); b.F(); b.Ue(0); b.F(); b.F(true); b.F(true);
+        Ordering(b, spsRpsCount > 0 ? buffering : 4); b.Ue(0); b.Ue(3); b.Ue(0); b.Ue(3); b.Ue(0); b.Ue(0);
+        b.F(); b.F(); b.F(true); b.F(); b.Ue(spsRpsCount);
+        if (spsRpsCount > 0)
+        {
+            b.Ue(spsNeg); b.Ue(spsPos);
+            for (uint i = 0; i < spsNeg; i++) { b.Ue(spsDelta); b.F(i != spsNeg - 1 || spsLastUsed); }
+            for (uint i = 0; i < spsPos; i++) { b.Ue(0); b.F(true); }
+        }
+        b.F(longTerm); b.F(spsRpsCount == 0 || temporalMvp); b.F(true);
         b.F(vui);
         if (vui)
         {
@@ -240,6 +249,60 @@ public sealed class HevcUnspecifiedColourScannerTests
         Assert.Throws<IOException>(()=>new HevcUnspecifiedColourScanner(data.Length,v,Sps(hrd:true,vclHrd:true),p));
         using var undeclared=new HevcUnspecifiedColourScanner(data.Length,v,Sps(),p);
         Assert.Throws<IOException>(()=>undeclared.Write(data));
+    }
+    private static byte[] ExplicitRpsSlice(uint[] negatives, uint[] positives, bool selectSps = false,
+        bool predicted = false, bool positiveUsed = true, bool truncated = false, uint poc = 6)
+    {
+        var b = new Bits();
+        b.F(true); b.Ue(0); b.Ue(0); b.U(poc, 8);
+        b.F(selectSps);
+        if (!selectSps)
+        {
+            b.F(predicted);
+            if (!predicted)
+            {
+                b.Ue((uint)negatives.Length); b.Ue((uint)positives.Length);
+                if (truncated) return Nal(1,b.Finish());
+                foreach (uint delta in negatives) { b.Ue(delta); b.F(true); }
+                foreach (uint delta in positives) { b.Ue(delta); b.F(positiveUsed); }
+            }
+        }
+        b.U(0xaa,8); return Nal(1,b.Finish());
+    }
+
+    [Fact]
+    public void ExplicitShortTermReferenceSyntaxIsBoundedAndSeeded()
+    {
+        byte[] v = Vps(), s = Sps(hrd:true,spsRpsCount:1), p = Pps();
+        byte[] data = Annex(Timing(0,2),v,s,p,Slice(),Timing(1,5),ExplicitRpsSlice([0,1,1],[0,1]));
+        using var scanner = new HevcUnspecifiedColourScanner(data.Length,v,s,p);
+        scanner.Write(data);
+        var result = scanner.Complete();
+        Assert.Equal(2,result.Pictures);
+        Assert.Equal(2,result.PictureTimingSeiPayloads);
+        Assert.Equal(1,result.ShortTermSpsSets);
+        Assert.Equal(5,result.ShortTermSpsNegativePictures);
+        Assert.Equal(1,result.ShortTermSliceExplicitSets);
+        Assert.Equal(1,result.IdrPictures);
+    }
+
+    [Fact]
+    public void ExplicitShortTermReferenceSyntaxRefusesUnsupportedSetsAndSlices()
+    {
+        byte[] v = Vps(), s = Sps(hrd:true,spsRpsCount:1), p = Pps(), a = Slice();
+        foreach (byte[] badSps in new[] {
+            Sps(hrd:false,spsRpsCount:1), Sps(hrd:true,spsRpsCount:2),
+            Sps(hrd:true,spsRpsCount:1,spsNeg:6), Sps(hrd:true,spsRpsCount:1,spsNeg:4),
+            Sps(hrd:true,spsRpsCount:1,spsPos:1), Sps(hrd:true,spsRpsCount:1,spsDelta:1),
+            Sps(hrd:true,spsRpsCount:1,spsLastUsed:true), Sps(hrd:true,spsRpsCount:1,longTerm:true),
+            Sps(hrd:true,spsRpsCount:1,temporalMvp:true), Sps(hrd:true,spsRpsCount:1,buffering:4)
+        }) Assert.Throws<IOException>(()=>Scan(Annex(v,badSps,p,Timing(0,2),a)));
+        foreach (byte[] badSlice in new[] {
+            ExplicitRpsSlice([0],[0],selectSps:true), ExplicitRpsSlice([0],[0],predicted:true),
+            ExplicitRpsSlice([0,0,0,0,0,0],[]), ExplicitRpsSlice([0,0,0,0],[0,0]),
+            ExplicitRpsSlice([0],[0,0,0]), ExplicitRpsSlice([0],[0],positiveUsed:false),
+            ExplicitRpsSlice([256],[]), ExplicitRpsSlice([0,0,0],[0,0],truncated:true)
+        }) Assert.Throws<IOException>(()=>Scan(Annex(v,s,p,Timing(0,2),a,Timing(1,5),badSlice)));
     }
     [Fact]
     public void RefusesBudgetOverflowAndIncompleteStream()

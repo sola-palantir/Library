@@ -130,13 +130,21 @@ public sealed class HevcUnspecifiedOutputProofTests
         Assert.Throws<IOException>(()=>Match(container with { PictureTimingSeiPayloads=23 },bits with { PictureTimingSeiPayloads=23 }));
         Assert.Throws<IOException>(()=>Match(container with { SeiNals=25, NonConfigNals=49 },bits with { Sei=25, NonConfigNals=49, Nals=52 }));
         Assert.Throws<IOException>(()=>Match(Container(),Bits() with { PictureTimingAuCpbDelayBits=16 }));
+        var rps = bits with { ShortTermSpsSets=1, ShortTermSpsNegativePictures=5, ShortTermSliceExplicitSets=23, IdrPictures=1 };
+        Match(container,rps);
+        Assert.Throws<IOException>(()=>Match(container,rps with { ShortTermSpsSelectedSlices=1 }));
+        Assert.Throws<IOException>(()=>Match(container,rps with { ShortTermSliceExplicitSets=22 }));
+        Assert.Throws<IOException>(()=>Match(container,rps with { ShortTermSpsNegativePictures=4 }));
+        Assert.Throws<IOException>(()=>Match(container,rps with { IdrPictures=25 }));
+        Assert.Throws<IOException>(()=>Match(Container(),Bits() with { ShortTermSpsSets=1, ShortTermSpsNegativePictures=5, ShortTermSliceExplicitSets=23, IdrPictures=1 }));
     }
 
     [Fact]
     public void ExactCandidateProfilesRefuseDifferentEncoderTiming()
     {
         var cpu=Bits();
-        var gpu=cpu with { Sei=24, PictureTimingSeiPayloads=24, PictureTimingAuCpbDelayBits=16, PictureTimingDpbOutputDelayBits=6 };
+        var gpu=cpu with { Sei=24, PictureTimingSeiPayloads=24, PictureTimingAuCpbDelayBits=16, PictureTimingDpbOutputDelayBits=6,
+            ShortTermSpsSets=1, ShortTermSpsNegativePictures=5, ShortTermSliceExplicitSets=23, IdrPictures=1 };
         ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Cpu,cpu);
         ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu);
         Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Cpu,gpu));
@@ -145,6 +153,12 @@ public sealed class HevcUnspecifiedOutputProofTests
         Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { PictureTimingDpbOutputDelayBits=7 }));
         Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { PictureTimingSeiPayloads=23 }));
         Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { Sei=25 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { ShortTermSpsSets=0 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { ShortTermSpsNegativePictures=4 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { ShortTermSpsSelectedSlices=1 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { ShortTermSliceExplicitSets=22 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Gpu,gpu with { IdrPictures=0 }));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.CheckProfileTiming(ReviewedPpsCandidatePolicy.Cpu,cpu with { ShortTermSpsSets=1 }));
     }
 
     [Fact]

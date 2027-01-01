@@ -72,3 +72,18 @@ payload boundary parsing counts SEI NALs/type-1 payloads independently; exact
 nonconfiguration NAL sequence hashes and both counts must match the full
 Annex-B syntax proof. The existing bounded non-HRD SEI types remain unchanged.
 This establishes syntax and association, not a general HRD buffer-model proof.
+
+### Narrow generated HEVC short-term reference syntax
+
+The invented pinned NVENC sample declares one explicit SPS short-term reference
+set, five negative deltas of -1 each, use flags 11110, no positive references
+and maximum decoded-picture buffering minus one of 5. Non-IDR slices explicitly
+select their own non-interpredicted short-term set, never the SPS set. The
+bounded parser verifies POC width, set cardinality (1–5 negative, 0–2 positive,
+total ≤5), observed delta ranges and cumulative POC bounds, and positive
+references marked used. Long-term, interpredicted and selected-SPS references,
+other SPS patterns and unqualified temporal MVP are refused. The independent
+raw-NAL digest and hvcC hashes still bind configuration and slice bytes before
+and after Annex-B conversion. A complete independent decode remains mandatory;
+this is structural evidence, not reference-decoder conformance. Zero-SPS-RPS
+non-HRD behavior is unchanged.

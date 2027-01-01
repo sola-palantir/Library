@@ -67,3 +67,10 @@ The immutable GPU profile additionally requires the observed 16-bit AU CPB and
 requires no such timing. No metadata is stripped as a workaround; HDR, timecode, unsupported SEI and
 unqualified syntax still refuse. Exact native GPU qualification must pass the
 same output checks as CPU.
+
+The candidate's pinned GPU profile additionally requires the observed one SPS
+short-term set (five negative references) and one qualified explicit reference
+set per non-IDR coded picture, no slice selecting the SPS set, and at least one
+IDR. The CPU profile retains its zero-SPS-set requirement. Exact counts and
+hvcC/non-config digest evidence remain bound to the candidate receipt. Unknown
+metadata, editorial timecode, HDR and unsupported syntax are not accepted.
