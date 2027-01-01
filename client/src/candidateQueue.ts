@@ -364,11 +364,12 @@ function recoveryShape(value: unknown): value is CandidateRecovery {
     from === null ||
     until === null ||
     until <= from ||
-    until - from > 24 * 60 * 60 * 1000 ||
+    until - from > 12 * 60 * 60 * 1000 ||
     typeof value.status !== "string" ||
     !Object.hasOwn(recoveryStatuses, value.status) ||
     !nonnegativeInt(value.revision) ||
-    (value.sequence !== null && !positiveInt(value.sequence)) ||
+    (value.sequence !== null &&
+      (!positiveInt(value.sequence) || value.sequence > 32768)) ||
     (value.claimId !== null && !idShape(value.claimId)) ||
     (value.phase !== null &&
       (typeof value.phase !== "string" ||
@@ -425,7 +426,13 @@ export function recoveryApprovalActive(
 ) {
   const from = utcMilliseconds(recovery.approvedFromUtc);
   const until = utcMilliseconds(recovery.approvedUntilUtc);
-  return from !== null && until !== null && from <= now && now < until;
+  return (
+    from !== null &&
+    until !== null &&
+    until - from <= 12 * 60 * 60 * 1000 &&
+    from <= now &&
+    now < until
+  );
 }
 export function canRecoverCandidate(
   recovery: CandidateRecovery,

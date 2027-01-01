@@ -395,7 +395,14 @@ production authorization. No source/catalog/Plex writes or promotion.
 ### Interruption and durability
 
 `recovery-controller-state` is a distinct write-once, hash-chained one-attempt
-journal. Native state, reservation and previous evidence are unchanged except
+journal. The controller holds local NTFS volume/ancestor/parent and state
+directory handles against write/delete sharing for its lifetime, creates the
+state atomically in the exact resolved physical namespace, and opens only
+fixed direct-child journal names without following reparse points. Journal
+files are checked as singly linked regular files at the scoped volume GUID
+path, with identity and bytes matched before receipt admission; the exact
+approved plan and invocation handles are also held. Competing namespace
+changes, replacement files and unexpected entries fail closed. Native state, reservation and previous evidence are unchanged except
 for the separately approved native staging transition and its own genuine
 recovery journals. Failure, expiry, cancel, unconfirmed disconnect, interrupted
 publication or process loss leave a review-required/tombstoned attempt. A

@@ -1018,3 +1018,41 @@ test("recovery completion requires exact final physical identity and nonauthorit
     parseCandidateQueue({ ...view, recovery: { ...row, phase: "unknown" } }),
   );
 });
+
+// Recovery approval and authenticated observation bounds mirror the native
+// recovery contract, not the longer ordinary full-title policy.
+test("recovery rejects approval windows beyond twelve hours and observations beyond 32768", () => {
+  const view = recoveryFixture();
+  const row = view.recovery!;
+  const exactUntil = "2027-01-01T13:00:00Z";
+  assert.equal(
+    parseCandidateQueue({
+      ...view,
+      recovery: { ...row, approvedUntilUtc: exactUntil },
+    }).recovery?.approvedUntilUtc,
+    exactUntil,
+  );
+  const over = { ...row, approvedUntilUtc: "2027-01-01T13:00:00.001Z" };
+  assert.throws(() => parseCandidateQueue({ ...view, recovery: over }));
+  assert.equal(
+    canRecoverCandidate(over, false, Date.parse(row.approvedFromUtc)),
+    false,
+  );
+  const active: CandidateRecovery = {
+    ...row,
+    status: "running",
+    launchAllowed: false,
+    claimId: id,
+    phase: "verify-decode",
+    sequence: 32768,
+    lastContactUtc: "2027-01-01T02:00:00Z",
+  };
+  assert.equal(
+    parseCandidateQueue({ ...view, recovery: active }).recovery?.sequence,
+    32768,
+  );
+  for (const sequence of [-1, 0, 1.5, 32769, Number.MAX_SAFE_INTEGER])
+    assert.throws(() =>
+      parseCandidateQueue({ ...view, recovery: { ...active, sequence } }),
+    );
+});

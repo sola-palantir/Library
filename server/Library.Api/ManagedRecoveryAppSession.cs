@@ -15,12 +15,14 @@ internal sealed class ManagedRecoveryAppSession
     internal const string StateDirectory="recovery-controller-state";
     const int MaxEvents=32768;
     readonly ManagedRecoveryPlan plan;
-    readonly string planPath,planSha,stateRoot;
+    readonly string planPath,planSha;
+    readonly WindowsRecoveryControllerScope scope;
+    readonly FileStream planFile,invocationFile;
     readonly object gate=new();
     readonly CancellationTokenSource stopping=new();
     readonly TaskCompletionSource<bool> cancelRequested=new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly FileStream stateLock;
-    readonly List<string> journalDigests=[];
+    readonly List<(string Sha,WindowsRecoveryControllerScope.FileIdentity Identity)> journalDigests=[];
     string status="queued", previousSha=new string('0',64);
     string? claimId,phase,failureCategory,resultSha256;
     WorkerSource? completedCandidate;
@@ -33,8 +35,8 @@ internal sealed class ManagedRecoveryAppSession
     static void Require(bool valid,string detail){if(!valid)throw new InvalidDataException("Managed recovery: "+detail);}
     sealed record JournalEvent(long Sequence,string PreviousSha256,string Kind,DateTimeOffset Utc,string PlanSha256,JsonElement Payload);
 
-    ManagedRecoveryAppSession(ManagedRecoveryPlan plan,string path,string sha,string root,FileStream stateLock)
-        =>(this.plan,planPath,planSha,stateRoot,this.stateLock)=(plan,path,sha,root,stateLock);
+    ManagedRecoveryAppSession(ManagedRecoveryPlan plan,string path,string sha,WindowsRecoveryControllerScope scope,FileStream stateLock,FileStream planFile,FileStream invocationFile)
+        =>(this.plan,planPath,planSha,this.scope,this.stateLock,this.planFile,this.invocationFile)=(plan,path,sha,scope,stateLock,planFile,invocationFile);
 
     internal static ManagedRecoveryAppSession Create(LibraryOptions options,string parent)
     {
@@ -43,29 +45,40 @@ internal sealed class ManagedRecoveryAppSession
         string sha=options.CandidateManagedPlanSha256??throw new InvalidDataException("Recovery plan digest missing.");
         Require(path==Path.Combine(parent,ManagedRecoveryPlanContract.PlanName),"exact approved sibling recovery plan required");
         Require(Path.GetFileName(parent).StartsWith(ManagedRecoveryPlanContract.ParentPrefix,StringComparison.Ordinal),"dedicated recovery parent required");
-        var plan=ManagedRecoveryPlanContract.ReadApproved(path,sha);
-        Require(ManagedRecoveryPlanContract.Remaining(plan,DateTimeOffset.UtcNow)>TimeSpan.Zero,"approved recovery lifetime expired");
-        // Shared plan validates roots/package/physical separation. Reserve an
-        // independent controller directory only after exact plan verification.
-        string root=Path.Combine(parent,StateDirectory);
-        Require(!File.Exists(root)&&!Directory.Exists(root),"existing recovery controller attempt requires explicit offline review; no retry");
-        for(var directory=new DirectoryInfo(parent);directory is not null;directory=directory.Parent)
-            Require(directory.Exists&&(directory.Attributes&FileAttributes.ReparsePoint)==0,"reparse or missing recovery parent");
-        Require(!File.Exists(Path.Combine(parent,"catalog"))&&!Directory.Exists(Path.Combine(parent,"catalog")),
-            "recovery app requires a fresh isolated catalog");
-        Require(Directory.EnumerateFileSystemEntries(parent).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{path,plan.InvocationPath}),
-            "recovery parent must contain only the exact approved plan and fixed invocation");
-        Directory.CreateDirectory(root);
-        Require(!Directory.EnumerateFileSystemEntries(root).Any(),"controller state must be fresh");
-        var held=new FileStream(Path.Combine(root,"attempt.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,4096,FileOptions.WriteThrough);
+        // Hold physical ancestor/parent handles before plan verification and
+        // before any controller state directory or journal file can be created.
+        var scope=new WindowsRecoveryControllerScope(parent);FileStream? held=null,planPin=null,invocationPin=null;
         try
         {
-            var instance=new ManagedRecoveryAppSession(plan,path,sha,root,held);
+            planPin=scope.OpenParentRead(ManagedRecoveryPlanContract.PlanName);
+            invocationPin=scope.OpenParentRead(ManagedRecoveryPlanContract.InvocationName);
+            Require(Hash(planPin,131072)==sha,"physical approved plan digest differs");
+            var plan=ManagedRecoveryPlanContract.ReadApproved(path,sha);
+            Require(Hash(invocationPin,ManagedRecoveryPlanContract.MaxInvocationBytes)==plan.InvocationBytesSha256,
+                "physical approved invocation digest differs");
+            Require(ManagedRecoveryPlanContract.Remaining(plan,DateTimeOffset.UtcNow)>TimeSpan.Zero,"approved recovery lifetime expired");
+            scope.AssertDirectories();
+            Require(scope.ParentNames().ToHashSet(StringComparer.Ordinal).SetEquals(new[]{ManagedRecoveryPlanContract.PlanName,ManagedRecoveryPlanContract.InvocationName}),
+                "recovery parent must contain only the exact approved plan and fixed invocation");
+            scope.CreateState(StateDirectory);
+            held=scope.CreateFileNew("attempt.lock");
+            var instance=new ManagedRecoveryAppSession(plan,path,sha,scope,held,planPin,invocationPin);
             instance.Append("admitted",new{jobId=plan.Command.JobId,planSha256=sha,commandSha256=plan.CommandSha256,
                 plan.ReviewSha256,plan.ApprovedRecoveryEvidenceSha256,plan.InstallationCommit,plan.InstallationTree,plan.Reconcile});
             return instance;
         }
-        catch{held.Dispose();throw;}
+        catch{held?.Dispose();invocationPin?.Dispose();planPin?.Dispose();scope.Dispose();throw;}
+    }
+    static string Hash(FileStream file,int maximum)
+    {
+        Require(file.Length>0&&file.Length<=maximum,"bounded exact recovery file required");
+        file.Position=0;var sha=Convert.ToHexStringLower(SHA256.HashData(file));file.Position=0;return sha;
+    }
+    void CheckPins()
+    {
+        scope.AssertFile("attempt.lock",stateLock);
+        scope.AssertParentFile(ManagedRecoveryPlanContract.PlanName,planFile);
+        scope.AssertParentFile(ManagedRecoveryPlanContract.InvocationName,invocationFile);
     }
 
     // All mutation while gate held. Neither a failed journal write nor a
@@ -76,15 +89,20 @@ internal sealed class ManagedRecoveryAppSession
         Require(!journalFault&&events<MaxEvents,"journal unavailable or event budget exhausted");
         try
         {
-            Require((File.GetAttributes(stateRoot)&FileAttributes.ReparsePoint)==0,"recovery journal root changed");
+            CheckPins();
             var payload=JsonSerializer.SerializeToElement(value,ExecutionContract.Json);
             var row=new JournalEvent(events,previousSha,kind,DateTimeOffset.UtcNow,planSha,payload);
             byte[] bytes=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(row));
             Require(bytes.Length<=1024*1024,"recovery journal event byte budget exceeded");
-            string path=Path.Combine(stateRoot,$"{events:D5}.json");
-            using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
-            {file.Write(bytes);file.Flush(true);}
-            previousSha=Convert.ToHexStringLower(SHA256.HashData(bytes));journalDigests.Add(previousSha);events++;
+            string name=$"{events:D5}.json";
+            WindowsRecoveryControllerScope.FileIdentity identity;
+            using(var file=scope.CreateFileNew(name))
+            {
+                identity=scope.AssertFile(name,file);file.Write(bytes);file.Flush(true);
+                Require(scope.AssertFile(name,file)==identity,"new recovery journal file identity changed");
+            }
+            CheckPins();
+            previousSha=Convert.ToHexStringLower(SHA256.HashData(bytes));journalDigests.Add((previousSha,identity));events++;
         }
         catch{journalFault=true;throw;}
     }
@@ -92,19 +110,20 @@ internal sealed class ManagedRecoveryAppSession
     {
         try
         {
-            var actual=Directory.EnumerateFileSystemEntries(stateRoot).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
+            CheckPins();
+            var actual=scope.Names().ToHashSet(StringComparer.Ordinal);
             Require(actual.Count==events+1&&actual.Remove("attempt.lock"),"unexpected recovery controller journal entries");
             for(int i=0;i<journalDigests.Count;i++)
             {
                 string name=$"{i:D5}.json";
                 Require(actual.Remove(name),"missing exact recovery controller journal event");
-                string path=Path.Combine(stateRoot,name);
-                Require((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0,"unsafe recovery journal event");
-                using var read=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
-                Require(read.Length is >0 and <=1024*1024&&Convert.ToHexStringLower(SHA256.HashData(read))==journalDigests[i],
-                    "recovery controller journal event changed");
+                using var read=scope.OpenRead(name);
+                var expected=journalDigests[i];
+                Require(scope.AssertFile(name,read)==expected.Identity&&Hash(read,1024*1024)==expected.Sha&&scope.AssertFile(name,read)==expected.Identity,
+                    "recovery controller journal event identity or bytes changed");
             }
             Require(actual.Count==0,"unexpected recovery controller state");
+            CheckPins();
         }
         catch{journalFault=true;throw;}
     }
@@ -338,6 +357,6 @@ internal sealed class ManagedRecoveryAppSession
         stopping.Cancel();
         Task? active;lock(gate)active=operation;
         if(active is not null)try{active.Wait(TimeSpan.FromSeconds(40));}catch{}
-        if(active is null||active.IsCompleted)stateLock.Dispose();
+        if(active is null||active.IsCompleted){stateLock.Dispose();invocationFile.Dispose();planFile.Dispose();scope.Dispose();}
     }
 }
