@@ -696,3 +696,164 @@ intent, active lock, malformed and ambiguous marker refusals, and no mutation;
 it must refuse the full evidence result because the invented PCM has no
 genuine DTS-HD MA mismatch. That is not a positive DTS qualification. Do
 not fabricate DTS samples or treat invented refusal as successful recovery.
+
+
+### Complete an independently verified abandoned candidate (staging only)
+
+This separate operator-approved transition consumes the **actual completed
+read-only recovery evidence** from the previous section. It is not a replay
+of the original encode. The input must include the exact approved prior
+AbandonedReviewedPpsRecoveryEvidence, not a diagnostic claim, a hand-written
+worker result, or a different copy with similar media content.
+
+The native transition is intentionally restricted to the original explicit
+DTS normalization reviewed-PPS command. It holds the original existing
+worker lease exclusively and pins the original source, real historical
+invocation and original immutable intent. It opens the exact existing
+partial as a native exclusive reservation (no candidate creation, no writes
+to media bytes), recomputes the full source, output, precisely permitted
+DTS discrepancy and full native decode proofs, and requires its resulting
+read-only recovery evidence digest to equal the independently approved
+prior evidence exactly. Only then may it record distinct recovery lineage
+and publish the existing reservation to its deterministic final stage
+name using the native atomic **no-overwrite** rename.
+
+The old worker intent remains byte-for-byte unchanged; the original missing
+worker validated/completed journals must stay missing. Instead the operation
+writes only these new, typed, deterministic recovery markers in the old
+isolated state root:
+
+- reviewed-pps-<job ID>.recovery-intent.json
+- reviewed-pps-<job ID>.recovery-verified.json
+- reviewed-pps-<job ID>.recovery-completed.json
+
+The second marker binds the actual fresh partial proof; it must be durable
+before publication. After rename the native verifier independently opens
+the exact final path read-only, checks the same source/candidate bytes and
+identities, repeats full proof including DTS normalization and full decode,
+and uses the exact final-path equivalence comparator to compare against
+the verified partial (only dependent path-specific identifiers may differ).
+Only then may it write the recovery completion evidence. It contains
+recovered origin and exact prior/fresh/source/candidate/final proof digests;
+the original encoder's peak-memory or throughput data is **unknown** and
+not invented. This is genuine offline staged completion, **not** an ordinary
+native encoder result, signed managed terminal receipt, catalog import,
+production eligibility, archive approval or a source replacement.
+
+#### Prepare a distinct exact completion approval
+
+Use the exact new manifest-verified qualification artifact. Preserve the
+historical invocation, the source, the approved PR30 supervised recovery
+launch/child/exit/stdout records, and the old intent. Verify the prior
+actual recovery returned a real zero exit, completed=true, its recorded
+stdout/stderr hashes match, and fullDecodePerformed=true with all authority
+flags false. Recompute the exact typed evidence SHA against the approved
+PR30 digest. The prior evidence must be genuine and individually approved,
+not fabricated from similar checks.
+
+Create a canonical AbandonedReviewedPpsCompletionHarness.Invocation in
+a fresh separate request directory, outside the old source, stage, state,
+tools and historical invocation folders. Use actual prior approved values
+and typed .NET JSON serialization; no user media is copied.
+
+```powershell
+# Load the exact new manifest-verified package DLLs first (same as above).
+# $priorRecovery contains the actual typed recovery record from approved PR30
+# stdout evidence; $approvedRecoveryEvidenceSha256 is its independently
+# approved exact canonical digest, not a computed "approval" after editing.
+# $oldInvocation contains the actual historical typed original invocation.
+$review = [Library.Companion.AbandonedReviewedPpsCompletionReview]::new(
+    [Library.Companion.AbandonedReviewedPpsCompletionPolicy]::Algorithm,
+    $priorRecovery.Review,$approvedRecoveryEvidenceSha256,$true)
+# Validate the exact review/proof shape; this does not authorize execution.
+$inv = [AbandonedReviewedPpsCompletionHarness+Invocation]::new(
+    $oldInvocation.Configuration,$review,$priorRecovery,$oldInvocation.ToolsRoot)
+$json = [Text.Json.JsonSerializer]::Serialize($inv,$inv.GetType(),
+    [Library.Execution.ExecutionContract]::Json)
+# $request is a fresh canonical absolute request JSON path; never overwrite.
+$stream = [IO.FileStream]::new($request,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+try { $stream.Write([Text.Encoding]::UTF8.GetBytes($json)); $stream.Flush($true) }
+finally { $stream.Dispose() }
+```
+
+Digest-only preview reads only this new request, without opening historical
+roots, source, partial or the prior historical invocation file:
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-abandoned-completion.ps1 `
+  -InvocationJson $request -ShowDigest
+```
+
+Review the entire immutable request, exact historical identities, prior
+evidence SHA, new package provenance, new invocation and new review digest.
+Then explicitly approve each exact SHA. Choose an existing fresh empty local
+NTFS evidence directory physically disjoint from both invocation directories,
+source, worker state/stage, tools and package. Use the fixed supervised runner
+in a durable local Windows process; the same pinned-log/atomic observed
+exit approach as PR30 applies, with a distinct completion disposition.
+No automatic Task Scheduler registration, no general command execution,
+no retry.
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-abandoned-completion-supervised.ps1 `
+  -InvocationJson $request -EvidenceDirectory '<fresh isolated evidence directory>' `
+  -ApprovedManifestSha256 '<exact new package manifest SHA>' `
+  -ApprovedInvocationSha256 '<exact new completion invocation SHA>' `
+  -ApprovedReviewSha256 '<exact new completion review SHA>' `
+  -ApprovedHistoricalInvocationSha256 '<exact old historical invocation SHA>' `
+  -ApprovedHistoricalCommandSha256 '<exact old command SHA>' `
+  -ApprovedSourceProofSha256 '<exact source proof SHA>' `
+  -ApprovedCandidateSha256 '<exact retained candidate SHA>' `
+  -ApprovedRecoveryEvidenceSha256 '<exact individually approved prior recovery evidence SHA>'
+```
+
+The 12-hour native hard limit covers both prepublication and final-path
+reproof; supervisor adds two minutes for its bounded process/stream drain.
+Observe actual phases and checkpoint names recovery-intent, recovery-verified,
+recovery-published and recovery-completed, not fabricated encode progress.
+There is no encoding in this operation. Full source/output/DTS/decode proof
+may take substantially longer than the original GPU encode.
+
+Confirm observed zero exit, matching pinned stdout/stderr hashes and exact
+result SHA, fresh final candidate actual path/identity/hash, and comparison
+proof, plus the durable exact recovery-completed marker, no partial and no
+legacy fabricated validated/completed worker marker. Independently verify
+the source, historical invocation/intent, earlier retained copies, and
+staging candidate bytes/identity remain exact. The UI/managed signed terminal
+gate intentionally remains closed for recovered DTS-normalized jobs; use
+the recovered staging evidence and native final file for isolated review,
+not as a source/archival promotion.
+
+#### Explicit reconcile only
+
+If an approved completion is interrupted, stop and preserve every artifact.
+Inspect actual stage/state read-only; do not restart encoding or run the
+fresh completion command again. Reconciliation is separately approved:
+run the same digest-only preview with -Reconcile, producing a **different
+immutable invocation digest**; then use the supervised runner with -Reconcile,
+exact new approved SHA and a new empty external evidence directory. The
+original approval review and prior recovery evidence must still match the
+existing genuine recovery markers. Supported exact states are:
+
+- existing recovery intent + retained partial (repeat full proof, no encode);
+- verified recovery checkpoint + retained partial (repeat full proof, then
+  no-overwrite publish only if unchanged and explicitly reconciled);
+- verified recovery checkpoint + exact final path (repeat full final proof
+  and compare; publish no media);
+- already completed recovery + exact final path (fresh proof and validate
+  exact existing marker; no rewrite).
+
+No genuine matching lineage, both/neither partial and final, pre-existing
+final without verified checkpoint, any old historical validated or completed
+marker, stale/forged record, torn journal, active worker or mismatched
+observation/files must refuse. No auto repair/deletion; no historical journal
+fabrication. A missing supervised exit never implies safe publication,
+and a final file without an actual completed recovery marker is still
+review-required. The normal native encode/reconcile path remains strict.
+
+Structural tests exercise fabricated *non-authority* data to check the state
+machine and proof binding. Actual generated Windows PCM/SRT qualification
+deliberately refuses a false DTS completion before any mutation; no genuine
+DTS-HD MA native generated positive is claimed. Actual approved real
+recovery-to-completion qualification is separate; do not enable production
+or archive workflows on the basis of the generated case.

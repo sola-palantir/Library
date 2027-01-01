@@ -75,10 +75,42 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)
             throw new PlatformNotSupportedException("Abandoned native candidate verification requires Windows x64.");
         var (review,prior,reviewSha)=ValidateAbandonedRecoveryReview(input,priorSourceProof,approvals);
-        var command=review.HistoricalCommand;
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromHours(12));
-        var ct=deadline.Token;ct.ThrowIfCancellationRequested();
+        return await WithAbandonedPinnedAsync(review,prior,reviewSha,deadline.Token,async(pinned,ct)=>
+        {
+            // The original read-only recovery still refuses any final output
+            // and never opens a writable candidate or creates a journal.
+            var final=ReviewedPpsCandidatePolicy.Destination(review.HistoricalCommand);
+            using var candidate=pinned.Stage.Read(review.Candidate.RelativePath);
+            void AssertCandidate()
+            {
+                pinned.Stage.AssertPinnedRead(review.Candidate.RelativePath,candidate);
+                var finalPath=pinned.Stage.Resolve(final);
+                string recoveryPrefix=ReviewedPpsCandidatePolicy.JournalPrefix+review.HistoricalCommand.JobId+".recovery-";
+                ReceiptRequire(!File.Exists(finalPath)&&!Directory.Exists(finalPath)&&
+                    !Directory.EnumerateFileSystemEntries(pinned.State.Root)
+                        .Select(Path.GetFileName).Any(n=>n is not null&&n.StartsWith(recoveryPrefix,StringComparison.OrdinalIgnoreCase)),
+                    "historical state must remain an untorn unvalidated retained partial without recovery lineage");
+            }
+            var (fresh,output)=await VerifyAbandonedPinnedAsync(pinned,candidate,review.Candidate,false,AssertCandidate,phase,ct);
+            return RecoveryEvidence(pinned,fresh,output);
+        });
+    }
+
+    private sealed record AbandonedPinnedContext(AbandonedReviewedPpsRecoveryReview Review,
+        AvcReviewedPpsSourceProof Prior,string ReviewSha,Scope OriginalScope,Scope Stage,Scope State,Scope Tools,
+        FileStream Original,FileStream Ffmpeg,FileStream Ffprobe,Action AssertPinned);
+
+    // Both read-only recovery and exact staging completion hold the same
+    // existing historical lock, source/tool handles and directory identities
+    // for their entire operation; no legacy worker authority is created.
+    private async Task<T> WithAbandonedPinnedAsync<T>(AbandonedReviewedPpsRecoveryReview review,
+        AvcReviewedPpsSourceProof prior,string reviewSha,CancellationToken ct,
+        Func<AbandonedPinnedContext,CancellationToken,Task<T>> consume)
+    {
+        var command=review.HistoricalCommand;
+        ct.ThrowIfCancellationRequested();
         string invocationPath=ReceiptAbsolute(review.HistoricalInvocationPath);
         using var invocationScope=new Scope(Path.GetDirectoryName(invocationPath)!);
         string invocationName=Path.GetFileName(invocationPath);
@@ -126,7 +158,6 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         var lockObservation=WindowsPublication.Observe(workerLock,true);
         string journal=ReviewedPpsCandidatePolicy.JournalPrefix+command.JobId;
         string intentName=journal+".candidate-intent.json";
-        string finalName=ReviewedPpsCandidatePolicy.Destination(command);
         using var intent=state.Read(intentName);
         var intentObservation=WindowsPublication.Observe(intent,true);
         byte[] intentBytes=ReceiptReadBytes(intent,131072);
@@ -134,18 +165,17 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         ReceiptRequire(ReceiptHashBytes(intentBytes)==review.IntentSha256&&
             ExecutionContract.Serialize(oldCommand)==ExecutionContract.Serialize(command),
             "historical intent raw bytes or immutable command differs");
-        void AssertAbandoned()
+        void AssertHistorical()
         {
             static bool Exists(string path)=>File.Exists(path)||Directory.Exists(path);
             ReceiptRequire(!Directory.EnumerateFileSystemEntries(state.Root,"*.journal.partial").Any()&&
                 !Exists(state.Resolve(journal+".candidate-validated.json"))&&
-                !Exists(state.Resolve(journal+".candidate-completed.json"))&&
-                !Exists(stage.Resolve(finalName)),"historical state must remain an untorn unvalidated retained partial");
+                !Exists(state.Resolve(journal+".candidate-completed.json")),
+                "historical state must remain an untorn unvalidated retained partial without legacy completion markers");
             ReviewedPpsCandidatePolicy.CheckReservations(state,new WorkerJournal(state),command);
         }
-        AssertAbandoned();
+        AssertHistorical();
         using var original=originalScope.Read(source.RelativePath);
-        using var candidate=stage.Read(review.Candidate.RelativePath);
         using var ffmpeg=tools.Read("bin/ffmpeg.exe");
         using var ffprobe=tools.Read("bin/ffprobe.exe");
         void AssertPinned()
@@ -154,7 +184,6 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
             state.AssertPinnedRead("media-worker.lock",workerLock);
             state.AssertPinnedRead(intentName,intent);
             originalScope.AssertPinnedRead(source.RelativePath,original);
-            stage.AssertPinnedRead(review.Candidate.RelativePath,candidate);
             tools.AssertPinnedRead("bin/ffmpeg.exe",ffmpeg);
             tools.AssertPinnedRead("bin/ffprobe.exe",ffprobe);
             ReceiptRequire(WindowsPublication.Observe(workerLock,true)==lockObservation&&
@@ -163,13 +192,27 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
                 intentBytes.AsSpan().SequenceEqual(ReceiptReadBytes(intent,131072))&&
                 invocationBytes.AsSpan().SequenceEqual(ReceiptReadBytes(invocationFile,131072)),
                 "pinned historical lock, intent or invocation changed");
-            AssertAbandoned();
+            AssertHistorical();
         }
 
-        AssertPinned();ct.ThrowIfCancellationRequested();
+        AssertPinned();
+        return await consume(new(review,prior,reviewSha,originalScope,stage,state,tools,
+            original,ffmpeg,ffprobe,AssertPinned),ct);
+    }
+
+    private async Task<(AvcReviewedPpsSourceProof SourceProof,HevcReviewedPpsOutputProof OutputProof)>
+        VerifyAbandonedPinnedAsync(AbandonedPinnedContext pinned, FileStream candidate,WorkerSource candidateSpec,
+            bool finalPath,Action assertCandidate,Action<string>? phase,CancellationToken ct)
+    {
+        var review=pinned.Review;var prior=pinned.Prior;var command=review.HistoricalCommand;
+        var source=command.SourceReview.Review.Source;
+        var original=pinned.Original;var ffmpeg=pinned.Ffmpeg;var ffprobe=pinned.Ffprobe;
+        var tools=pinned.Tools;var originalScope=pinned.OriginalScope;
+        void AssertAll(){pinned.AssertPinned();assertCandidate();}
+        AssertAll();ct.ThrowIfCancellationRequested();
         phase?.Invoke("recovery-hash-before");
         await Check(original,source,false,ct);
-        await Check(candidate,review.Candidate,true,ct);
+        await Check(candidate,candidateSpec,true,ct);
         ReceiptRequire(await Hash(ffmpeg,ct)==NativeMediaProcessor.FfmpegSha256&&
             await Hash(ffprobe,ct)==NativeMediaProcessor.FfprobeSha256,"exact pinned tool binaries required");
         var sourceApprovals=new HashSet<string>(StringComparer.Ordinal){AvcUnspecifiedProofPolicy.Digest(command.SourceReview)};
@@ -178,30 +221,35 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         ReviewedPpsCandidatePolicy.MatchSource(command,fresh);
         ReceiptRequire(ExecutionContract.Serialize(fresh)==ExecutionContract.Serialize(prior),
             "fresh whole-title source proof differs from prior exact approval");
-        var envelope=new HevcUnspecifiedOutputReview(command.SourceReview.Review,review.SourceProofSha256,review.Candidate);
+        var envelope=new HevcUnspecifiedOutputReview(command.SourceReview.Review,review.SourceProofSha256,candidateSpec);
         var output=await VerifyReviewedPpsCoreAsync(envelope,command.SourceReview,fresh,original,candidate,
-            tools,ffmpeg,ffprobe,command.DtsDurationPolicy,ct,phase);
+            tools,ffmpeg,ffprobe,command.DtsDurationPolicy,ct,phase,finalDtsCommand:finalPath?command:null);
         HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(command.SourceReview,fresh,review.SourceProofSha256,
-            review.Candidate,output,command.DtsDurationPolicy);
+            candidateSpec,output,command.DtsDurationPolicy,finalDtsCommand:finalPath?command:null);
         ReviewedPpsCandidatePolicy.CheckProfileTiming(command.Profile,output.Core.Bitstream);
         ReceiptRequire(output.Core.Bitstream.ColourTripletEvidence=="explicit-unspecified"&&
             !output.ArchiveEligible&&!output.Executable&&output.DtsNormalization is not null&&
             output.DtsNormalizationSha256 is not null&&
             output.DtsNormalizationSha256==AvcUnspecifiedProofPolicy.Digest(output.DtsNormalization),
             "exact actual normalized DTS discrepancy and explicit unspecified candidate proof required");
-        // This also proves there is exactly one permitted mismatched copied
-        // track; normalization never excuses other source/output changes.
         ReviewedPpsDtsIntegrationPolicy.ValidateReceipt(command.SourceReview,fresh,review.SourceProofSha256,
-            output.Core,output.DtsNormalization,output.DtsNormalizationSha256);
+            output.Core,output.DtsNormalization,output.DtsNormalizationSha256,finalDtsCommand:finalPath?command:null);
         phase?.Invoke("recovery-hash-after");
-        AssertPinned();
+        AssertAll();
         await Check(original,source,false,ct);
-        await Check(candidate,review.Candidate,true,ct);
+        await Check(candidate,candidateSpec,true,ct);
         ReceiptRequire(await Hash(ffmpeg,ct)==NativeMediaProcessor.FfmpegSha256&&
             await Hash(ffprobe,ct)==NativeMediaProcessor.FfprobeSha256,"pinned verification tools changed");
-        AssertPinned();ct.ThrowIfCancellationRequested();
-        return new(AbandonedRecoveryAlgorithm,reviewSha,review,review.HistoricalInvocationSha256,
-            review.HistoricalCommandSha256,review.IntentSha256,source,review.Candidate,review.SourceProofSha256,
-            fresh,output,output.DtsNormalizationSha256);
+        AssertAll();ct.ThrowIfCancellationRequested();
+        return (fresh,output);
+    }
+
+    private static AbandonedReviewedPpsRecoveryEvidence RecoveryEvidence(AbandonedPinnedContext pinned,
+        AvcReviewedPpsSourceProof fresh,HevcReviewedPpsOutputProof output)
+    {
+        var review=pinned.Review;
+        return new(AbandonedRecoveryAlgorithm,pinned.ReviewSha,review,review.HistoricalInvocationSha256,
+            review.HistoricalCommandSha256,review.IntentSha256,review.HistoricalCommand.SourceReview.Review.Source,
+            review.Candidate,review.SourceProofSha256,fresh,output,output.DtsNormalizationSha256);
     }
 }
