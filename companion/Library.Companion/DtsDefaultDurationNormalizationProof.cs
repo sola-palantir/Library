@@ -23,6 +23,7 @@ public sealed record DtsDurationDiagnostic(string Algorithm, string ReviewSha256
     WorkerSource Source, WorkerSource Candidate, DtsTrackObservation SourceTrack, DtsTrackObservation CandidateTrack,
     Rf20StreamProof SourceRawPackets, Rf20StreamProof CandidateRawPackets,
     string PacketSemanticSha256, long Packets, long Source10ms, long Source11ms, long Candidate10ms,
+    long PtsDelta10ms, long PtsDelta11ms, long PtsDelta12ms,
     string AudioFrameSemanticSha256, long AudioFrames, long SamplesPerChannel, string FirstTimestamp, string LastTimestamp,
     bool Executable = false, bool ArchiveEligible = false);
 
@@ -91,7 +92,7 @@ internal static class DtsDefaultDurationNormalizationProof
         using var frameHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var sp = sourcePackets.GetEnumerator(); using var cp = candidatePackets.GetEnumerator();
         using var sf = sourceFrames.GetEnumerator(); using var cf = candidateFrames.GetEnumerator();
-        long count = 0, tens = 0, elevens = 0;
+        long count = 0, tens = 0, elevens = 0, deltaTens = 0, deltaElevens = 0, deltaTwelves = 0;
         long? previous = null; string? first = null, last = null;
         while (sp.MoveNext())
         {
@@ -99,8 +100,21 @@ internal static class DtsDefaultDurationNormalizationProof
             Require(++count <= originalSourcePackets.Count, "packet count exceeds strict evidence");
             var a = sp.Current; var b = cp.Current; var f = sf.Current; var g = cf.Current;
             var pts = Timestamp(a.Pts);
-            Require(a.Dts == a.Pts && b.Pts == a.Pts && b.Dts == a.Dts && (previous is null || pts - previous is 10 or 11),
-                "audio packet PTS/DTS or cadence differs");
+            Require(a.Dts == a.Pts && b.Pts == a.Pts && b.Dts == a.Dts,
+                "audio packet PTS/DTS differs");
+            // Exact source and candidate PTS/DTS equality above is unchanged.
+            // Both observed 1ms-lattice histories contain 10, 11 *and* 12ms
+            // steps. Permit only those exact steps, not a timestamp tolerance.
+            if (previous is long prior)
+            {
+                switch (pts - prior)
+                {
+                    case 10: deltaTens++; break;
+                    case 11: deltaElevens++; break;
+                    case 12: deltaTwelves++; break;
+                    default: throw new IOException("DTS duration diagnostic refused: packet cadence outside exact observed 10/11/12ms steps");
+                }
+            }
             Require(a.Duration is "0.010000" or "0.011000" && b.Duration == "0.010000", "duration outside exact observed normalization");
             if (a.Duration == "0.010000") tens++; else elevens++;
             Require(a.Size == b.Size && long.TryParse(a.Size, NumberStyles.None, Inv, out var size) &&
@@ -129,7 +143,7 @@ internal static class DtsDefaultDurationNormalizationProof
         Require(Finish(sourceRaw) == originalSourcePackets.Sha256 && Finish(candidateRaw) == originalCandidatePackets.Sha256,
             "raw packet digest not the strict copied-track evidence");
         return new(Algorithm, ReviewDigest(review), review, review.Source, review.Candidate, source, candidate,
-            originalSourcePackets, originalCandidatePackets, Finish(packetHash), count, tens, elevens, count,
+            originalSourcePackets, originalCandidatePackets, Finish(packetHash), count, tens, elevens, count, deltaTens, deltaElevens, deltaTwelves,
             Finish(frameHash), count, checked(count * 512), first!, last!);
     }
     static bool Frame(DtsFrameRow f, DtsTrackObservation t, string pts) =>

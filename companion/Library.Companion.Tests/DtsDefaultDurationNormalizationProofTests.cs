@@ -31,9 +31,32 @@ public sealed class DtsDefaultDurationNormalizationProofTests
     [Fact] public void ExactInventedTransitionPreservesRawHashesAndSeparateEvidence()
     {
         var d=Check();Assert.Equal(3,d.Packets);Assert.Equal(1,d.Source10ms);Assert.Equal(2,d.Source11ms);
+        Assert.Equal(1,d.PtsDelta10ms);Assert.Equal(1,d.PtsDelta11ms);Assert.Equal(0,d.PtsDelta12ms);
         Assert.Equal(1536,d.SamplesPerChannel);Assert.Equal("0.000000",d.FirstTimestamp);Assert.Equal("0.021000",d.LastTimestamp);
         Assert.Equal(Raw(Packets(false)),d.SourceRawPackets);Assert.Equal(Raw(Packets(true)),d.CandidateRawPackets);
         Assert.False(d.Executable);Assert.False(d.ArchiveEligible);
+    }
+    [Fact] public void ExactObserved12msStepMatchesOnBothSidesButNoTimingTolerance()
+    {
+        var sp=Packets(false);var cp=Packets(true);var sf=Frames();var cf=Frames();
+        // The observed sequence 0.159 -> 0.171 has a 12ms step in BOTH
+        // files; the test uses invented timestamps with the same delta.
+        sp[2]=sp[2] with {Pts="0.023000",Dts="0.023000"};
+        cp[2]=cp[2] with {Pts="0.023000",Dts="0.023000"};
+        sf[2]=sf[2] with {Pts="0.023000",Dts="0.023000",BestEffort="0.023000"};
+        cf[2]=cf[2] with {Pts="0.023000",Dts="0.023000",BestEffort="0.023000"};
+        var d=Check(sourcePackets:sp,candidatePackets:cp,sourceFrames:sf,candidateFrames:cf);
+        Assert.Equal(1,d.PtsDelta12ms);Assert.Equal(1,d.PtsDelta11ms);Assert.Equal(0,d.PtsDelta10ms);
+        Assert.Equal("0.023000",d.LastTimestamp);
+        // A step inside the allowed source shape is still refused if the
+        // candidate shifts even one tick relative to the exact source.
+        Assert.Throws<IOException>(()=>Check(sourcePackets:sp,candidatePackets:Packets(true),sourceFrames:sf,candidateFrames:Frames()));
+        foreach(var t in new[]{"0.020000","0.024000"})
+        {
+            sp[2]=sp[2] with {Pts=t,Dts=t};cp[2]=cp[2] with {Pts=t,Dts=t};
+            sf[2]=sf[2] with {Pts=t,Dts=t,BestEffort=t};cf[2]=cf[2] with {Pts=t,Dts=t,BestEffort=t};
+            Assert.Throws<IOException>(()=>Check(sourcePackets:sp,candidatePackets:cp,sourceFrames:sf,candidateFrames:cf));
+        }
     }
     [Fact] public void RefusesWrongApprovalTrackAndRawEvidence()
     {

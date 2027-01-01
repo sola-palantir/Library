@@ -66,7 +66,10 @@ duration tolerance, codec changes, resampling, timestamp drift, or frame loss.
    trusting the previous reports) and verify both match their independently
    recomputed strict receipts. Only source 10ms or 11ms to candidate 10ms is
    permitted; require both source durations present and each source/candidate
-   presentation/decode timestamp exact, per-row payload SHA/size/flags/side
+   presentation/decode timestamp exact. Separately, the actual complete 1ms
+   lattice histories have exactly 10, 11 and 12ms adjacent PTS steps,
+   so allow only these identical source/candidate steps and record their
+   histogram (not a 12ms tolerance). Require per-row payload SHA/size/flags/side
    data exact, 512 samples per each matched frame and exact first/end/sample
    totals. Normalized evidence and raw evidence have different meanings and
    both must be retained; neither can replace the other.
