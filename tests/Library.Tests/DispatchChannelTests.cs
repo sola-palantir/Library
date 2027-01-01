@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace Library.Tests;
@@ -207,6 +208,123 @@ public sealed class DispatchChannelTests
         var offset = input.Position;
         await Refuse(async () => { await c.ReceiveAsync(Cancellation); });
         Assert.Equal(offset, input.Position);
+    }
+
+    // Same DTO shape as the actual test-only ManagedDispatchWorker.DispatchStart.
+    private sealed record StartEnvelope(NativeCandidateResultBinding Binding, string CommandSha256, string InvocationSha256);
+    private static string H(char value) => new(value, 64);
+    private static string I(char value) => new(value, 32);
+    private static string Digest<T>(T value) => NativeReceiptRoundtrip.Digest(value);
+    private static NativeCandidateResultBinding InventedBinding()
+    {
+        var now = new DateTimeOffset(2026, 12, 31, 18, 0, 0, TimeSpan.Zero).AddTicks(1234567);
+        var source = new WorkerSource("source", "invented/source.mkv", new(10000, 1, "123:4:5"), H('1'));
+        var review = new AvcUnspecifiedSourceReview(source, 11, 22, ["eng"], [new(1,"eng","main")], true);
+        var sourceReview = new AvcReviewedPpsSourceReview(review, ReviewedPpsCandidateContract.SourceAlgorithm);
+        var command = new ReviewedPpsCandidateCommand(sourceReview, H('2'), I('e'), "stage", ReviewedPpsCandidateContract.Gpu, true, null);
+        var capability = new NativeCandidateCapability(1, I('a'), Commit,
+            NativeCandidateSupervision.FfmpegSha256, NativeCandidateSupervision.FfprobeSha256,
+            [ReviewedPpsCandidateContract.Gpu], [new("source", NativeCandidateSupervision.SourceRole), new("stage", NativeCandidateSupervision.StageRole)]);
+        var grant = new NativeCandidateGrant(1, I('c'), capability.WorkerId, Digest(capability), "source", "stage", now.AddHours(-2), now.AddHours(2));
+        var approval = new NativeCandidateApproval(1, I('d'), grant.GrantId, Digest(command), command.SourceProofSha256,
+            NativeCandidateSupervision.HdrAbsent, NativeCandidateSupervision.NativeEvidence, now.AddHours(-1), now.AddHours(1), Digest(grant));
+        return new NativeCandidateResultBinding(I('9'), I('8'), 1, now, approval.ExpiresUtc, command, capability, grant, approval);
+    }
+
+    [Fact]
+    public async Task ActualNestedBindingChallengeAndRawReceiptStringsRoundTripWithoutLexicalDateMismatch()
+    {
+        using var controller = Key(); using var worker = Key(); using var receiptKey = Key();
+        using var fromWorker = new MemoryStream(); using var fromController = new MemoryStream();
+        using var w = new DispatchChannel(fromController, fromWorker, Session, "worker", worker, controller.ExportSubjectPublicKeyInfo());
+        using var c = new DispatchChannel(fromWorker, fromController, Session, "controller", controller, null);
+        await w.SendAsync("hello", Hello(worker, receiptKey), Cancellation);
+        fromWorker.Position = 0;
+        _ = (await c.ReceiveAsync(Cancellation)).Read<DispatchHello>();
+        var binding = InventedBinding();
+        var request = new StartEnvelope(binding, Digest(binding.Command), H('3'));
+        await c.SendAsync("start", request, Cancellation);
+        // The typed DateTimeOffset writer and nested JsonElement wire writer formerly
+        // represented the same UTC offset differently (+00:00 versus escaped +).
+        Assert.Contains("+00:00", ExecutionContract.Serialize(request), StringComparison.Ordinal);
+        fromController.Position = 0;
+        var actualStart = (await w.ReceiveAsync(Cancellation)).Read<StartEnvelope>();
+        Assert.Equal(ExecutionContract.Serialize(request), ExecutionContract.Serialize(actualStart));
+        Assert.Equal(binding.ClaimedUtc, actualStart.Binding.ClaimedUtc);
+        Assert.Equal(binding.Approval.IssuedUtc, actualStart.Binding.Approval.IssuedUtc);
+        Assert.Equal(Digest(request), Digest(actualStart));
+
+        var challenge = new NativeReceiptChallenge(1, I('7'), H('4'), request.InvocationSha256,
+            NativeReceiptRoundtrip.PublicKeyDigest(receiptKey.ExportSubjectPublicKeyInfo()), binding,
+            binding.ClaimedUtc.AddMinutes(1), binding.ClaimedUtc.AddMinutes(3), Tree);
+        var offset = fromController.Position;
+        await c.SendAsync("challenge", challenge, Cancellation);
+        fromController.Position = offset;
+        var actualChallenge = (await w.ReceiveAsync(Cancellation)).Read<NativeReceiptChallenge>();
+        Assert.Equal(ExecutionContract.Serialize(challenge), ExecutionContract.Serialize(actualChallenge));
+        Assert.Equal(Digest(challenge), Digest(actualChallenge));
+
+        // Structural invented receipt only: exact raw strings are separately hashed
+        // by native receipt verification, so normalizing their contents is forbidden.
+        var command = binding.Command;
+        var candidate = new WorkerSource("stage", ReviewedPpsCandidateContract.Destination(command), new(8000,2,"123:4:6"), H('5'));
+        var nativeJson = ExecutionContract.Serialize(new { binding.ClaimedUtc, Text = "invented + evidence <tag> \"quote\"" });
+        var freshJson = ExecutionContract.Serialize(new { challenge.ExpiresUtc, Note = "line one\nline two +00:00" });
+        var proposal = new NativeCandidateResultProposal(1, I('6'), NativeCandidateResultContract.Kind,
+            binding.QueueInstanceId, command.JobId, binding.ClaimId, binding.ClaimRevision, request.CommandSha256,
+            binding.Capability.WorkerId, Digest(binding.Capability), Digest(binding.Grant), Digest(binding.Approval),
+            binding.Capability.InstallationCommit, binding.Capability.FfmpegSha256, binding.Capability.FfprobeSha256,
+            command.Profile, 11, 22, command.SourceReview.Review.Source, command.SourceProofSha256, candidate,
+            NativeCandidateResultContract.OutputProofAlgorithm, H('6'), H('7'), H('8'), H('9'), H('a'), true, H('b'));
+        var payload = new NativeReceiptPayload(1, challenge, proposal, nativeJson, freshJson);
+        var signed = new NativeSignedReceipt(payload, Convert.ToBase64String(receiptKey.SignData(
+            Encoding.UTF8.GetBytes(ExecutionContract.Serialize(payload)), HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+        offset = fromWorker.Position;
+        await w.SendAsync("receipt", signed, Cancellation);
+        fromWorker.Position = offset;
+        var actualReceipt = (await c.ReceiveAsync(Cancellation)).Read<NativeSignedReceipt>();
+        Assert.Equal(nativeJson, actualReceipt.Payload.NativeResultJson);
+        Assert.Equal(freshJson, actualReceipt.Payload.FreshEvidenceJson);
+        Assert.Equal(ExecutionContract.Serialize(signed), ExecutionContract.Serialize(actualReceipt));
+        Assert.True(receiptKey.VerifyData(Encoding.UTF8.GetBytes(ExecutionContract.Serialize(actualReceipt.Payload)),
+            Convert.FromBase64String(actualReceipt.Signature), HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("changed-type")]
+    [InlineData("noncanonical-date")]
+    public async Task AuthenticatedNestedBindingWithInvalidExactSchemaFaultsChannel(string mutation)
+    {
+        using var controller = Key(); using var worker = Key(); using var receipt = Key();
+        using var fromWorker = new MemoryStream(); using var fromController = new MemoryStream();
+        using var w = new DispatchChannel(fromController, fromWorker, Session, "worker", worker, controller.ExportSubjectPublicKeyInfo());
+        using var c = new DispatchChannel(fromWorker, fromController, Session, "controller", controller, null);
+        await w.SendAsync("hello", Hello(worker, receipt), Cancellation);
+        fromWorker.Position = 0;
+        _ = (await c.ReceiveAsync(Cancellation)).Read<DispatchHello>();
+        var binding = InventedBinding();
+        var request = new StartEnvelope(binding, Digest(binding.Command), H('3'));
+        var json = JsonNode.Parse(ExecutionContract.Serialize(request))!.AsObject();
+        var nested = json["binding"]!.AsObject();
+        switch (mutation)
+        {
+            case "missing": Assert.True(nested.Remove("claimedUtc")); break;
+            case "unknown": nested["approval"]!.AsObject()["inventedUnknown"] = true; break;
+            case "changed-type": nested["claimRevision"] = "1"; break;
+            case "noncanonical-date": nested["claimedUtc"] = nested["claimedUtc"]!.GetValue<string>().Replace("+00:00", "Z", StringComparison.Ordinal); break;
+            default: throw new ArgumentOutOfRangeException(nameof(mutation));
+        }
+        await c.SendAsync("start", json, Cancellation);
+        fromController.Position = 0;
+        var received = await w.ReceiveAsync(Cancellation);
+        Assert.Throws<InvalidDataException>(() => received.Read<StartEnvelope>());
+        var offset = fromController.Position;
+        await Refuse(async () => { await w.ReceiveAsync(Cancellation); });
+        Assert.Equal(offset, fromController.Position);
     }
 
     private static byte[] Frame(byte[] body)

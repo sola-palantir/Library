@@ -174,7 +174,13 @@ internal sealed class DispatchChannel : IDisposable
         {
             Unique(payload);
             var value=payload.Deserialize<T>(Strict);
-            Require(value is not null && ExecutionContract.Serialize(value)==payload.GetRawText(),
+            // Match the exact representation used in the authenticated Wire.Body.
+            // JsonElement writes scalar strings through its JSON encoder (for
+            // example a DateTimeOffset UTC '+' is represented as \u002B), while
+            // the typed DateTimeOffset converter writes '+' directly. Comparing
+            // typed JSON to the raw nested frame falsely rejects real claims.
+            Require(value is not null &&
+                ExecutionContract.Serialize(JsonSerializer.SerializeToElement(value,ExecutionContract.Json))==payload.GetRawText(),
                 "payload is missing fields or not the exact canonical expected message schema");
             return value;
         }

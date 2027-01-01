@@ -21,6 +21,10 @@ worker's signed hello on that private pipe, installation commit/tree and
 separate native receipt public key; child pins the controller key from launch.
 Both roles enforce unique session, direction, exact contiguous sequence and
 strict bounded frames, fail closed on authentication or serialization error.
+Exact typed payload schema comparison uses the same JsonElement wire encoding
+as the signed frame, preserving canonical escaped scalars and nested UTC
+DateTimeOffset values (including a UTC offset '+' that is escaped on the
+wire). Typed reconstruction must reproduce those exact authenticated bytes.
 
 The child rejects non-fixed generated root mappings, changed input/tool bytes,
 invalid approved source proof, unreviewed command/profile or source identity,
@@ -72,7 +76,11 @@ Success receipts retain separate controller and worker process IDs and
 `managedDispatch=true` in `receipt-roundtrip-evidence.json`. Negative
 fixture modes produce `managed-dispatch-failure-evidence.json` with
 review-required disposition, retained slot, original source hash check,
-worker exit code and no terminal receipt. Package provenance and all runtime
+worker exit code and no terminal receipt. Failure and success artifacts also
+retain a bounded diagnostic record containing only child process ID/exit code,
+observed stderr byte count/truncation, and allowlisted fixed phase/category
+events. No raw native stderr, paths, command or payload is included in that
+record. The old failed fixture is not retried or repaired. Package provenance and all runtime
 files remain hash-manifested. The standalone browser evidence viewer can
 display accepted generated native results read-only; it does not dispatch.
 

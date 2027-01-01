@@ -160,6 +160,7 @@ internal static class NativeReceiptQualification
         string? home = null;
         NativeCandidateQueueStore? managedStore=null;
         NativeCandidateClaimReceipt? managedClaim=null;
+        ManagedDispatchController? managedDispatch=null;
         var checks = new List<string>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(25));
         var ct = timeout.Token;
@@ -217,6 +218,7 @@ internal static class NativeReceiptQualification
             string? witness = null;
             using var signer = terminal&&!dispatched ? new NativeReceiptQualificationSigner() : null;
             await using var dispatch = dispatched ? await ManagedDispatchController.StartAsync(home,tools,invocationSha256,commandSha256,ct) : null;
+            managedDispatch=dispatch;
             byte[]? receiptKey=dispatch?.ReceiptKey??signer?.PublicKeySpki;
             if(dispatched)checks.Add("distinct self-contained Companion child authenticated over private inherited stdio pipe");
             if (terminal)
@@ -275,7 +277,7 @@ internal static class NativeReceiptQualification
                         commandSha256,invocationSha256,controllerProcessId=Environment.ProcessId,workerProcessId=dispatch.ProcessId,
                         durableStatus=unresolved.State.Status,unresolved.ReviewReason,activeSlotRetained=true,archiveEligible=false,
                         actualProgress,sourceHashesUnchanged=true,workerExitCode=dispatch.ExitCode,authenticatedCancelReview=mode=="DISPATCH-CANCEL",
-                        noTerminalResult=true,checks}));
+                        noTerminalResult=true,checks,childDiagnostics=dispatch.Diagnostics}));
                     Console.WriteLine("PASS isolated dispatch uncertainty proof: "+home);
                     return 0;
                 }
@@ -501,7 +503,8 @@ internal static class NativeReceiptQualification
                 durableStatus = reopened.State.Status, terminalQualification = terminal, activeSlotRetained = !terminal,
                 nextClaimId, signedReceiptSha256 = signedSha256, completedCandidate = reopened.CompletedCandidate,
                 adminWitnessSha256 = terminal ? Hash(witness!) : null, archiveEligible = false, executable = false,
-                managedDispatch=dispatched,controllerProcessId=Environment.ProcessId,workerProcessId=dispatch?.ProcessId }));
+                managedDispatch=dispatched,controllerProcessId=Environment.ProcessId,workerProcessId=dispatch?.ProcessId,
+                childDiagnostics=dispatch?.Diagnostics }));
             Console.WriteLine("PASS isolated native receipt " + (terminal ? "candidate-only completion" : "quarantine") + " roundtrip: " + evidence);
             return 0;
         }
@@ -523,7 +526,8 @@ internal static class NativeReceiptQualification
             if (home != null)
                 WriteNew(Path.Combine(home, "receipt-roundtrip-failure.json"), ExecutionContract.Serialize(new {
                     passed = false, syntheticOnly = true, sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree,
-                    profile, checks, errorType = error.GetType().FullName, error = error.Message }));
+                    profile, checks, errorType = error.GetType().FullName, error = error.Message,
+                    childDiagnostics=managedDispatch?.Diagnostics??(error as ManagedDispatchLaunchException)?.Diagnostics }));
             Console.Error.WriteLine("FAIL isolated native receipt qualification: " + error.Message);
             return 1;
         }

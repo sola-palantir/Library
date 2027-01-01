@@ -1,26 +1,35 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Library.Api;
 using Library.Companion;
 using Library.Execution;
 
 // Test-only controller, one private child process, no network listener or
 // generic path/command dispatch. The controller alone owns the durable queue.
+internal sealed record DispatchChildDiagnostics(int ProcessId,int? ExitCode,
+    long StderrBytesObserved,bool StderrTruncated,string[] ClassifiedEvents);
+internal sealed class ManagedDispatchLaunchException(DispatchChildDiagnostics diagnostics)
+    : IOException("Isolated native child launch/hello refused.")
+{
+    public DispatchChildDiagnostics Diagnostics {get;}=diagnostics;
+}
 internal sealed class ManagedDispatchController : IAsyncDisposable
 {
     readonly Process process;
     readonly DispatchChannel channel;
     readonly ECDsa ownKey;
-    readonly Task stderr;
+    readonly Task<ChildStderr> stderr;
     readonly string commandSha;
     readonly string invocationSha;
     public byte[] ReceiptKey {get;}
     public int ProcessId=>process.Id;
     public int ExitCode=>process.ExitCode;
+    public DispatchChildDiagnostics? Diagnostics {get;private set;}
 
     static void Require(bool ok,string detail) { if(!ok)throw new IOException(detail); }
-    ManagedDispatchController(Process process,DispatchChannel channel,ECDsa ownKey,Task stderr,
+    ManagedDispatchController(Process process,DispatchChannel channel,ECDsa ownKey,Task<ChildStderr> stderr,
         string commandSha,string invocationSha,byte[] receiptKey)
     {this.process=process;this.channel=channel;this.ownKey=ownKey;this.stderr=stderr;this.commandSha=commandSha;
         this.invocationSha=invocationSha;ReceiptKey=receiptKey;}
@@ -54,18 +63,49 @@ internal sealed class ManagedDispatchController : IAsyncDisposable
         }
         catch
         {
-            process.StandardInput.Close();
+            try{process.StandardInput.Close();}catch(IOException){}
             try{using var wait=new CancellationTokenSource(TimeSpan.FromSeconds(10));await process.WaitForExitAsync(wait.Token);}
             catch(OperationCanceledException){if(!process.HasExited)process.Kill(entireProcessTree:true);await process.WaitForExitAsync();}
-            channel.Dispose();own.Dispose();process.Dispose();throw;
+            var diagnostics=await Capture(process,stderr);
+            channel.Dispose();own.Dispose();process.Dispose();
+            throw new ManagedDispatchLaunchException(diagnostics);
         }
     }
-    static async Task DrainStderr(Stream stream)
+    private sealed record ChildStderr(long BytesObserved,bool Truncated,string[] Events);
+    static async Task<ChildStderr> DrainStderr(Stream stream)
     {
-        // Drain without exposing child-local paths or allowing an unbounded
-        // diagnostic buffer. Child emits bounded errors; discard bytes here.
-        byte[] buffer=new byte[4096];
-        while(await stream.ReadAsync(buffer.AsMemory())!=0){}
+        // Continue draining to avoid blocked child writes, but retain at most
+        // 4096 bytes and only exact fixed-format phase/category events. Never
+        // include arbitrary stderr, native paths or command/payload strings.
+        const int cap=4096;
+        byte[] buffer=new byte[1024];
+        using var retained=new MemoryStream(cap);
+        long total=0;
+        while(true)
+        {
+            int count=await stream.ReadAsync(buffer.AsMemory());
+            if(count==0)break;
+            total=total>long.MaxValue-count?long.MaxValue:total+count;
+            int keep=(int)Math.Min(count,cap-retained.Length);
+            if(keep>0)retained.Write(buffer,0,keep);
+        }
+        var lines=Encoding.ASCII.GetString(retained.ToArray()).Split('\n');
+        var events=lines.Take(Math.Max(0,lines.Length-1)).Select(x=>x.TrimEnd('\r'))
+            .Where(x=>Regex.IsMatch(x,@"^dispatch-child phase=(local-invocation-preflight|write-hello|receive-start-frame|decode-start-schema|validate-start-binding|recheck-start-inputs|native-execution|recheck-native-result|receive-receipt-challenge|validate-receipt-challenge|native-receipt-reproof|write-signed-receipt|receive-finish) category=(end-of-stream|cancelled|invalid-data|invalid-json|io|cryptographic|argument|win32|other)$",
+                RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100))).Take(16).ToArray();
+        return new(total,total>cap,events);
+    }
+    static async Task<DispatchChildDiagnostics> Capture(Process process,Task<ChildStderr> stderr)
+    {
+        ChildStderr captured;
+        try { captured=await stderr.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch(TimeoutException){captured=new(0,true,[]);}
+        catch(IOException){captured=new(0,true,[]);}
+        return new(process.Id,process.HasExited?process.ExitCode:null,captured.BytesObserved,captured.Truncated,captured.Events);
+    }
+    async Task CaptureDiagnosticsAsync()
+    {
+        Diagnostics??=await Capture(process,stderr);
     }
 
     public async Task<(ReviewedPpsCandidateResult? Result,NativeCandidateProgress[] Progress)> RunAsync(
@@ -123,6 +163,7 @@ internal sealed class ManagedDispatchController : IAsyncDisposable
                         Require(refused,"No authenticated stop disposition or disconnected pipe.");
                         Require(await WaitChildAsync(ct,requireSuccess:false)&&process.ExitCode!=0,
                             "Child failed to stop cooperatively or unexpectedly reported success.");
+                        await CaptureDiagnosticsAsync();
                         store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,
                             mode=="DISPATCH-CANCEL"?"cancelled-unconfirmed":"disconnected",DateTimeOffset.UtcNow);
                         return(null,progress.ToArray());
@@ -168,6 +209,7 @@ internal sealed class ManagedDispatchController : IAsyncDisposable
             NativeReceiptRoundtrip.Verify(receipt,challenge,ReceiptKey,DateTimeOffset.UtcNow);
             await channel.SendAsync("finish",new DispatchCancel(challenge.Binding.ClaimId,commandSha),ct);
             await WaitChildAsync(ct,true);
+            await CaptureDiagnosticsAsync();
             return receipt;
         }
         }
@@ -201,7 +243,7 @@ internal sealed class ManagedDispatchController : IAsyncDisposable
         try{await WaitChildAsync(CancellationToken.None,false);}
         finally
         {
-            try{await stderr.WaitAsync(TimeSpan.FromSeconds(5));}catch(TimeoutException){}
+            await CaptureDiagnosticsAsync();
             channel.Dispose();ownKey.Dispose();process.Dispose();
         }
     }

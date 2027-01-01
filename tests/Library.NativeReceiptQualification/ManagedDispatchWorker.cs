@@ -116,10 +116,22 @@ internal static class ManagedDispatchWorker
         NativeCandidateSupervision.ValidateApproval(command,b.Capability,b.Grant,b.Approval,now);
     }
 
+    // Only fixed phase and exception type categories leave the child stderr.
+    // Never include native exception messages, paths, command text or payloads.
+    static void Diagnostic(string phase,Exception error)
+    {
+        string category=error switch {
+            EndOfStreamException=>"end-of-stream",OperationCanceledException=>"cancelled",
+            InvalidDataException=>"invalid-data",JsonException=>"invalid-json",
+            IOException=>"io",CryptographicException=>"cryptographic",ArgumentException=>"argument",
+            Win32Exception=>"win32",_=>"other"};
+        Console.Error.WriteLine($"dispatch-child phase={phase} category={category}");
+    }
     public static async Task<int> RunAsync(string[] args)
     {
         if(args.Length!=7||args[0]!="--dispatch-child"||!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)
         {Console.Error.WriteLine("Invented dispatch child invocation refused.");return 2;}
+        string phase="local-invocation-preflight";
         try
         {
             string home=Absolute(args[1]),tools=Absolute(args[2]);
@@ -204,11 +216,16 @@ internal static class ManagedDispatchWorker
             CheckInputs();
             Require(!Directory.EnumerateFileSystemEntries(state).Any()&&!Directory.EnumerateFileSystemEntries(stage).Any(),
                 "fresh empty isolated worker state/stage required; no retry or reconciliation");
+            phase="write-hello";
             await channel.SendAsync("hello",new DispatchHello(Convert.ToBase64String(transportKey.ExportSubjectPublicKeyInfo()),
                 Convert.ToBase64String(signer.PublicKeySpki),QualificationProvenance.Commit,QualificationProvenance.Tree),ct);
+            phase="receive-start-frame";
             var message=await channel.ReceiveAsync(ct);
             Require(message.Kind=="start","only exact start may authorize child");
-            var start=message.Read<DispatchStart>();ValidateStart(start,command,commandSha,invocationSha);
+            phase="decode-start-schema";
+            var start=message.Read<DispatchStart>();
+            phase="validate-start-binding";
+            ValidateStart(start,command,commandSha,invocationSha);
             var binding=start.Binding;
             using var active=CancellationTokenSource.CreateLinkedTokenSource(ct);
             active.CancelAfter(binding.ExpiresUtc-DateTimeOffset.UtcNow);
@@ -219,11 +236,13 @@ internal static class ManagedDispatchWorker
             // cancellation, invalid signature or unexpected control all fail closed.
             try
             {
+                phase="recheck-start-inputs";
                 CheckInputs();
                 Require(!Directory.EnumerateFileSystemEntries(state).Any()&&!Directory.EnumerateFileSystemEntries(stage).Any(),"fresh worker roots changed");
                 var progress=new BoundaryProgress(channel,workCt);
                 var control=channel.ReceiveAsync(workCt);
                 started=true;
+                phase="native-execution";
                 var run=new WindowsReviewedPpsCandidateWorker(configuration,tools,[commandSha],progress).ExecuteAsync(command,workCt);
                 if(await Task.WhenAny(run,control)==control||control.IsCompleted)
                 {
@@ -234,6 +253,7 @@ internal static class ManagedDispatchWorker
                     return 3;
                 }
                 var result=await run;
+                phase="recheck-native-result";
                 workCt.ThrowIfCancellationRequested();CheckInputs();
                 var observations=progress.Read();
                 Require(observations.Length==2&&observations[0].Phase=="hashing-source"&&
@@ -253,6 +273,7 @@ internal static class ManagedDispatchWorker
                 }
                 await channel.SendAsync("result",result,workCt);
                 reason="disconnected";
+                phase="receive-receipt-challenge";
                 var request=await control;
                 if(request.Kind=="cancel")
                 {
@@ -260,6 +281,7 @@ internal static class ManagedDispatchWorker
                     await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,"cancelled-unconfirmed"),ct);return 3;
                 }
                 Require(request.Kind=="challenge","exactly one post-result challenge required");
+                phase="validate-receipt-challenge";
                 var challenge=request.Read<NativeReceiptChallenge>();
                 Require(ExecutionContract.Serialize(challenge.Binding)==ExecutionContract.Serialize(binding)&&
                     challenge.InvocationSha256==invocationSha&&challenge.InstallationTree==QualificationProvenance.Tree&&
@@ -268,15 +290,16 @@ internal static class ManagedDispatchWorker
                 NativeReceiptRoundtrip.ValidateChallenge(challenge,DateTimeOffset.UtcNow);
                 reason="retained-partial";
                 int phases=0;
-                void Phase(string phase)
+                void ReportPhase(string nativePhase)
                 {
                     workCt.ThrowIfCancellationRequested();
                     Require(Interlocked.Increment(ref phases)<=128,"actual reproof phase budget exceeded");
-                    channel.SendAsync("heartbeat",new DispatchHeartbeat(binding.ClaimId,commandSha,phase),workCt).GetAwaiter().GetResult();
+                    channel.SendAsync("heartbeat",new DispatchHeartbeat(binding.ClaimId,commandSha,nativePhase),workCt).GetAwaiter().GetResult();
                 }
                 var stop=channel.ReceiveAsync(workCt);
+                phase="native-receipt-reproof";
                 var exporting=signer.ExportAsync(invocationPath,QualificationProvenance.Commit,QualificationProvenance.Tree,
-                    invocationSha,commandSha,challenge,workCt,Phase);
+                    invocationSha,commandSha,challenge,workCt,ReportPhase);
                 if(await Task.WhenAny(exporting,stop)==stop||stop.IsCompleted)
                 {
                     reason="disconnected";
@@ -291,10 +314,12 @@ internal static class ManagedDispatchWorker
                     await channel.SendAsync("review",new DispatchReview(binding.ClaimId,commandSha,"cancelled-unconfirmed"),ct);return 3;
                 }
                 Require(signed.Payload.Proposal.NativeResultSha256==Digest(result),"fresh signed receipt does not bind exact native result");
+                phase="write-signed-receipt";
                 await channel.SendAsync("receipt",signed,workCt);
                 // No native work after receipt flush. Require the exact signed
                 // controller acknowledgement before a clean child exit.
                 reason="disconnected";
+                phase="receive-finish";
                 var finish=await stop;
                 if(finish.Kind=="cancel")
                 {
@@ -307,8 +332,9 @@ internal static class ManagedDispatchWorker
                 active.Cancel();
                 return 0;
             }
-            catch(Exception)
+            catch(Exception error)
             {
+                Diagnostic(phase,error);
                 active.Cancel();
                 // Do not reveal source paths or native diagnostics across this
                 // bounded channel. The controller retains the unresolved slot.
@@ -319,8 +345,9 @@ internal static class ManagedDispatchWorker
                 return 3;
             }
         }
-        catch(Exception)
+        catch(Exception error)
         {
+            Diagnostic(phase,error);
             Console.Error.WriteLine("Invented dispatch child invocation or channel refused.");
             return 2;
         }
