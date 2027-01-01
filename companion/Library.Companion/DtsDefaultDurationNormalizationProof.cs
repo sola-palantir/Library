@@ -5,9 +5,10 @@ using Library.Execution;
 
 namespace Library.Companion;
 
-// Diagnostic-only contract. This type is not consumed by any candidate worker,
-// receipt reconciler, archive operation, or endpoint. Never substitute its
-// normalized digest for either raw Rf20StreamProof in durable evidence.
+// Non-executable normalization evidence. The separately approved reviewed-PPS
+// candidate-only integration can consume this exact proof after the sole strict
+// DTS digest mismatch and full native verification; generic/legacy gates remain
+// strict. Never substitute normalized digest for either raw Rf20StreamProof.
 public sealed record DtsDurationReview(string Policy, WorkerSource Source, WorkerSource Candidate,
     string SourceProofSha256, string DiagnosticSha256, string FfmpegSha256, string FfprobeSha256,
     int SourceIndex, int CandidateIndex, long SourceTrackNumber, long CandidateTrackNumber);

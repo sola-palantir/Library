@@ -96,14 +96,15 @@ public sealed class DtsDefaultDurationNormalizationProofTests
         return [..bytes,(byte)(128|body.Length),..body];
     }
     static byte[] Cat(params byte[][] parts)=>parts.SelectMany(x=>x).ToArray();
-    static MemoryStream Container(bool output,bool duplicate=false,bool omitScale=false)
+    static MemoryStream Container(bool output,bool duplicate=false,bool omitScale=false,
+        byte number=2,byte firstNumber=1,byte type=2)
     {
         var scale=omitScale?[]:E(0x2ad7b1,0x0f,0x42,0x40);
         var audio=E(0xe1,Cat(E(0xb5,0x47,0x3b,0x80,0),E(0x9f,6)));
-        var track=E(0xae,Cat(E(0xd7,2),E(0x83,2),E(0x86,"A_DTS"u8.ToArray()),
-            output?E(0x9c,0):E(0x23e383,0xa2,0xc2,0xab), duplicate?E(0xd7,2):[],audio));
+        var track=E(0xae,Cat(E(0xd7,number),E(0x83,type),E(0x86,"A_DTS"u8.ToArray()),
+            output?E(0x9c,0):E(0x23e383,0xa2,0xc2,0xab), duplicate?E(0xd7,number):[],audio));
         return new(Cat(E(0x1a45dfa3,0),E(0x18538067,Cat(E(0x1549a966,scale),
-            E(0x1654ae6b,Cat(E(0xae,E(0xd7,1)),track))))));
+            E(0x1654ae6b,Cat(E(0xae,E(0xd7,firstNumber)),track))))));
     }
     [Fact] public void RawMatroskaReaderDistinguishesDefaultAbsentAndExplicitScaleAndLacing()
     {
@@ -120,6 +121,34 @@ public sealed class DtsDefaultDurationNormalizationProofTests
         Assert.NotEqual(s.RawMetadataSha256,c.RawMetadataSha256);
         using var dup=Container(false,true);Assert.Throws<IOException>(()=>DtsRawMatroskaTrackReader.Read(dup,1,2));
     }
+    [Fact] public void RawMatroskaReaderDerivesExactPositiveTrackNumberWithoutWeakeningOrdinalBinding()
+    {
+        using var file=Container(false,number:19,firstNumber:7);
+        file.Position=5;
+        var derived=DtsRawMatroskaTrackReader.Read(file,1);
+        Assert.Equal(5,file.Position);
+        Assert.Equal(19,derived.Number);
+        Assert.Equal(1,derived.Ordinal);
+        Assert.Equal(DtsRawMatroskaTrackReader.Read(file,1,19),derived);
+        Assert.Throws<IOException>(()=>DtsRawMatroskaTrackReader.Read(file,1,2));
+        Assert.Equal(5,file.Position);
+        Assert.Throws<IOException>(()=>DtsRawMatroskaTrackReader.Read(file,1,0));
+        Assert.Throws<IOException>(()=>DtsRawMatroskaTrackReader.Read(file,-1));
+        Assert.Throws<IOException>(()=>DtsRawMatroskaTrackReader.Read(file,2));
+        Assert.Equal(5,file.Position);
+        using var duplicateNumber=Container(false,number:7,firstNumber:7);
+        using var duplicateElement=Container(false,duplicate:true);
+        using var zeroNumber=Container(false,number:0);
+        using var zeroOtherNumber=Container(false,firstNumber:0);
+        using var notAudio=Container(false,type:1);
+        foreach(var invalid in new[]{duplicateNumber,duplicateElement,zeroNumber,zeroOtherNumber,notAudio})
+        {
+            invalid.Position=4;
+            Assert.Throws<IOException>(()=>DtsRawMatroskaTrackReader.Read(invalid,1));
+            Assert.Equal(4,invalid.Position);
+        }
+    }
+
     [Fact] public void NativeCompactParserRejectsUnknownFieldsDuplicateRowsAndWrongTrack()
     {
         string p="packet|stream_index=1|pts_time=0.000000|dts_time=0.000000|duration_time=0.011000|size=1024|data_hash=SHA256:"+H('7')+"|flags=K__";

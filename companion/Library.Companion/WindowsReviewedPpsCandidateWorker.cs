@@ -75,7 +75,7 @@ public sealed class WindowsReviewedPpsCandidateWorker
                 var milestones = phase switch
                 {
                     "hashing-source" => 0, "preflight-inventory" => 1, "preflight-frames" => 2, "preflight-packets" => 3,
-                    "encoding" => 4, "verify-inventory" => 5, "verify-frames" => 6, "verify-packets" => 7,
+                    "encoding" => 4, "verify-inventory" => 5, "verify-frames" => 6, "verify-packets" or "verify-dts-packets" or "verify-dts-frames" => 7,
                     "verify-decode" => 8, "verify-hashes" => 9, "reconciling" or "publishing" => 10,
                     "candidate-ready" => 11, _ => 0
                 };
@@ -193,7 +193,7 @@ public sealed class WindowsReviewedPpsCandidateWorker
             // Critical: verification consumes the SAME exclusive, worker-owned
             // output handle; it cannot reopen by path or release our reservation.
             var outputProof = await outputInspector.VerifyReviewedPpsPinnedAsync(command.SourceReview, proof,
-                command.SourceProofSha256, candidate, source, original, target, output, tools, ffmpeg, ffprobe, ct, phase => Report(phase));
+                command.SourceProofSha256, candidate, source, original, target, output, tools, ffmpeg, ffprobe, ct, phase => Report(phase), command.DtsDurationPolicy);
             await CheckOriginal();
             if (WindowsPublication.Observe(output, true) != observation || await Hash(output, ct) != hash ||
                 WindowsPublication.Observe(output, true) != observation)

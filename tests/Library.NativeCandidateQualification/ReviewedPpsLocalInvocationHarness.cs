@@ -217,6 +217,13 @@ public static class ReviewedPpsLocalInvocationHarness
                 Refused(() => ReviewedPpsLocalInvocation.ShowDigest(invalidPolicyPath),"unknown editorial-clock policy preview refused","exact reviewed optional editorial clock policy with the GPU profile");
                 Refused(() => ReviewedPpsLocalInvocation.Run(invalidPolicyPath,approved.Invocation,approved.Command),"unknown editorial-clock policy execution refused","exact reviewed optional editorial clock policy with the GPU profile");
             }
+            Mutation("added-dts-duration-policy", invocation with { Command=command with
+                { DtsDurationPolicy="diagnostic-dts-hdma-matroska-default-duration-v1" } }, true);
+            string invalidDtsPath=Path.Combine(invocations,"unknown-dts-policy.json");
+            Write(invalidDtsPath,ExecutionContract.Serialize(invocation with
+                { Command=command with { DtsDurationPolicy="invented-unqualified-tolerance" } }));
+            Refused(() => ReviewedPpsLocalInvocation.ShowDigest(invalidDtsPath),"unknown DTS policy refused","exact reviewed DTS DefaultDuration");
+            Refused(() => ReviewedPpsLocalInvocation.Run(invalidDtsPath,approved.Invocation,approved.Command),"unknown DTS execution refused","exact reviewed DTS DefaultDuration");
             Mutation("changed-stage-root", invocation with { Configuration = configuration with
                 { Roots = [new("source",source,"source"),new("stage",alternateStage,"staging")] } }, false);
 
@@ -275,6 +282,7 @@ public static class ReviewedPpsLocalInvocationHarness
                 receipt.GetProperty("invocationBytesSha256").GetString()==approved.Bytes &&
                 receipt.GetProperty("commandSha256").GetString()==approved.Command &&
                 receipt.GetProperty("editorialClockDisposition").GetString()==editorialClockDisposition &&
+                receipt.GetProperty("dtsDurationDisposition").GetString()=="strict-copied-packet-digests" &&
                 !receipt.GetProperty("archiveEligible").GetBoolean(),"Execution receipt lost exact approval/provenance/editorial-clock disposition or allowed archive.");
             var result=receipt.GetProperty("result").Deserialize<ReviewedPpsCandidateResult>(ExecutionContract.Json)!;
             string expectedName=$"{(profileId==Gpu?"reviewed-pps-nvenc-cq24":"reviewed-pps-rf20")}-{command.JobId}.mkv";
@@ -286,6 +294,7 @@ public static class ReviewedPpsLocalInvocationHarness
                 result.OutputProof.SourceProofSha256==command.SourceProofSha256 &&
                 result.OutputProof.Core.SourceProofSha256==command.SourceProofSha256 &&
                 !result.ArchiveEligible && !result.OutputProof.ArchiveEligible && !result.OutputProof.Executable &&
+                result.OutputProof.DtsNormalization is null && result.OutputProof.DtsNormalizationSha256 is null &&
                 !result.SourceProof.ArchiveEligible && !result.SourceProof.Executable &&
                 File.Exists(final) && !File.Exists(final+".partial") && Hash(final)==result.Sha256 &&
                 new FileInfo(final).Length==result.Output.Bytes && result.Output.Bytes>0 &&

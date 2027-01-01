@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Library.Execution;
 
 namespace Library.Companion;
@@ -16,7 +17,9 @@ public record HevcUnspecifiedOutputProof(string Algorithm, string ReviewSha256, 
 // Separate v2 wrapper. It binds the exact full reviewed-PPS source proof
 // (including parameter-set history), not just its reusable core observations.
 public record HevcReviewedPpsOutputProof(string Algorithm, string ReviewSha256, string SourceProofSha256,
-    HevcUnspecifiedOutputProof Core, bool ArchiveEligible = false, bool Executable = false);
+    HevcUnspecifiedOutputProof Core, bool ArchiveEligible = false, bool Executable = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DtsDurationDiagnostic? DtsNormalization = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DtsNormalizationSha256 = null);
 
 internal static class HevcUnspecifiedOutputPolicy
 {
@@ -232,7 +235,7 @@ internal static class HevcUnspecifiedOutputPolicy
     // that same file and the complete receipt/command has exact approval.
     internal static void MatchReviewedPpsOutput(AvcReviewedPpsSourceReview sourceReview,
         AvcReviewedPpsSourceProof freshSourceProof, string approvedSourceProofSha256,
-        WorkerSource candidate, HevcReviewedPpsOutputProof wrapper)
+        WorkerSource candidate, HevcReviewedPpsOutputProof wrapper, string? dtsDurationPolicy = null)
     {
         ExecutionContract.Hash(approvedSourceProofSha256);
         if (sourceReview is null || freshSourceProof is null ||
@@ -255,7 +258,18 @@ internal static class HevcUnspecifiedOutputPolicy
             core.Container is null || core.Bitstream is null || core.VideoPackets is null || core.Frames is null || core.CopiedPackets is null ||
             core.Bitstream.ColourTripletEvidence != "explicit-unspecified")
             throw new IOException("Invalid reviewed-PPS candidate output proof or unqualified output metadata.");
-        Match(freshSourceProof.Core, candidate, core.Container, core.Bitstream, core.VideoPackets, core.Frames, core.CopiedPackets);
+        if (dtsDurationPolicy is not (null or DtsDefaultDurationNormalizationProof.Algorithm) ||
+            (wrapper.DtsNormalization is null) != (wrapper.DtsNormalizationSha256 is null))
+            throw new IOException("Unqualified or incomplete DTS duration normalization receipt.");
+        if (wrapper.DtsNormalization is null)
+            Match(freshSourceProof.Core, candidate, core.Container, core.Bitstream, core.VideoPackets, core.Frames, core.CopiedPackets);
+        else
+        {
+            if (dtsDurationPolicy != DtsDefaultDurationNormalizationProof.Algorithm)
+                throw new IOException("Exact immutable DTS duration normalization policy approval required.");
+            ReviewedPpsDtsIntegrationPolicy.ValidateReceipt(sourceReview, freshSourceProof, approvedSourceProofSha256, core,
+                wrapper.DtsNormalization, wrapper.DtsNormalizationSha256!);
+        }
         ExecutionContract.Hash(core.ProbeSha256); ExecutionContract.Hash(core.ChapterSha256);
         foreach (var copied in core.CopiedPackets) ExecutionContract.Hash(copied.Sha256);
     }
@@ -336,7 +350,7 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         AvcReviewedPpsSourceReview sourceReview, AvcReviewedPpsSourceProof freshSourceProof,
         string approvedSourceProofSha256, WorkerSource candidate,
         Scope sourceScope, FileStream original, Scope targetScope, FileStream reservedCandidate,
-        Scope toolsScope, FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
+        Scope toolsScope, FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null, string? dtsDurationPolicy = null)
     {
         // Freeze mutable caller-owned records/arrays before asynchronous work.
         sourceReview = JsonSerializer.Deserialize<AvcReviewedPpsSourceReview>(
@@ -372,13 +386,11 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         AssertScopes();
         await Check(original, sourceReview.Review.Source, false, ct);
         await Check(reservedCandidate, candidate, true, ct);
-        var core = await VerifyPinnedCoreAsync(review, freshSourceProof.Core, HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
-            original, reservedCandidate, toolsScope, ffmpeg, ffprobe, ct, phase);
+        var wrapper = await VerifyReviewedPpsCoreAsync(review, sourceReview, freshSourceProof,
+            original, reservedCandidate, toolsScope, ffmpeg, ffprobe, dtsDurationPolicy, ct, phase);
         AssertScopes();
-        var wrapper = new HevcReviewedPpsOutputProof(HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
-            core.ReviewSha256, approvedSourceProofSha256, core);
         HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(sourceReview, freshSourceProof,
-            approvedSourceProofSha256, candidate, wrapper);
+            approvedSourceProofSha256, candidate, wrapper, dtsDurationPolicy);
         return wrapper;
     }
 
@@ -438,7 +450,8 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
     // Shared, unmodified native evidence collection; verification still calls
     // the exact original Match, sample/decode and final hash gates below.
     sealed record CollectedEvidence(string ProbeSha256, string ChapterSha256, HevcMatroskaColourProof Container,
-        HevcBitstreamProof Bitstream, AvcVideoPacketProof VideoPackets, AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets);
+        HevcBitstreamProof Bitstream, AvcVideoPacketProof VideoPackets, AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets,
+        JsonElement SourceInventory, JsonElement OutputInventory);
     private async Task<CollectedEvidence> CollectPinnedEvidenceAsync(HevcUnspecifiedOutputReview review,
         AvcUnspecifiedSourceProof proof, FileStream original, FileStream candidate, Scope tools,
         FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
@@ -495,7 +508,7 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
             await Probe(candidate, Rf20EvidenceSink.Arguments(false), sink, Rf20CandidatePolicy.EvidenceBytes);
             copied = sink.Complete();
         }
-        return new(AvcUnspecifiedProofPolicy.Digest(outputProbe), chapterSha, container, bits, packets, frames, copied);
+        return new(AvcUnspecifiedProofPolicy.Digest(outputProbe), chapterSha, container, bits, packets, frames, copied, sourceProbe, outputProbe);
     }
 
     private async Task<HevcUnspecifiedOutputProof> VerifyPinnedCoreAsync(HevcUnspecifiedOutputReview review,
@@ -505,6 +518,53 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         var collected = await CollectPinnedEvidenceAsync(review, proof, original, candidate, tools, ffmpeg, ffprobe, ct, phase);
         HevcUnspecifiedOutputPolicy.Match(proof, review.Candidate, collected.Container, collected.Bitstream,
             collected.VideoPackets, collected.Frames, collected.CopiedPackets);
+        await DecodeAndRecheckAsync(review, algorithm, original, candidate, tools, ffmpeg, ffprobe, ct, phase);
+        return BuildCore(review, proof, algorithm, collected);
+    }
+
+    static HevcUnspecifiedOutputProof BuildCore(HevcUnspecifiedOutputReview review, AvcUnspecifiedSourceProof proof,
+        string algorithm, CollectedEvidence collected) =>
+        new(algorithm, AvcUnspecifiedProofPolicy.Digest(review), review.SourceProofSha256,
+            proof.Source, review.Candidate, NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256,
+            collected.ProbeSha256, collected.ChapterSha256, collected.Container, collected.Bitstream,
+            collected.VideoPackets, collected.Frames, collected.CopiedPackets);
+
+    private async Task<HevcReviewedPpsOutputProof> VerifyReviewedPpsCoreAsync(HevcUnspecifiedOutputReview review,
+        AvcReviewedPpsSourceReview sourceReview, AvcReviewedPpsSourceProof sourceProof, FileStream original,
+        FileStream candidate, Scope tools, FileStream ffmpeg, FileStream ffprobe, string? dtsDurationPolicy,
+        CancellationToken ct, Action<string>? phase = null)
+    {
+        if (dtsDurationPolicy is not (null or DtsDefaultDurationNormalizationProof.Algorithm))
+            throw new IOException("Unqualified DTS duration normalization policy.");
+        var collected = await CollectPinnedEvidenceAsync(review, sourceProof.Core, original, candidate, tools, ffmpeg, ffprobe, ct, phase);
+        var core = BuildCore(review, sourceProof.Core, HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm, collected);
+        DtsDurationDiagnostic? dts = null; string? dtsSha = null;
+        var mismatches = HevcUnspecifiedOutputPolicy.Mismatches(sourceProof.Core, review.Candidate, core.Container, core.Bitstream,
+            core.VideoPackets, core.Frames, core.CopiedPackets);
+        if (mismatches.Length == 0 || dtsDurationPolicy is null)
+            HevcUnspecifiedOutputPolicy.Match(sourceProof.Core, review.Candidate, core.Container, core.Bitstream,
+                core.VideoPackets, core.Frames, core.CopiedPackets);
+        else
+        {
+            // Only the exact independently validated DTS representation transition
+            // may explain ONE strict copied digest mismatch. No generic tolerance.
+            dts = await CollectDtsNormalizationAsync(sourceReview, sourceProof, review.SourceProofSha256, core, collected,
+                original, candidate, tools, ct, phase);
+            dtsSha = AvcUnspecifiedProofPolicy.Digest(dts);
+            ReviewedPpsDtsIntegrationPolicy.ValidateReceipt(sourceReview, sourceProof, review.SourceProofSha256, core, dts, dtsSha);
+        }
+        // The unchanged complete decode and final original/candidate/tool hash
+        // checks remain mandatory even after normalized DTS evidence.
+        await DecodeAndRecheckAsync(review, HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm,
+            original, candidate, tools, ffmpeg, ffprobe, ct, phase);
+        return new(HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm, core.ReviewSha256, review.SourceProofSha256, core,
+            DtsNormalization: dts, DtsNormalizationSha256: dtsSha);
+    }
+
+    private async Task DecodeAndRecheckAsync(HevcUnspecifiedOutputReview review, string algorithm,
+        FileStream original, FileStream candidate, Scope tools, FileStream ffmpeg, FileStream ffprobe,
+        CancellationToken ct, Action<string>? phase)
+    {
         phase?.Invoke("verify-decode");
         var decode = await NativeProcess.RunFullTitle(tools.Resolve("bin/ffmpeg.exe"),
             ["-nostdin", "-v", "error", "-xerror", "-max_alloc", "67108864", "-threads", "2", "-protocol_whitelist", "fd",
@@ -518,9 +578,5 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         if (algorithm == HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm &&
             (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256))
             throw new IOException("Pinned output verification tool digest changed.");
-        return new(algorithm, AvcUnspecifiedProofPolicy.Digest(review), review.SourceProofSha256,
-            proof.Source, review.Candidate, NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256,
-            collected.ProbeSha256, collected.ChapterSha256, collected.Container, collected.Bitstream,
-            collected.VideoPackets, collected.Frames, collected.CopiedPackets);
     }
 }

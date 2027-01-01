@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Library.Execution;
 
 namespace Library.Companion;
@@ -7,7 +8,8 @@ namespace Library.Companion;
 // Distinct local-only candidate contracts. Neither implements the media API or
 // produces WorkerResult/Archive validation evidence.
 public record ReviewedPpsCandidateCommand(AvcReviewedPpsSourceReview SourceReview, string SourceProofSha256,
-    string JobId, string TargetRootId, string Profile, bool ConfirmFullTitle);
+    string JobId, string TargetRootId, string Profile, bool ConfirmFullTitle,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DtsDurationPolicy = null);
 public record ReviewedPpsCandidateResult(string CommandSha256, string Profile, WorkerSource Source,
     string TargetRootId, string RelativePath, FileObservation Output, string Sha256,
     AvcReviewedPpsSourceProof SourceProof, HevcReviewedPpsOutputProof OutputProof, long PeakCommittedBytes,
@@ -26,6 +28,7 @@ internal static class ReviewedPpsCandidatePolicy
     {
         if (command is null || command.SourceReview is null || command.SourceReview.Review is null ||
             !command.ConfirmFullTitle || command.Profile is not (Cpu or Gpu) ||
+            command.DtsDurationPolicy is not (null or DtsDefaultDurationNormalizationProof.Algorithm) ||
             !Guid.TryParseExact(command.JobId, "N", out _) || string.IsNullOrWhiteSpace(command.TargetRootId) ||
             command.TargetRootId == command.SourceReview.Review.Source?.RootId ||
             ExecutionContract.Serialize(command).Length > 65536 || !approvals.Contains(Digest(command)))
@@ -116,7 +119,7 @@ internal static class ReviewedPpsCandidatePolicy
         MatchSource(command, result.SourceProof);
         var candidate = new WorkerSource(command.TargetRootId, Destination(command) + ".partial", result.Output, result.Sha256);
         HevcUnspecifiedOutputPolicy.MatchReviewedPpsOutput(command.SourceReview, result.SourceProof,
-            command.SourceProofSha256, candidate, result.OutputProof);
+            command.SourceProofSha256, candidate, result.OutputProof, command.DtsDurationPolicy);
         if (result.OutputProof.Core.Bitstream.ColourTripletEvidence != "explicit-unspecified")
             throw new IOException("Candidate encoder must produce explicit code-2 unknown colour triplet.");
         CheckProfileTiming(command.Profile, result.OutputProof.Core.Bitstream);

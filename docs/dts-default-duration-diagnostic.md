@@ -90,7 +90,47 @@ ordered rows from independent read handles. All original file and tool
 identities and SHA-256 are rechecked after the comparison. The supplemental raw
 reader is isolated and read-only. Its result is not by itself sufficient to
 prove codec/packet/timeline preservation. A native synthetic DTS-HD MA
-fixture is still required before considering integration. FFmpeg's built-in
+fixture remains a production qualification gap; the separately approved narrow
+read-only and candidate-only integration is described below. FFmpeg's built-in
 DCA encoder produces DTS core, not DTS-HD MA; do not widen this rule to DTS
 core or use protected media to create a fixture. An authorized synthetic
 DTS-HD MA encoder or specifically licensed test asset would be needed.
+
+
+## Explicit reviewed-PPS candidate-only integration
+
+The protected reviewed-PPS command may explicitly include the exact optional
+`dtsDurationPolicy` value `diagnostic-dts-hdma-matroska-default-duration-v1`.
+Its default is null and omitted from JSON, preserving every historical strict
+command and receipt digest. An opt-in changes the immutable command approval;
+it does not alter the pinned encoder command or audio bytes. The strict
+verification path is always evaluated first. Only exactly one mapped DTS copied
+packet SHA mismatch with identical stream index/count, every other strict
+predicate and hash-format gate passing, may attempt this policy. Other codecs,
+other/additional mismatches, unknown policy, missing or altered proof, or a
+non-opted command remain fail-closed.
+
+The candidate-only rule further requires source FlagLacing omitted, source
+DefaultDuration 10,666,667 ns, output FlagLacing explicitly 0 and DefaultDuration
+omitted; both explicit 1 ms TimestampScale. Exact 48 kHz six-channel DTS-HD MA
+metadata remains required. The worker cannot reopen its exclusive reserved
+output handle, so it uses bounded sequential packet/frame traversals on the
+already held source and candidate handles; never concurrent duplicated seek
+cursors, path reopens, or disk spooling. Independent canonical packet/frame
+PTS sequence hashes, complete counts, exact strict raw copied-packet digests
+and normalization digests must match the separately qualified PR15 pairwise
+comparison. The exact 10/11/12 ms observed cadence, 512 samples/frame, flags and
+exposed side-data fields are checked; no epsilon/timestamp tolerance. The
+unchanged full output decode and final source/candidate/tool hashes are still
+mandatory. Durable output proof retains both strict raw packet evidence and
+the normalization record plus its exact SHA-256, with receipt checks binding
+the original source proof, exact strict diagnostic, raw metadata and mapped
+track, command policy and candidate identity. Neither proof permits archive.
+
+Invented semantic-row and raw metadata fixtures test the sequential and
+pairwise evidence byte-for-byte, strict refusal, and tampering. The pinned
+FFmpeg does not contain a DTS-HD MA encoder: strict invented native CPU/GPU
+tests do not constitute a generated positive DTS-HD MA normalization test.
+The separately approved retained source/candidate proof and exact read-only
+full requalification are distinct from production qualification. No production
+API/UI, archive, Plex or release activation is introduced.

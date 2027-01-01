@@ -74,3 +74,15 @@ set per non-IDR coded picture, no slice selecting the SPS set, and at least one
 IDR. The CPU profile retains its zero-SPS-set requirement. Exact counts and
 hvcC/non-config digest evidence remain bound to the candidate receipt. Unknown
 metadata, editorial timecode, HDR and unsupported syntax are not accepted.
+
+
+### Selective DTS DefaultDuration proof
+
+The default copied-stream digest check remains strict. A separately approved
+immutable command may opt into the exact named DTS-HD MA DefaultDuration
+representation proof; it applies only to one independently identified mapped
+DTS digest difference with all other strict output predicates equal. Exact
+raw packet proof hashes are never overwritten. The independently validated
+normalization evidence is attached to the protected receipt, full output decode
+and final original/output/tool checks remain required. See
+[dts-default-duration-diagnostic.md](dts-default-duration-diagnostic.md).

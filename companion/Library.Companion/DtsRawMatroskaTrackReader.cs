@@ -12,10 +12,17 @@ internal sealed record DtsRawTrack(long Number, int Ordinal, ulong TimestampScal
 internal static class DtsRawMatroskaTrackReader
 {
     readonly record struct Element(uint Id, long Start, long Data, long End);
-    internal static DtsRawTrack Read(Stream pinned, int ordinal, long number)
+    internal static DtsRawTrack Read(Stream pinned, int ordinal, long number) => ReadCore(pinned, ordinal, number);
+
+    // Worker path: derive the raw TrackNumber from the independently parsed
+    // TrackEntry ordinal. Never infer TrackNumber from ordinal + 1 or accept a
+    // caller-selected number. Both overloads retain the same grammar/budgets.
+    internal static DtsRawTrack Read(Stream pinned, int ordinal) => ReadCore(pinned, ordinal, null);
+
+    private static DtsRawTrack ReadCore(Stream pinned, int ordinal, long? expectedNumber)
     {
         if (!pinned.CanRead || !pinned.CanSeek || pinned.Length is <= 0 or > Rf20CandidatePolicy.MaximumSourceBytes ||
-            ordinal < 0 || number <= 0) throw new IOException("Bounded pinned Matroska required.");
+            ordinal < 0 || expectedNumber is <= 0) throw new IOException("Bounded pinned Matroska required.");
         var before = pinned.Position;
         try
         {
@@ -37,7 +44,9 @@ internal static class DtsRawMatroskaTrackReader
             if (entries.Length > 256 || ordinal >= entries.Length) Fail();
             var track = entries[ordinal];
             var nums = entries.Select(e => UInt(pinned, Required(pinned,e,0xd7))).ToArray();
-            if (nums.Distinct().Count() != nums.Length || nums[ordinal] != (ulong)number) Fail();
+            if (nums.Any(n => n is 0 or > long.MaxValue) || nums.Distinct().Count() != nums.Length ||
+                expectedNumber is long expected && nums[ordinal] != (ulong)expected) Fail();
+            var number = checked((long)nums[ordinal]);
             if (UInt(pinned, Required(pinned,track,0x83)) != 2) Fail();
             var codec = Encoding.ASCII.GetString(Bytes(pinned,Required(pinned,track,0x86),64));
             var duration = Unique(pinned,track,0x23e383); var lacing = Unique(pinned,track,0x9c);

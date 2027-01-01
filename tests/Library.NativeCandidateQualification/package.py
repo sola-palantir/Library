@@ -100,9 +100,9 @@ def main():
             raise SystemExit('Invented GPU fixture gzip digest differs.')
         shutil.copyfile(gpu_fixture_source / 'README.md', synthetic_clock_gpu / 'README.md')
 
-        for name in ('Rf20Harness.cs', 'AvcSourceProofHarness.cs', 'AvcSourceReadOnlyHarness.cs', 'HevcOutputProofHarness.cs', 'AvcReviewedPpsProofHarness.cs', 'ReviewedPpsCandidateHarness.cs', 'ReviewedPpsLocalInvocation.cs', 'ReviewedPpsLocalInvocationHarness.cs', 'HevcMismatchDiagnosticHarness.cs', 'HevcMismatchDiagnosticNativeTest.cs', 'DtsDurationDiagnosticHarness.cs', 'Rf20Harness.csproj'):
+        for name in ('Rf20Harness.cs', 'AvcSourceProofHarness.cs', 'AvcSourceReadOnlyHarness.cs', 'HevcOutputProofHarness.cs', 'AvcReviewedPpsProofHarness.cs', 'ReviewedPpsCandidateHarness.cs', 'ReviewedPpsLocalInvocation.cs', 'ReviewedPpsLocalInvocationHarness.cs', 'HevcMismatchDiagnosticHarness.cs', 'HevcMismatchDiagnosticNativeTest.cs', 'DtsDurationDiagnosticHarness.cs', 'ReviewedPpsRetainedRequalificationHarness.cs', 'Rf20Harness.csproj'):
             shutil.copyfile(harness / name, source / name)
-        for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'run-reviewed-pps-local-invocation.ps1', 'run-reviewed-pps-local-invocation-test.ps1', 'run-hevc-mismatch-diagnostic.ps1', 'run-hevc-mismatch-diagnostic-test.ps1', 'run-dts-duration-diagnostic.ps1', 'README.md'):
+        for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'run-reviewed-pps-local-invocation.ps1', 'run-reviewed-pps-local-invocation-test.ps1', 'run-hevc-mismatch-diagnostic.ps1', 'run-hevc-mismatch-diagnostic-test.ps1', 'run-dts-duration-diagnostic.ps1', 'run-reviewed-pps-retained-requalification.ps1', 'README.md'):
             shutil.copyfile(harness / name, package / name)
         (source / 'QualificationProvenance.cs').write_text(
             f'// Generated from exact checked-out Git source tree.\ninternal static class QualificationProvenance {{\n'
