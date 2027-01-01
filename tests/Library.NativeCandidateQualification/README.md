@@ -343,3 +343,24 @@ isolated retained partial, then diagnoses exact matching evidence, three stale
 approval refusals and an explicitly synthetic changed expected copied-packet
 hash. Both diagnostic invocations must return no executable/archive receipt
 and leave the complete invented fixture trees, stage and state unchanged.
+
+### DTS duration-only retained-output diagnosis (separate read-only proof)
+
+Only after the exact approved source proof and strict HEVC mismatch diagnostic
+exist, create a canonical bounded invocation JSON with `configuration`,
+`review` (policy `diagnostic-dts-hdma-matroska-default-duration-v1`, original
+and candidate WorkerSource, sourceProofSha256, diagnosticSha256, pinned tool
+hashes, source/candidate stream indexes and raw TrackNumbers), `strictReview`,
+`sourceProof`, `diagnostic`, and `toolsRoot`. The candidate must remain an
+explicit retained .mkv.partial; all roots and invocation path must be distinct.
+
+    ./run-dts-duration-diagnostic.ps1 -InvocationJson <absolute-json> -ShowDigest
+    ./run-dts-duration-diagnostic.ps1 -InvocationJson <absolute-json> -ApprovedInvocationSha256 <sha> -ApprovedReviewSha256 <sha> -ApprovedSourceProofSha256 <sha> -ApprovedDiagnosticSha256 <strict-diagnostic-sha>
+
+Preview reads JSON only. Run pins and rehashes source/candidate and tools,
+validates exact earlier approved receipts and strict mismatch predicates,
+re-probes inventory and raw metadata, decodes and compares all selected DTS
+audio packet/frame evidence in bounded streaming channels. It never encodes,
+renames, writes media, publishes, returns executable status or marks archive
+eligible. Source/candidate byte hashes and original raw packet digests remain
+distinct. No native qualification claimed by package compilation.
