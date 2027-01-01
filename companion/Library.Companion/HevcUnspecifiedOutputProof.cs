@@ -129,7 +129,7 @@ internal static class HevcUnspecifiedOutputPolicy
             bits.Bytes <= 0 || bits.Bytes > candidate.Observation.Bytes ||
             bits.Pictures <= 0 || bits.Pictures != frames.Count || bits.Pictures != packets.Count ||
             bits.Pictures != container.VideoBlockCount || frames.Count != source.Frames.Count ||
-            frames.SemanticSha256 != source.Frames.SemanticSha256 ||
+            frames.EditorialClockFrames is not null || frames.SemanticSha256 != source.Frames.SemanticSha256 ||
             packets.Bytes <= 0 || packets.Bytes > candidate.Observation.Bytes ||
             container.VideoPayloadBytes != packets.Bytes || container.VideoPayloadSha256 != packets.PayloadSha256 ||
             container.NonConfigNals <= 0 || container.NonConfigNals != bits.NonConfigNals ||

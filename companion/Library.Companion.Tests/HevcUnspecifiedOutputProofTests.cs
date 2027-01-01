@@ -251,6 +251,47 @@ public sealed class HevcUnspecifiedOutputProofTests
     }
 
     [Fact]
+    public void OptionalEditorialClockPolicyIsBoundThroughCandidateCommandAndOnlyGpuDiscardFlagChanges()
+    {
+        var strict = new AvcReviewedPpsSourceReview(Review(), AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);
+        var optional = strict with { EditorialClockPolicy = AvcUnspecifiedProofPolicy.OptionalEditorialClockPolicy };
+        var core = Source(Probe(false)) with { Algorithm = strict.Algorithm };
+        var pps = new AvcReviewedPpsEvidence(core.Container.PpsSha256, 2, H('a'), 1, H('b'), 24, H('c'));
+        var sourceClock = new AvcEditorialClockEvidence(optional.EditorialClockPolicy!, 1001, 48000, 24, 24, H('d'));
+        var strictProof = new AvcReviewedPpsSourceProof(strict.Algorithm, AvcUnspecifiedProofPolicy.Digest(strict), core, pps, pps);
+        var optionalProof = new AvcReviewedPpsSourceProof(optional.Algorithm, AvcUnspecifiedProofPolicy.Digest(optional),
+            core with { Frames = core.Frames with { EditorialClockFrames = 24 } }, pps, pps,
+            ContainerEditorialClock: sourceClock, AnnexBEditorialClock: sourceClock);
+        var strictGpu = new ReviewedPpsCandidateCommand(strict, AvcUnspecifiedProofPolicy.Digest(strictProof),
+            Guid.NewGuid().ToString("N"), "stage", ReviewedPpsCandidatePolicy.Gpu, true);
+        var optedGpu = strictGpu with { SourceReview = optional, SourceProofSha256 = AvcUnspecifiedProofPolicy.Digest(optionalProof) };
+        Assert.NotEqual(ReviewedPpsCandidatePolicy.Digest(strictGpu),ReviewedPpsCandidatePolicy.Digest(optedGpu));
+        HashSet<string> strictApprovals = [ReviewedPpsCandidatePolicy.Digest(strictGpu)];
+        HashSet<string> optionalApprovals = [ReviewedPpsCandidatePolicy.Digest(optedGpu)];
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.Validate(optedGpu,strictApprovals));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.Validate(strictGpu,optionalApprovals));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.MatchSource(optedGpu,strictProof));
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.MatchSource(strictGpu,optionalProof));
+        // Pinned recomputation output is matched against the immutable proof digest.
+        var changed = sourceClock with { SemanticSha256 = H('e') };
+        Assert.Throws<IOException>(()=>ReviewedPpsCandidatePolicy.MatchSource(optedGpu,
+            optionalProof with { ContainerEditorialClock = changed, AnnexBEditorialClock = changed }));
+        ReviewedPpsCandidatePolicy.Validate(optedGpu,optionalApprovals);
+        var strictArgs = ReviewedPpsCandidatePolicy.Arguments(strictGpu,strictProof);
+        var optionalArgs = ReviewedPpsCandidatePolicy.Arguments(optedGpu,optionalProof);
+        var index = Array.IndexOf(optionalArgs,"-s12m_tc");
+        Assert.True(index>=0);Assert.Equal("0",optionalArgs[index+1]);
+        Assert.DoesNotContain("-s12m_tc",strictArgs);
+        Assert.Equal(strictArgs,optionalArgs.Where((_,i)=>i!=index&&i!=index+1).ToArray());
+        Assert.Equal(
+            ReviewedPpsCandidatePolicy.Arguments(strictGpu with { Profile=ReviewedPpsCandidatePolicy.Cpu },strictProof),
+            ReviewedPpsCandidatePolicy.Arguments(optedGpu with { Profile=ReviewedPpsCandidatePolicy.Cpu },optionalProof));
+        // Output proof still does not accept HEVC editorial clock metadata.
+        Assert.Throws<IOException>(()=>HevcUnspecifiedOutputPolicy.Match(optionalProof.Core,Candidate(),Container(),Bits(),
+            new(24,1000,H('a'),H('2')), new(24,H('b'),core.Frames.SemanticSha256,24),core.CopiedPackets));
+    }
+
+    [Fact]
     public void ReviewedPpsCandidateReceiptCannotSubstituteApprovalProfileOrProof()
     {
         var review = new AvcReviewedPpsSourceReview(Review(), AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);

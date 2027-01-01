@@ -107,6 +107,24 @@ internal static class MatroskaUnspecifiedColourInspector
         finally { pinned.Position = before; }
     }
 
+    internal static (MatroskaColourProof Container, AvcReviewedPpsEvidence PpsEvidence,
+        byte[] BaselineSps, byte[] BaselinePps, AvcEditorialClockEvidence Clock)
+        InspectReviewedPpsWithOptionalEditorialClock(Stream pinned, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(pinned);
+        if (!pinned.CanRead || !pinned.CanSeek || pinned.Length <= 0 || pinned.Length > MaximumFile)
+            throw new IOException("A bounded, seekable, finalized reviewed-PPS Matroska source is required.");
+        var before = pinned.Position;
+        try
+        {
+            pinned.Position = 0;
+            using var parser = new Parser(pinned, cancellation, hevc: false, reviewedPps: true, optionalEditorialClock: true);
+            var container = parser.Inspect();
+            return (container, parser.ReviewedPpsEvidence(), parser.BaselineSps(), parser.BaselinePps(), parser.EditorialClockEvidence());
+        }
+        finally { pinned.Position = before; }
+    }
+
     private readonly record struct Element(uint Id, long Start, long Data, long End)
     {
         public long Length => End - Data;
@@ -115,7 +133,7 @@ internal static class MatroskaUnspecifiedColourInspector
     private sealed record Track(long Number, ulong Uid, ulong Type, string Codec,
         byte[]? Private, int Width, int Height, string Range, string Triplet);
 
-    private sealed class Parser(Stream stream, CancellationToken cancellation, bool hevc, bool reviewedPps = false) : IDisposable
+    private sealed class Parser(Stream stream, CancellationToken cancellation, bool hevc, bool reviewedPps = false, bool optionalEditorialClock = false) : IDisposable
     {
         private readonly IncrementalHash metadata = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private readonly IncrementalHash payloads = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -125,6 +143,9 @@ internal static class MatroskaUnspecifiedColourInspector
         private readonly byte[] payloadBuffer = new byte[65536];
         private (string Sps, string Pps, int NaluLength, byte[]? RawSps, byte[]? RawPps) avcConfig;
         private AvcReviewedPpsTracker? ppsTracker;
+        private AvcEditorialClockTracker? editorialClocks;
+        public AvcEditorialClockEvidence EditorialClockEvidence() =>
+            (editorialClocks ?? throw Refuse("reviewed editorial clock unavailable.")).Complete(videoBlocks);
         public AvcReviewedPpsEvidence ReviewedPpsEvidence() =>
             (ppsTracker ?? throw Refuse("reviewed PPS baseline unavailable.")).Complete();
         public byte[] BaselineSps() => (avcConfig.RawSps ?? throw Refuse("reviewed SPS baseline unavailable.")).ToArray();
@@ -154,7 +175,7 @@ internal static class MatroskaUnspecifiedColourInspector
         public void Dispose()
         {
             metadata.Dispose(); payloads.Dispose(); nonConfig.Dispose();
-            blockHash.Dispose(); nalHash.Dispose(); ppsTracker?.Dispose();
+            blockHash.Dispose(); nalHash.Dispose(); ppsTracker?.Dispose(); editorialClocks?.Dispose();
         }
 
         private static IOException Refuse(string message) => new("Matroska colour proof refused: " + message);
@@ -421,6 +442,9 @@ internal static class MatroskaUnspecifiedColourInspector
                         avcConfig = AvcConfiguration(configuration, reviewedPps);
                         if (reviewedPps) ppsTracker = new AvcReviewedPpsTracker(avcConfig.RawPps ??
                             throw Refuse("missing reviewed PPS baseline."));
+                        if (optionalEditorialClock)
+                            editorialClocks = new AvcEditorialClockTracker(AvcUnspecifiedColourScanner.EditorialClockTiming(
+                                avcConfig.RawSps ?? throw Refuse("missing reviewed clock SPS baseline.")));
                     }
                 }
             }
@@ -644,7 +668,15 @@ internal static class MatroskaUnspecifiedColourInspector
             if (stream.Position >= value.End) throw Refuse("Block payload absent.");
             if (track.Type == 1)
             {
+                editorialClocks?.CheckBoundary();
+                var previousClocks = editorialClocks?.Clocks;
                 VideoPayload(value.End);
+                if (editorialClocks is not null)
+                {
+                    editorialClocks.CheckBoundary();
+                    if (editorialClocks.Clocks != previousClocks + 1)
+                        throw Refuse("one complete editorial clock and first slice per video block required.");
+                }
                 videoBlocks++;
             }
             else Skip(value);
@@ -714,7 +746,15 @@ internal static class MatroskaUnspecifiedColourInspector
                                     ppsTracker.ObservePps(bytes);
                                 }
                                 else if (type is 1 or 5)
-                                    ppsTracker.ObserveVcl(bytes[..Math.Min(bytes.Length, 64)]);
+                                {
+                                    var firstSlice = ppsTracker.ObserveVcl(bytes[..Math.Min(bytes.Length, 64)]);
+                                    editorialClocks?.ObserveVcl(firstSlice);
+                                }
+                                else if (type == 6 && editorialClocks is not null)
+                                {
+                                    if (length > payloadBuffer.Length) throw Refuse("editorial clock SEI exceeds bounded parser buffer.");
+                                    editorialClocks.ObserveSeiNal(bytes);
+                                }
                             }
                         }
                     }

@@ -72,6 +72,37 @@ public sealed class MatroskaUnspecifiedColourInspectorTests
     }
     private static void Refused(byte[] bytes) => Assert.ThrowsAny<IOException>(() => Inspect(bytes));
 
+    [Fact]
+    public void OptionalEditorialClockDirectContainerAndAnnexHistoriesMatchOnlyCompletePictureBlocks()
+    {
+        var sps = AvcEditorialClockTrackerTests.Sps(); var pps = AvcEditorialClockTrackerTests.Pps();
+        var config = Join([1,sps[1],sps[2],sps[3],0xFF,0xE1,0,(byte)sps.Length],sps,[1,0,(byte)pps.Length],pps,[0xFD,0xF8,0xF8,0]);
+        var c1 = AvcEditorialClockTrackerTests.Sei(AvcEditorialClockTrackerTests.Payload(offset:-3));
+        var c2 = AvcEditorialClockTrackerTests.Sei(AvcEditorialClockTrackerTests.Payload(frame:0,sec:0,min:0,hour:0,offset:1));
+        var v1 = AvcEditorialClockTrackerTests.Slice(); var v2 = AvcEditorialClockTrackerTests.Slice(1);
+        byte[] Build(params byte[][] payloads) => File(Info(), Tracks(Entry(config:config), Audio()),
+            Cluster(payloads.Select(x=>Block(payload:x)).ToArray()));
+        var file = Build(Avcc(sps,pps,c1,v1),Avcc(c2,v2));
+        using var ms = new MemoryStream(file);
+        var direct = MatroskaUnspecifiedColourInspector.InspectReviewedPpsWithOptionalEditorialClock(ms);
+        byte[] raw = AvcEditorialClockTrackerTests.Annex(sps,pps,c1,v1,c2,v2);
+        using var scanner = new AvcUnspecifiedColourScanner(raw.Length,sps,pps,true);
+        scanner.Write(raw); var bitstream = scanner.Complete();
+        Assert.Equal(direct.Clock,scanner.GetEditorialClockEvidence());
+        Assert.Equal(direct.PpsEvidence,scanner.GetReviewedPpsEvidence());
+        Assert.Equal(direct.Container.NonConfigNalSha256,bitstream.NonConfigNalSha256);
+        foreach(var bad in new[] {
+            Build(Avcc(sps,pps,c1,v1,c2,v2),Avcc(v2)),
+            Build(Avcc(sps,pps,c1),Avcc(v1)),
+            Build(Avcc(sps,pps,c1,c2,v1),Avcc(c2,v2)),
+            Build(Avcc(sps,pps,v1),Avcc(c2,v2))
+        })
+        {
+            using var badInput=new MemoryStream(bad);
+            Assert.Throws<IOException>(()=>MatroskaUnspecifiedColourInspector.InspectReviewedPpsWithOptionalEditorialClock(badInput));
+        }
+    }
+
     // Invented hvcC framing only; separate HEVC scanner verifies RBSP syntax.
     private static readonly byte[] Vps = [0x40, 0x01, 0x80];
     private static readonly byte[] HevcSps = [0x42, 0x01, 0x80];

@@ -145,6 +145,16 @@ The digest includes the explicit v2 algorithm; a v1 approval cannot authorize
 this path. It opens the exact approved source read-only only; no output or
 candidate approval. Verify exact artifact and generated qualification first.
 
+For the source-v2 **optional editorial clock** policy only, the exact
+invocation JSON may include the top-level string field editorialClockPolicy
+with value discard-validated-progressive-avc-editorial-clock-v1.
+This deliberately authorizes omission of only separately validated editorial
+clock metadata; it never permits unsupported clock syntax or unknown
+side-data. Use a new ShowDigest invocation and obtain the corresponding
+source-specific approval. Existing v1 and default v2 calls remain strict.
+The returned v2 proof includes the two independently matching clock semantic
+digests/counts and decoded clock count, without creating an output file.
+
 ### Protected offline reviewed-PPS candidate worker (invented only)
 
 Run CPU and GPU **separately** with the exact verified artifact, locally pinned
