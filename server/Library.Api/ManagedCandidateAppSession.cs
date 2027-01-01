@@ -1,0 +1,174 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Library.Execution;
+
+namespace Library.Api;
+
+// Explicit isolated admin-approved actual native app session. No browser
+// grant issuance, plan/path selection, executable input, retry or production
+// media activation. One manager-approved generated candidate only.
+internal sealed class ManagedCandidateAppSession
+{
+    sealed record ObservedResult(string CommandSha256,string Profile,WorkerSource Source,string TargetRootId,
+        string RelativePath,FileObservation Output,string Sha256,JsonElement SourceProof,JsonElement OutputProof,
+        long PeakCommittedBytes,bool ArchiveEligible);
+    readonly ManagedCandidateAppPlan plan;
+    readonly string planPath,planSha;
+    readonly NativeCandidateCapability capability;
+    readonly NativeCandidateGrant grant;
+    readonly NativeCandidateApproval approval;
+    readonly CancellationTokenSource stopping=new();
+    readonly object gate=new();
+    Task? operation;
+    bool started,pending;
+    string? failureCategory;
+    DispatchChildDiagnostics? childDiagnostics;
+    public NativeCandidateQueueStore Store {get;}
+    static string Id()=>Guid.NewGuid().ToString("N");
+    static string D<T>(T v)=>NativeReceiptRoundtrip.Digest(v);
+    static void Require(bool value,string detail){if(!value)throw new InvalidOperationException(detail);}
+    ManagedCandidateAppSession(NativeCandidateQueueStore store,ManagedCandidateAppPlan plan,string path,string sha,
+        NativeCandidateCapability capability,NativeCandidateGrant grant,NativeCandidateApproval approval) =>
+        (Store,this.plan,planPath,planSha,this.capability,this.grant,this.approval)=(store,plan,path,sha,capability,grant,approval);
+    internal static ManagedCandidateAppSession Create(LibraryOptions options,string parent)
+    {
+        Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Native managed candidate qualification requires Windows x64.");
+        string path=options.CandidateManagedPlanPath??throw new InvalidOperationException("Approved managed plan missing.");
+        string sha=options.CandidateManagedPlanSha256??throw new InvalidOperationException("Approved managed plan digest missing.");
+        Require(path==Path.Combine(parent,ManagedCandidateAppPlanContract.PlanName),"Exact local plan must be a sibling of the isolated catalog.");
+        var plan=ManagedCandidateAppPlanContract.ReadApproved(path,sha);
+        var fixture=Path.GetDirectoryName(plan.InvocationPath)!;
+        Require(Directory.EnumerateFileSystemEntries(parent).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{path,fixture}),
+            "Managed qualification scratch must contain only the new approved plan and exact generated fixture; no state reuse.");
+        var queueDir=Directory.CreateDirectory(Path.Combine(parent,"controller-state")).FullName;
+        var witnessDir=Directory.CreateDirectory(Path.Combine(parent,"admin-witness")).FullName;
+        var store=NativeCandidateQueueStore.CreateTerminalQualification(Path.Combine(queueDir,"queue.sqlite"),Path.Combine(witnessDir,"witness.json"));
+        var now=DateTimeOffset.UtcNow;
+        var cap=new NativeCandidateCapability(1,Id(),plan.InstallationCommit,NativeCandidateSupervision.FfmpegSha256,
+            NativeCandidateSupervision.FfprobeSha256,[plan.Command.Profile],
+            [new("source",NativeCandidateSupervision.SourceRole),new("stage",NativeCandidateSupervision.StageRole)]);
+        var grant=new NativeCandidateGrant(1,Id(),cap.WorkerId,D(cap),"source","stage",now,now.AddHours(1));
+        var approval=new NativeCandidateApproval(1,Id(),grant.GrantId,plan.CommandSha256,plan.Command.SourceProofSha256,
+            NativeCandidateSupervision.HdrAbsent,NativeCandidateSupervision.NativeEvidence,now,grant.ExpiresUtc,D(grant));
+        store.Admit(plan.Command,cap,grant,approval,now);
+        return new(store,plan,path,sha,cap,grant,approval);
+    }
+    internal object View(string token)
+    {
+        lock(gate)
+        {
+            var rows=Store.ListReviews();
+            return new {mode="managed-native",label="Actual generated managed native qualification (staging only)",controlToken=token,
+                launchPending=pending,failureCategory,childDiagnostics,
+                jobs=rows.Select(j=>new {
+                    jobId=j.Command.JobId,sourceLabel="Generated native approved "+(plan.Command.Profile==ReviewedPpsCandidateContract.Cpu?"CPU":"GPU"),
+                    sourceSha256=j.Command.SourceReview.Review.Source.Sha256,commandSha256=D(j.Command),
+                    sourceProofSha256=j.Command.SourceProofSha256,profile=j.Command.Profile,command=j.Command,snapshot=j.Snapshot,
+                    launchAllowed=!started&&j.Snapshot.State.Status=="queued"&&DateTimeOffset.UtcNow<grant.ExpiresUtc,
+                    launchPending=pending
+                }).ToArray()};
+        }
+    }
+    internal void Start(string jobId,long revision,string commandSha)
+    {
+        lock(gate)
+        {
+            Require(!started&&!stopping.IsCancellationRequested&&jobId==plan.Command.JobId&&
+                commandSha==plan.CommandSha256,"Only one exact preapproved candidate launch is allowed.");
+            var snapshot=Store.Get(jobId);
+            Require(snapshot.State.Status=="queued"&&snapshot.State.Revision==revision&&
+                snapshot.State.CommandSha256==plan.CommandSha256,"Stale or mismatched managed plan revision.");
+            // Reserve durably before any process creation. Failed launch is
+            // uncertain and never returns to queued or auto retries.
+            var claim=Store.Claim(jobId,revision,capability.WorkerId,DateTimeOffset.UtcNow);
+            started=true;pending=true;
+            operation=Task.Run(()=>RunAsync(claim));
+        }
+    }
+    async Task RunAsync(NativeCandidateClaimReceipt claim)
+    {
+        ManagedCandidateDispatchController? controller=null;
+        try
+        {
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+            deadline.CancelAfter(TimeSpan.FromMinutes(25));var ct=deadline.Token;
+            var reviewed=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
+            Require(D(reviewed)==D(plan),"Reviewed managed launch plan changed.");
+            using var planPin=ManagedCandidateAppPlanContract.OpenVerifiedFile(planPath,planSha);
+            using var managerPin=ManagedCandidateAppPlanContract.OpenVerifiedFile(plan.ManagerExecutable,plan.ManagerSha256);
+            using var companionPin=ManagedCandidateAppPlanContract.OpenVerifiedFile(plan.CompanionExecutable,plan.CompanionSha256);
+            var own=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var session=Id();
+            var start=new ProcessStartInfo(plan.ManagerExecutable){UseShellExecute=false,CreateNoWindow=true,
+                RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=new UTF8Encoding(false)};
+            foreach(var arg in new[]{"candidate-session",planPath,planSha,Convert.ToBase64String(own.ExportSubjectPublicKeyInfo()),session})
+                start.ArgumentList.Add(arg);
+            Process child;
+            try{ct.ThrowIfCancellationRequested();child=Process.Start(start)??throw new IOException("Approved manager launch refused.");}
+            catch{own.Dispose();throw;}
+            controller=await ManagedCandidateDispatchController.AcceptLaunchedAsync(child,own,session,
+                plan.InvocationSha256,plan.CommandSha256,plan.InstallationCommit,plan.InstallationTree,ct);
+            ct.ThrowIfCancellationRequested();
+            var now=DateTimeOffset.UtcNow;
+            var pairing=new NativeCandidateTerminalPairing(1,Id(),Store.InstanceId,capability,plan.InstallationTree,
+                "source","stage",Convert.ToBase64String(controller.ReceiptKey),now,grant.ExpiresUtc);
+            // The exact administrator-approved plan is the local authority to
+            // provision this one ephemeral key from the private manager launch.
+            Store.ProvisionTerminalPairing(pairing,D(pairing),now);
+            lock(gate){pending=false;}
+            var binding=new NativeCandidateResultBinding(Store.InstanceId,claim.ClaimId,claim.Revision,claim.ClaimedUtc,claim.ExpiresUtc,
+                plan.Command,capability,grant,approval);
+            var outcome=await controller.RunAsync<ObservedResult>(Store,claim,binding,null,ct);
+            if(outcome.Result is null)return; // authenticated stop retained review required
+            var result=outcome.Result;
+            Require(result.CommandSha256==plan.CommandSha256&&result.Profile==plan.Command.Profile&&result.Source==plan.Command.SourceReview.Review.Source&&
+                result.TargetRootId=="stage"&&result.RelativePath==ReviewedPpsCandidateContract.Destination(plan.Command)&&!result.ArchiveEligible,
+                "Exact managed result identity differs.");
+            now=DateTimeOffset.UtcNow;
+            var authorization=new NativeCandidateTerminalAuthorization(1,Id(),D(pairing),binding,plan.InvocationSha256,
+                now,now.AddMinutes(5)<grant.ExpiresUtc?now.AddMinutes(5):grant.ExpiresUtc);
+            var challenge=Store.AuthorizeTerminalReceipt(authorization,D(authorization),now);
+            int phases=0;
+            var signed=await controller.ExportAsync(Store,claim,challenge,_=>{
+                if(Interlocked.Increment(ref phases)>128)throw new IOException("Native proof phase budget exceeded.");
+            },ct);
+            var running=Store.Get(claim.JobId);
+            var accepted=Store.AcceptTerminalReceipt(ExecutionContract.Serialize(signed),running.State.Revision,DateTimeOffset.UtcNow);
+            Require(accepted.State.Status=="candidate-completed"&&accepted.CompletedCandidate is {ArchiveEligible:false,Executable:false},
+                "Managed native result was not accepted candidate-only.");
+        }
+        catch(Exception error)
+        {
+            lock(gate){failureCategory=error switch {
+                OperationCanceledException=>"cancelled-or-stopped",InvalidDataException=>"proof-or-contract-refused",
+                ManagedDispatchLaunchException=>"manager-launch-refused",IOException=>"native-io-refused",_=>"managed-candidate-refused"};}
+            try
+            {
+                var row=Store.Get(claim.JobId);
+                if(row.State.Status is "running" or "cancel-requested")
+                    Store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,"disconnected",DateTimeOffset.UtcNow);
+            }
+            catch{/* retain reservations; no repair or retry */}
+            if(error is ManagedDispatchLaunchException launch)lock(gate){childDiagnostics=launch.Diagnostics;}
+        }
+        finally
+        {
+            if(controller is not null)
+            {
+                try{await controller.DisposeAsync();}
+                catch{/* held uncertain state is never repaired automatically */}
+                lock(gate){childDiagnostics=controller.Diagnostics;}
+            }
+            lock(gate){pending=false;}
+        }
+    }
+    internal void Stop()
+    {
+        stopping.Cancel();
+        Task? active;lock(gate){active=operation;}
+        if(active is not null)try{active.Wait(TimeSpan.FromSeconds(40));}catch{}
+    }
+}

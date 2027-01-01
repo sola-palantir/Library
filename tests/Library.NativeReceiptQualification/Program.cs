@@ -14,7 +14,7 @@ using Microsoft.Data.Sqlite;
 // The single local process holds an ephemeral signing key and an isolated
 // queue. The real Windows worker must create and independently reverify the
 // complete candidate before signed receipt quarantine or explicitly paired candidate-only completion.
-internal static class NativeReceiptQualification
+internal static partial class NativeReceiptQualification
 {
     private const string InvocationAlgorithm = "reviewed-pps-local-full-title-invocation-v1";
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -138,6 +138,8 @@ internal static class NativeReceiptQualification
     public static async Task<int> Main(string[] args)
     {
         if(args.Length>0&&args[0]=="--dispatch-child")return await ManagedDispatchWorker.RunAsync(args);
+        if(args.Length>0&&args[0]=="--prepare-managed-app")return PrepareManagedApp(args);
+        if(args.Length>0&&args[0]=="--verify-managed-slot")return VerifyManagedSlot(args);
         if (args.Length is < 2 or > 4 || args.Length >= 3 && args[2] is not ("CPU" or "GPU") ||
             args.Length == 4 && args[3] is not ("TERMINAL" or "DISPATCH" or "DISPATCH-CANCEL" or "DISPATCH-DISCONNECT"))
         {

@@ -553,13 +553,15 @@ function App() {
           </div>
         </header>
         <div className="page">
-          {executionBackend === "windows-worker" && (
-            <p role="status" className="notice">
-              Encoding and file-changing jobs are disabled. Use Media review to
-              add a sample folder with the Windows read-only worker. Catalog
-              reviews and preset previews remain available after a session ends.
-            </p>
-          )}
+          {executionBackend === "windows-worker" &&
+            area !== "Candidate jobs" && (
+              <p role="status" className="notice">
+                Encoding and file-changing jobs are disabled. Use Media review
+                to add a sample folder with the Windows read-only worker.
+                Catalog reviews and preset previews remain available after a
+                session ends.
+              </p>
+            )}
           <div className="page-heading">
             <div>
               <div className="eyebrow">YOUR COLLECTION, CONNECTED</div>

@@ -7,6 +7,8 @@ public static class Program
 {
     public static int Main(string[] args)
     {
+        if(args.Length>0&&args[0]=="candidate-session")
+            return ManagedCandidateSession.RunAsync(args).GetAwaiter().GetResult();
         try
         {
             if (args.SequenceEqual(new[] { "--version" })) { Console.WriteLine(JsonSerializer.Serialize(ReleaseInfo.Describe())); return 0; }

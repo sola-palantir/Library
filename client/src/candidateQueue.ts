@@ -1,7 +1,12 @@
 // Candidate-only presentation contract. The durable controller is the authority;
-// a browser never issues a claim, approval, receipt, or media operation.
-export type CandidateMode = "invented-queue" | "native-evidence";
+// a browser cannot create a claim, approval, receipt or arbitrary media
+// operation. Managed mode requests launch of an exact preapproved plan only.
+export type CandidateMode =
+  | "invented-queue"
+  | "native-evidence"
+  | "managed-native";
 export type CandidateAction = "pause" | "resume" | "cancel";
+export type CandidateRequestAction = CandidateAction | "start";
 type Observation = { bytes: number; ticks: number; identity: string };
 type Source = {
   rootId: string;
@@ -90,6 +95,8 @@ export type CandidateJob = {
   profile: string;
   command: CandidateCommand;
   snapshot: CandidateSnapshot;
+  launchAllowed?: boolean;
+  launchPending?: boolean;
 };
 export type CandidateQueueView = {
   mode: CandidateMode;
@@ -99,7 +106,9 @@ export type CandidateQueueView = {
 };
 
 export const validMode = (value: unknown): value is CandidateMode =>
-  value === "invented-queue" || value === "native-evidence";
+  value === "invented-queue" ||
+  value === "native-evidence" ||
+  value === "managed-native";
 const nonnegativeInt = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const positiveInt = (value: unknown): value is number =>
@@ -141,7 +150,7 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
     typeof value.label !== "string" ||
     !Array.isArray(value.jobs) ||
     value.jobs.length > 256 ||
-    (value.mode === "invented-queue"
+    (value.mode !== "native-evidence"
       ? typeof value.controlToken !== "string" ||
         !/^[a-f0-9]{64}$/.test(value.controlToken)
       : value.controlToken !== null)
@@ -154,6 +163,12 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       !idShape(row.jobId) ||
       ids.has(row.jobId) ||
       typeof row.sourceLabel !== "string" ||
+      (row.launchAllowed !== undefined &&
+        typeof row.launchAllowed !== "boolean") ||
+      (row.launchPending !== undefined &&
+        typeof row.launchPending !== "boolean") ||
+      (value.mode !== "managed-native" &&
+        (row.launchAllowed === true || row.launchPending === true)) ||
       !knownProfile(row.profile) ||
       !digestShape(row.sourceSha256) ||
       !digestShape(row.commandSha256) ||
@@ -222,8 +237,21 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
 export function candidateActions(
   mode: CandidateMode,
   snapshot: CandidateSnapshot,
+  launchPending = false,
 ): CandidateAction[] {
-  if (mode !== "invented-queue" || !nonnegativeInt(snapshot.state.revision))
+  if (
+    (mode !== "invented-queue" && mode !== "managed-native") ||
+    !nonnegativeInt(snapshot.state.revision)
+  )
+    return [];
+  // While a launch is being claimed, do not race queued state controls.
+  // Once a durable running claim exists the cancellation request remains
+  // available even if the manager reports launch work still in flight.
+  if (
+    mode === "managed-native" &&
+    launchPending &&
+    snapshot.state.status !== "running"
+  )
     return [];
   switch (snapshot.state.status) {
     case "queued":
@@ -235,6 +263,77 @@ export function candidateActions(
     default:
       return [];
   }
+}
+
+// Launch is a request against the exact immutable command/revision advertised
+// by the managed controller. Missing capability flags fail closed.
+export function canStartCandidate(
+  mode: CandidateMode,
+  job: CandidateJob,
+  attempted = false,
+): boolean {
+  return (
+    mode === "managed-native" &&
+    !attempted &&
+    job.launchAllowed === true &&
+    job.launchPending === false &&
+    job.snapshot.state.status === "queued" &&
+    job.snapshot.state.jobId === job.jobId &&
+    job.snapshot.state.commandSha256 === job.commandSha256 &&
+    idShape(job.jobId) &&
+    digestShape(job.commandSha256) &&
+    nonnegativeInt(job.snapshot.state.revision)
+  );
+}
+export function candidateStartKey(job: CandidateJob): string {
+  return (
+    job.jobId + ":" + job.snapshot.state.revision + ":" + job.commandSha256
+  );
+}
+export function candidateStartRequest(job: CandidateJob) {
+  return {
+    expectedRevision: job.snapshot.state.revision,
+    commandSha256: job.commandSha256,
+  };
+}
+export function candidateModePresentation(mode: CandidateMode | undefined) {
+  if (mode === "managed-native")
+    return {
+      badge: "Managed native qualification",
+      title: "Managed generated native qualification",
+      notice:
+        "Start only the exact preapproved generated candidate plan. Observed native worker progress and staging-only accepted receipts; no production encoding, source replacement, catalog import, or archive authorization.",
+      origin:
+        "Preapproved generated native plan · actual worker evidence when reported",
+      receiptTitle: "Accepted native staging evidence",
+      receiptNote:
+        "Generated managed candidate-only receipt accepted. This page does not re-inspect media bytes. Not archive eligible, not catalog media, and no source replacement or deletion authorized.",
+      receiptCount: "Candidate receipts accepted",
+    };
+  if (mode === "native-evidence")
+    return {
+      badge: "Native evidence · read-only",
+      title: "Read-only native qualification evidence",
+      notice:
+        "Historical generated staging-only receipt evidence; this page does not inspect current media bytes. No real encode can be launched, and no source, catalog, or archive action is authorized.",
+      origin:
+        "Historical generated native evidence (not fresh media inspection)",
+      receiptTitle: "Accepted native staging evidence",
+      receiptNote:
+        "Historical generated candidate-only receipt. This page does not inspect current media bytes. Not archive eligible, not catalog media, and no source replacement or deletion authorized.",
+      receiptCount: "Candidate receipts accepted",
+    };
+  return {
+    badge: mode ? "Invented queue" : "Loading",
+    title: mode ? "Invented queue simulation" : "Isolated qualification only",
+    notice:
+      "Simulated progress and queue controls only. No real encode, source changes, catalog import, or archive authorization.",
+    origin: "Invented structural fixture (not native proof)",
+    receiptTitle: "Invented candidate receipt",
+    receiptNote:
+      "Invented test receipt. This does not establish an actual encode or media verification.",
+    receiptCount: "Invented receipts",
+  };
 }
 
 // Presentation guard only. Never infer receipt acceptance from 11/11 progress

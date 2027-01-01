@@ -38,6 +38,7 @@ if (ExecutionMode.IsLocal(options)) builder.Services.AddHostedService<JobRunner>
 builder.Services.AddSingleton<PreservationService>();
 if (ExecutionMode.IsLocal(options)) builder.Services.AddHostedService<PreservationScheduler>();
 var app = builder.Build();
+if(candidateQueue is not null)app.Lifetime.ApplicationStopping.Register(candidateQueue.Stop);
 var storage = app.Services.GetRequiredService<Storage>(); storage.ValidateConfiguration();
 using (var scope = app.Services.CreateScope())
 {

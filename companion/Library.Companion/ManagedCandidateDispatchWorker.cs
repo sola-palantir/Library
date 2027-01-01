@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -66,26 +67,32 @@ public static class ManagedCandidateDispatchWorker
     [DllImport("kernel32.dll",EntryPoint="GetFinalPathNameByHandleW",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern uint FinalPath(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
 
-    sealed class BoundaryProgress(DispatchChannel channel,CancellationToken ct):IProgress<Rf20Progress>
+    sealed class BoundaryProgress(DispatchChannel channel,CancellationToken ct,bool boundaryOnly,long maximumBytes):IProgress<Rf20Progress>
     {
         readonly object gate=new();
         readonly List<NativeCandidateProgress> values=[];
+        readonly Stopwatch clock=Stopwatch.StartNew();
+        long lastSent=-2000;
         public NativeCandidateProgress[] Read(){lock(gate)return values.ToArray();}
         public void Report(Rf20Progress actual)
         {
-            if(actual.Phase is not ("hashing-source" or "candidate-ready"))return;
+            if(boundaryOnly&&actual.Phase is not ("hashing-source" or "candidate-ready"))return;
             lock(gate)
             {
                 ct.ThrowIfCancellationRequested();
-                Require(values.Count<2 &&
-                    (values.Count==0?actual.Phase=="hashing-source":actual.Phase=="candidate-ready"),
-                    "unexpected actual native boundary");
+                var previous=values.LastOrDefault();
+                bool changed=previous?.Phase!=actual.Phase;
+                if(!boundaryOnly&&!changed&&(actual.Phase!="encoding"||clock.ElapsedMilliseconds-lastSent<2000))return;
+                Require(values.Count<(boundaryOnly?2:1024)&&
+                    (values.Count!=0||actual.Phase=="hashing-source")&&
+                    (!boundaryOnly||values.Count==0||actual.Phase=="candidate-ready"),
+                    "unexpected actual native boundary or progress budget");
                 var progress=new NativeCandidateProgress(values.Count+1,actual.Phase,actual.CandidateBytes,actual.MaximumBytes,
                     actual.CompletedMilestones,actual.TotalMilestones,actual.FramesEncoded,actual.TotalFrames,
                     actual.FramesPerSecond,actual.EncodeEtaSeconds);
-                NativeCandidateProgressContract.Validate(progress,values.LastOrDefault(),actual.MaximumBytes);
+                NativeCandidateProgressContract.Validate(progress,previous,maximumBytes);
                 channel.SendAsync("progress",progress,ct).GetAwaiter().GetResult();
-                values.Add(progress);
+                values.Add(progress);lastSent=clock.ElapsedMilliseconds;
             }
         }
     }
@@ -131,7 +138,7 @@ public static class ManagedCandidateDispatchWorker
         NativeReceiptQualificationSigner signer,string invocationPath,NativeReceiptLocalInvocation input,
         string installationCommit,string installationTree,string approvedInvocationSha256,string approvedCommandSha256,
         CancellationToken ct,Action? additionalInputCheck=null,Action<ReviewedPpsCandidateResult>? additionalResultCheck=null,
-        Action<string,string>? diagnostic=null)
+        Action<string,string>? diagnostic=null,bool boundaryOnly=true)
     {
         string phase="local-invocation-preflight";
         try
@@ -230,7 +237,7 @@ public static class ManagedCandidateDispatchWorker
                 phase="recheck-start-inputs";
                 CheckInputs();
                 Require(!Directory.EnumerateFileSystemEntries(state).Any()&&!Directory.EnumerateFileSystemEntries(stage).Any(),"fresh worker roots changed");
-                var progress=new BoundaryProgress(channel,workCt);
+                var progress=new BoundaryProgress(channel,workCt,boundaryOnly,review.Source.Observation.Bytes);
                 var control=channel.ReceiveAsync(workCt);
                 started=true;
                 phase="native-execution";
@@ -247,7 +254,7 @@ public static class ManagedCandidateDispatchWorker
                 phase="recheck-native-result";
                 workCt.ThrowIfCancellationRequested();CheckInputs();
                 var observations=progress.Read();
-                Require(observations.Length==2&&observations[0].Phase=="hashing-source"&&
+                Require((boundaryOnly?observations.Length==2:observations.Length>=2)&&observations[0].Phase=="hashing-source"&&
                     observations[^1].Phase=="candidate-ready"&&observations[^1].CandidateBytes==result.Output.Bytes&&
                     result.CommandSha256==commandSha&&result.Source==review.Source&&!result.ArchiveEligible&&
                     result.RelativePath==ReviewedPpsCandidateContract.Destination(command)&&

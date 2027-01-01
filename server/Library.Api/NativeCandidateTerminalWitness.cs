@@ -19,6 +19,22 @@ public sealed partial class NativeCandidateQueueStore
     private const string WitnessAlgorithm = "native-candidate-terminal-witness-v1";
     private const string DisabledWitnessDigest = "0000000000000000000000000000000000000000000000000000000000000000";
     private readonly string? witnessPath;
+    // The live application uses one durable store for background progress,
+    // terminal receipt acceptance and browser polling. Serialize those calls
+    // before consulting even the path/.next guards; otherwise an ordinary
+    // in-process reader can mistake its writer's atomic transition for a torn
+    // update or fail on the writer's exclusive OS handle. Another store/process
+    // still cannot bypass the exclusive file lock or adopt a torn witness.
+    private readonly SemaphoreSlim terminalOperation = new(1,1);
+
+    private sealed class TerminalOperationGuard(FileStream file,SemaphoreSlim gate):IDisposable
+    {
+        public void Dispose()
+        {
+            try{file.Dispose();}
+            finally{gate.Release();}
+        }
+    }
     internal bool TerminalEnabled => witnessPath is not null;
     private sealed record TerminalWitness(string Algorithm,string InstanceId,long Generation,string StateSha256);
     private sealed record TerminalDbMarker(long Generation,string StateSha256);
@@ -144,19 +160,27 @@ public sealed partial class NativeCandidateQueueStore
     private IDisposable? LockTerminalWitness(bool allowUninitialized=false)
     {
         if(witnessPath is null)return null;
-        _=CheckWitnessPath(path,witnessPath);
-        RegularWitnessEntry(witnessPath+".lock",true);
-        if(!allowUninitialized)RegularWitnessEntry(witnessPath,true);
-        var guard=new FileStream(witnessPath+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+        if(!terminalOperation.Wait(TimeSpan.FromSeconds(10)))
+            throw new IOException("Terminal store operation wait exceeded its bounded deadline.");
+        FileStream? guard=null;
         try
         {
+            _=CheckWitnessPath(path,witnessPath);
+            RegularWitnessEntry(witnessPath+".lock",true);
+            if(!allowUninitialized)RegularWitnessEntry(witnessPath,true);
+            guard=new FileStream(witnessPath+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None);
             Require(guard.Length==32,"invalid terminal witness lock identity");
             var bytes=new byte[32];guard.ReadExactly(bytes);
             Require(Encoding.ASCII.GetString(bytes)==InstanceId,"terminal witness lock instance changed");
             _=CheckWitnessPath(path,witnessPath);
-            return guard;
+            return new TerminalOperationGuard(guard,terminalOperation);
         }
-        catch {guard.Dispose();throw;}
+        catch
+        {
+            try{guard?.Dispose();}
+            finally{terminalOperation.Release();}
+            throw;
+        }
     }
 
     private TerminalWitness ReadTerminalWitness()

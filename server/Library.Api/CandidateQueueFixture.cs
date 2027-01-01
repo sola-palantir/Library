@@ -12,12 +12,15 @@ namespace Library.Api;
 internal sealed class CandidateQueueFixture
 {
     readonly NativeCandidateQueueStore store;
+    readonly ManagedCandidateAppSession? managed;
     readonly string token=Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
     static readonly JsonSerializerOptions Strict = new(ExecutionContract.Json) {
         PropertyNameCaseInsensitive=false,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties=false,MaxDepth=16 };
     sealed record ControlRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string Action);
-    internal CandidateQueueFixture(NativeCandidateQueueStore store)=>this.store=store;
+    internal CandidateQueueFixture(NativeCandidateQueueStore store,ManagedCandidateAppSession? managed=null)=>(this.store,this.managed)=(store,managed);
+    sealed record StartRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256);
+    internal void Stop()=>managed?.Stop();
     static string Id()=>Guid.NewGuid().ToString("N");
     static string Digest<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
     static void Require(bool ok,string message){if(!ok)throw new InvalidOperationException(message);}
@@ -51,6 +54,11 @@ internal sealed class CandidateQueueFixture
         Require(Path.IsPathFullyQualified(options.DataPath)&&data==options.DataPath&&Path.GetFileName(data)=="catalog",
             "Candidate fixture requires a canonical dedicated catalog path.");
         var parent=Directory.GetParent(data)??throw new InvalidOperationException("Dedicated fixture parent required.");
+        if(options.CandidateManagedPlanPath is not null||options.CandidateManagedPlanSha256 is not null)
+        {
+            var actual=ManagedCandidateAppSession.Create(options,parent.FullName);
+            return new(actual.Store,actual);
+        }
         const string prefix="library-candidate-product-qualification-";
         Require(parent.Exists&&parent.Name.StartsWith(prefix,StringComparison.Ordinal)&&
             Guid.TryParseExact(parent.Name[prefix.Length..],"N",out var id)&&id!=Guid.Empty&&
@@ -85,7 +93,7 @@ internal sealed class CandidateQueueFixture
         }
         return new(NativeCandidateQueueStore.Open(database,store.InstanceId));
     }
-    object View()=>new {
+    object View()=>managed is not null?managed.View(token):new {
         mode="invented-queue",label="Invented queue qualification (no real encoding)",controlToken=token,
         jobs=store.ListReviews().Select(j=>new {
             jobId=j.Command.JobId,
@@ -113,15 +121,51 @@ internal sealed class CandidateQueueFixture
         return supplied.Count==1&&supplied[0] is { } value&&value.Length==token.Length&&
             CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(value),System.Text.Encoding.UTF8.GetBytes(token));
     }
+    internal static string StateRefusalCategory(Exception error)=>error switch
+    {
+        IOException io when io.Message=="Terminal store operation wait exceeded its bounded deadline."=>"terminal-operation-timeout",
+        InvalidDataException=>"terminal-witness-integrity-refused",
+        IOException=>"terminal-witness-io-refused",
+        Microsoft.Data.Sqlite.SqliteException=>"terminal-state-database-refused",
+        _=>"candidate-state-refused"
+    };
     internal static void Map(WebApplication app,CandidateQueueFixture? fixture)
     {
         // Explicit 404s (not the SPA fallback) when disabled. No state or
         // mutation endpoint on the default catalog-only instance.
         app.MapGet("/api/native-candidates",(HttpContext context)=>{
             if(fixture is null)return Results.NotFound();
-            if(!Local(context))return Results.StatusCode(403);
+            if(!Local(context))return Results.Json(new{category="local-request-refused"},statusCode:403);
             context.Response.Headers.CacheControl="no-store";
-            return Results.Json(fixture.View(),ExecutionContract.Json);
+            try{return Results.Json(fixture.View(),ExecutionContract.Json);}
+            catch(Exception e) when(e is IOException or InvalidDataException or ArgumentException or InvalidOperationException or JsonException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                // Never expose raw paths, exception messages, plan/receipt JSON
+                // or tokens on a refusal. Do not retry an integrity error.
+                return Results.Json(new{category=StateRefusalCategory(e)},statusCode:409);
+            }
+        });
+        app.MapPost("/api/native-candidates/{jobId}/start",async (HttpContext context,string jobId)=>{
+            if(fixture?.managed is null)return Results.NotFound();
+            if(!Local(context)||!fixture.Token(context))return Results.StatusCode(403);
+            if(context.Request.ContentType!="application/json")return Results.StatusCode(415);
+            try
+            {
+                var bytes=new byte[1025];int used=0;
+                while(used<bytes.Length)
+                {
+                    int count=await context.Request.Body.ReadAsync(bytes.AsMemory(used),context.RequestAborted);
+                    if(count==0)break;used+=count;
+                }
+                if(used is <1 or >1024)return Results.BadRequest();
+                var start=JsonSerializer.Deserialize<StartRequest>(bytes.AsSpan(0,used),Strict);
+                if(start is null||start.ExpectedRevision<0||start.CommandSha256 is null||
+                    !Guid.TryParseExact(jobId,"N",out _))return Results.BadRequest();
+                fixture.managed.Start(jobId,start.ExpectedRevision,start.CommandSha256);
+                context.Response.Headers.CacheControl="no-store";
+                return Results.Json(fixture.View(),ExecutionContract.Json,statusCode:202);
+            }
+            catch(JsonException){return Results.BadRequest();}
         });
         app.MapPost("/api/native-candidates/{jobId}/control",async (HttpContext context,string jobId)=>{
             if(fixture is null)return Results.NotFound();

@@ -130,11 +130,12 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
             await channel.SendAsync("start",new DispatchStart(binding,commandSha,invocationSha),ct);
             while(true)
             {
-                var frame=await channel.ReceiveAsync(ct);
+                var frame=await ReadUntilStopAsync(store,claim,ct);
+                if(frame is null)return(null,progress.ToArray());
                 if(frame.Kind=="progress")
                 {
                     var p=frame.Read<NativeCandidateProgress>();
-                    Require(progress.Count<256,"Bounded native progress count exceeded.");
+                    Require(progress.Count<1024,"Bounded native progress count exceeded.");
                     var row=store.ReportProgress(claim.JobId,claim.ClaimId,claim.WorkerId,p,DateTimeOffset.UtcNow);
                     Require(row.Progress==p&&row.State.Status is "running" or "cancel-requested","Unexpected durable worker progress.");
                     progress.Add(p);
@@ -144,48 +145,16 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
                         "Unrecognized local managed stop disposition.");
                     if(control!=ManagedDispatchControl.Continue)
                     {
-                        if(control==ManagedDispatchControl.Cancel)
-                        {
-                            if(row.State.Status=="running")row=store.Control(claim.JobId,row.State.Revision,"cancel",DateTimeOffset.UtcNow);
-                            Require(row.State.Status=="cancel-requested","Durable cancel request not recorded.");
-                            await channel.SendAsync("cancel",new DispatchCancel(claim.ClaimId,commandSha),ct);
-                        }
-                        else process.StandardInput.Close();
-                        // No result may be accepted after cancel or disconnect.
-                        // Child may finish first; the parent still retains all reservations.
-                        bool refused=false;
-                        using(var stopDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct))
-                        {
-                            stopDeadline.CancelAfter(TimeSpan.FromSeconds(30));
-                            try
-                            {
-                                for(int i=0;i<4;i++)
-                                {
-                                    var stopped=await channel.ReceiveAsync(stopDeadline.Token);
-                                    if(stopped.Kind is "review" or "refusal")
-                                    {
-                                        var review=stopped.Read<DispatchReview>();
-                                        Require(stopped.Kind=="review"&&review.ClaimId==claim.ClaimId&&review.CommandSha256==commandSha&&
-                                            review.Reason==(control==ManagedDispatchControl.Cancel?"cancelled-unconfirmed":"disconnected"),
-                                            "Unrelated or unconfirmed signed stop/review response.");
-                                        refused=true;break;
-                                    }
-                                    Require(stopped.Kind is "progress" or "result","Unexpected child stop response.");
-                                }
-                            }
-                            catch(EndOfStreamException) when(control==ManagedDispatchControl.Disconnect){refused=true;}
-                        }
-                        Require(refused,"No authenticated stop disposition or disconnected pipe.");
-                        Require(await WaitChildAsync(ct,requireSuccess:false)&&process.ExitCode!=0,
-                            "Child failed to stop cooperatively or unexpectedly reported success.");
-                        await CaptureDiagnosticsAsync();
-                        store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,
-                            control==ManagedDispatchControl.Cancel?"cancelled-unconfirmed":"disconnected",DateTimeOffset.UtcNow);
+                        if(control==ManagedDispatchControl.Cancel&&row.State.Status=="running")
+                            store.Control(claim.JobId,row.State.Revision,"cancel",DateTimeOffset.UtcNow);
+                        await StopClaimAsync(store,claim,control,null,ct);
                         return(null,progress.ToArray());
                     }
                 }
                 else if(frame.Kind=="result")
                 {
+                    if(store.Get(claim.JobId).State.Status=="cancel-requested")
+                    {await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,null,ct);return(null,progress.ToArray());}
                     Require(progress.Count>=2&&progress[^1].Phase=="candidate-ready"&&
                         store.Get(claim.JobId).State.Status=="running","Unexpected native result before verified observations or after stop.");
                     var result=frame.Read<TResult>();
@@ -218,7 +187,8 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
         await channel.SendAsync("challenge",challenge,ct);
         while(true)
         {
-            var frame=await channel.ReceiveAsync(ct);
+            var frame=await ReadUntilStopAsync(store,claim,ct);
+            if(frame is null)throw new OperationCanceledException("Managed candidate stop acknowledged; review required.");
             if(frame.Kind=="heartbeat")
             {
                 var h=frame.Read<DispatchHeartbeat>();
@@ -229,6 +199,8 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
             }
             Require(frame.Kind=="receipt","Child did not return exact independently proofed receipt.");
             var receipt=frame.Read<NativeSignedReceipt>();
+            if(store.Get(claim.JobId).State.Status=="cancel-requested")
+            {await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,null,ct);throw new OperationCanceledException("Managed candidate stop acknowledged; review required.");}
             NativeReceiptRoundtrip.Verify(receipt,challenge,ReceiptKey,DateTimeOffset.UtcNow);
             Require(receipt.Payload.Proposal.NativeResultSha256==nativeResultSha&&
                 store.Get(claim.JobId).State.Status=="running","Signed receipt differs from the actual observed native result or job was stopped.");
@@ -245,6 +217,68 @@ internal sealed class ManagedCandidateDispatchController : IAsyncDisposable
                 store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,"disconnected",DateTimeOffset.UtcNow);
             throw;
         }
+    }
+    // Poll only the exact durable claim while a single authenticated pipe
+    // receive is pending. Browser stop does not depend on another encoder
+    // progress event. No new receive starts until the pending one is consumed.
+    async Task<DispatchMessage?> ReadUntilStopAsync(NativeCandidateQueueStore store,NativeCandidateClaimReceipt claim,CancellationToken ct)
+    {
+        var pending=channel.ReceiveAsync(ct);
+        while(!pending.IsCompleted)
+        {
+            var tick=Task.Delay(TimeSpan.FromMilliseconds(250),ct);
+            if(await Task.WhenAny(pending,tick)==pending)break;
+            ct.ThrowIfCancellationRequested();
+            if(store.Get(claim.JobId).State.Status=="cancel-requested")
+            {
+                await StopClaimAsync(store,claim,ManagedDispatchControl.Cancel,pending,ct);
+                return null;
+            }
+        }
+        return await pending;
+    }
+
+    async Task StopClaimAsync(NativeCandidateQueueStore store,NativeCandidateClaimReceipt claim,
+        ManagedDispatchControl control,Task<DispatchMessage>? pending,CancellationToken ct)
+    {
+        if(control==ManagedDispatchControl.Cancel)
+        {
+            Require(store.Get(claim.JobId).State.Status=="cancel-requested","Durable cancel request not recorded.");
+            await channel.SendAsync("cancel",new DispatchCancel(claim.ClaimId,commandSha),ct);
+        }
+        else process.StandardInput.Close();
+        bool refused=false;
+        using(var stopDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            stopDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                for(int i=0;i<1024;i++)
+                {
+                    var stopped=pending is null?await channel.ReceiveAsync(stopDeadline.Token):
+                        await pending.WaitAsync(stopDeadline.Token);
+                    pending=null;
+                    if(stopped.Kind is "review" or "refusal")
+                    {
+                        var review=stopped.Read<DispatchReview>();
+                        Require(stopped.Kind=="review"&&review.ClaimId==claim.ClaimId&&review.CommandSha256==commandSha&&
+                            review.Reason==(control==ManagedDispatchControl.Cancel?"cancelled-unconfirmed":"disconnected"),
+                            "Unrelated or unconfirmed signed stop/review response.");
+                        refused=true;break;
+                    }
+                    // Observations or even a receipt racing the stop never
+                    // become accepted evidence once the durable stop exists.
+                    Require(stopped.Kind is "progress" or "result" or "heartbeat" or "receipt","Unexpected child stop response.");
+                }
+            }
+            catch(EndOfStreamException) when(control==ManagedDispatchControl.Disconnect){refused=true;}
+        }
+        Require(refused,"No authenticated stop disposition or disconnected pipe.");
+        Require(await WaitChildAsync(ct,requireSuccess:false)&&process.ExitCode!=0,
+            "Child failed to stop cooperatively or unexpectedly reported success.");
+        await CaptureDiagnosticsAsync();
+        store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,
+            control==ManagedDispatchControl.Cancel?"cancelled-unconfirmed":"disconnected",DateTimeOffset.UtcNow);
     }
     async Task<bool> WaitChildAsync(CancellationToken ct,bool requireSuccess)
     {

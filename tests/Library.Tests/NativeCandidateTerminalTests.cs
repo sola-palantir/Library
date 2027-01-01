@@ -1,4 +1,7 @@
 using Library.Api;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using System.Net;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 using System.Text;
@@ -381,6 +384,116 @@ public sealed class NativeCandidateTerminalTests
         Assert.Equal("candidate-completed",reopened.Get(b.Command.JobId).State.Status);
         var statuses=new[]{reopened.Get(first.Command.JobId).State.Status,reopened.Get(second.Command.JobId).State.Status};
         Assert.Single(statuses,s=>s=="running");Assert.Single(statuses,s=>s=="queued");
+    }
+
+    [Fact]
+    public async Task SameLiveStoreSerializesProgressCommitAndAuditedPolling()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var binding=AdmitClaim(db.Store,Fixture(key));
+        var store=db.Store;var job=binding.Command.JobId;var maximum=binding.Command.SourceReview.Review.Source.Observation.Bytes;
+        const int samples=20;
+        using var barrier=new Barrier(3);
+        Task Read()=>Task.Factory.StartNew(()=>{
+            for(int i=1;i<=samples;i++)
+            {
+                Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(15)));
+                var row=Assert.Single(store.ListReviews());
+                Assert.Equal(job,row.Command.JobId);
+                Assert.Equal("running",row.Snapshot.State.Status);
+                Assert.InRange(row.Snapshot.Progress?.Sequence??0,i-1,i);
+                Assert.Null(row.Snapshot.CompletedCandidate);
+                Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(15)));
+            }
+        },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        var writer=Task.Factory.StartNew(()=>{
+            for(int i=1;i<=samples;i++)
+            {
+                Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(15)));
+                var row=store.ReportProgress(job,binding.ClaimId,binding.Capability.WorkerId,
+                    i==1?new(i,"hashing-source",0,maximum,0,11):new(i,"encoding",i,maximum,4,11,i,48),Now.AddSeconds(i));
+                Assert.Equal(i,row.Progress!.Sequence);
+                Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(15)));
+            }
+        },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        await Task.WhenAll(writer,Read(),Read());
+        var final=db.Open().Get(job);
+        Assert.Equal(samples,final.Progress!.Sequence);
+        Assert.Equal("running",final.State.Status);
+        Assert.Null(final.CompletedCandidate);
+        Assert.False(File.Exists(db.Witness+".next"));
+    }
+
+    [Fact]
+    public async Task ActualCandidateStateRoutePollsWhileSameDurableStoreCommitsProgress()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var binding=AdmitClaim(db.Store,Fixture(key));var store=db.Store;
+        var job=binding.Command.JobId;var maximum=binding.Command.SourceReview.Review.Source.Observation.Bytes;
+        var builder=WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,0));
+        await using var app=builder.Build();
+        // Use the actual candidate endpoint/read model against real witnessed
+        // state. No native process, media or credentials in this test.
+        app.MapCandidateQueueFixture(new CandidateQueueFixture(store));
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await app.StartAsync(timeout.Token);
+        try
+        {
+            using var client=new HttpClient(new HttpClientHandler{UseProxy=false});
+            var baseAddress=app.Urls.Single();
+            client.BaseAddress=new Uri(baseAddress);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Origin",baseAddress);
+            var initial=await client.GetAsync("/api/native-candidates",timeout.Token);
+            Assert.Equal(HttpStatusCode.OK,initial.StatusCode);
+            const int observations=16;
+            using var barrier=new Barrier(2);
+            var writer=Task.Factory.StartNew(()=>{
+                for(int i=1;i<=observations;i++)
+                {
+                    Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+                    store.ReportProgress(job,binding.ClaimId,binding.Capability.WorkerId,
+                        i==1?new(i,"hashing-source",0,maximum,0,11):new(i,"encoding",i,maximum,4,11,i,48),Now.AddSeconds(i));
+                    Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+                }
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            var reader=Task.Run(async()=>{
+                for(int i=1;i<=observations;i++)
+                {
+                    Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+                    using var response=await client.GetAsync("/api/native-candidates",timeout.Token);
+                    Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                    using var doc=JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(timeout.Token));
+                    var entry=Assert.Single(doc.RootElement.GetProperty("jobs").EnumerateArray());
+                    Assert.Equal(job,entry.GetProperty("jobId").GetString());
+                    var progress=entry.GetProperty("snapshot").GetProperty("progress");
+                    Assert.InRange(progress.ValueKind==JsonValueKind.Null?0:progress.GetProperty("sequence").GetInt64(),i-1,i);
+                    Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+                }
+            },timeout.Token);
+            await Task.WhenAll(writer,reader);
+            File.WriteAllText(db.Witness+".next","invented torn transition");
+            using var refused=await client.GetAsync("/api/native-candidates",timeout.Token);
+            Assert.Equal(HttpStatusCode.Conflict,refused.StatusCode);
+            Assert.Equal("{\"category\":\"terminal-witness-integrity-refused\"}",await refused.Content.ReadAsStringAsync(timeout.Token));
+        }
+        finally{await app.StopAsync();}
+    }
+
+    [Fact]
+    public void ForeignWitnessLockAndTornNextStillRefuseWithoutRepair()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var binding=AdmitClaim(db.Store,Fixture(key));
+        // An independently opened sidecar lock is not a same-store operation.
+        // It still fails immediately rather than bypassing cross-process exclusion.
+        using(var foreign=new FileStream(db.Witness+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            Refuse(()=>db.Store.ListReviews());
+        Assert.Equal(binding.Command.JobId,Assert.Single(db.Store.ListReviews()).Command.JobId);
+        File.WriteAllText(db.Witness+".next","invented torn transition");
+        Refuse(()=>db.Store.ListReviews());
+        Refuse(()=>db.Open());
+        Assert.Equal("invented torn transition",File.ReadAllText(db.Witness+".next"));
     }
 
     [Fact]

@@ -128,6 +128,8 @@ public sealed class LibraryOptions
     public string? FfmpegPath { get; set; }
     // Explicit isolated qualification configuration only; no installed worker execution.
     public bool CandidateQueueFixture { get; set; }
+    public string? CandidateManagedPlanPath { get; set; }
+    public string? CandidateManagedPlanSha256 { get; set; }
     public bool EnableSampleRemux { get; set; }
     public bool EnableSampleEncode { get; set; }
     public bool EnableSampleHandoff { get; set; }

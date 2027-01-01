@@ -141,7 +141,7 @@ def main():
             raise SystemExit('Receipt roundtrip must carry exact self-contained .NET and ASP.NET 10 runtime frameworks.')
         receipt_source = package / 'receipt-roundtrip-source'
         receipt_source.mkdir()
-        for name in ('NativeReceiptQualification.csproj', 'Program.cs', 'ManagedDispatchWorker.cs', 'ManagedDispatchController.cs'):
+        for name in ('NativeReceiptQualification.csproj', 'Program.cs', 'ManagedDispatchWorker.cs', 'ManagedDispatchController.cs', 'ManagedAppPreparation.cs'):
             shutil.copyfile(receipt / name, receipt_source / name)
         for folder, name in (('shared/Library.Execution','ManagedDispatchChannel.cs'),
                              ('companion/Library.Companion','ManagedCandidateDispatchWorker.cs'),
