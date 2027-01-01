@@ -72,7 +72,10 @@ internal static class ReviewedPpsCandidatePolicy
             case Gpu:
                 args.AddRange(["-c:v:0", "hevc_nvenc", "-preset:v:0", "p7", "-tune:v:0", "hq",
                     "-rc:v:0", "vbr", "-cq:v:0", "24", "-b:v:0", "0", "-profile:v:0", "main",
-                    "-extra_sei", "0", "-udu_sei", "0"]); break;
+                    "-extra_sei", "0", "-udu_sei", "0"]);
+                if (command.SourceReview.EditorialClockPolicy == AvcUnspecifiedProofPolicy.OptionalEditorialClockPolicy)
+                    args.AddRange(["-s12m_tc", "0"]); // explicit approved editorial clock omission only
+                break;
             case Cpu:
                 args.AddRange(["-c:v:0", "libx265", "-crf:v:0", "20", "-preset:v:0", "slow",
                     "-profile:v:0", "main", "-x265-params",

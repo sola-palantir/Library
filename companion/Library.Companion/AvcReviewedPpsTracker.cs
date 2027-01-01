@@ -84,7 +84,7 @@ internal sealed class AvcReviewedPpsTracker : IDisposable
     /// Container path: inspect just the bounded prefix of an exact raw VCL NAL (including header).
     /// Annex-B path independently validates the additional picture-identity fields.
     /// </summary>
-    internal void ObserveVcl(ReadOnlySpan<byte> rawPrefix)
+    internal bool ObserveVcl(ReadOnlySpan<byte> rawPrefix)
     {
         EnsureOpen();
         try
@@ -98,6 +98,7 @@ internal sealed class AvcReviewedPpsTracker : IDisposable
             int firstMb = r.Ue(1_000_000), sliceType = r.Ue(9) % 5;
             Require(sliceType is 0 or 1 or 2 && ((rawPrefix[0] & 31) != 5 || sliceType == 2), "unsupported VCL slice type");
             ObserveVcl(r.Ue(255), firstMb == 0);
+            return firstMb == 0;
         }
         catch { failed = true; throw; }
     }

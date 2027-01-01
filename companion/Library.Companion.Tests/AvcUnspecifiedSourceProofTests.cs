@@ -116,6 +116,77 @@ public sealed class AvcUnspecifiedSourceProofTests
                 proof with { ContainerPps = bad, AnnexBPps = bad }, approved));
     }
 
+    [Fact]
+    public void OptionalClockRequiresDistinctExactApprovalAndMatchingCompleteHistories()
+    {
+        var review = Review();
+        var core = Proof(review) with { Algorithm = AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm };
+        var strict = new AvcReviewedPpsSourceReview(review, AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm);
+        var policy = AvcUnspecifiedProofPolicy.OptionalEditorialClockPolicy;
+        var optional = strict with { EditorialClockPolicy = policy };
+        var pps = new AvcReviewedPpsEvidence(core.Container.PpsSha256, 1, Hash('a'), 0, Hash('b'), 1, Hash('c'));
+        var clock = new AvcEditorialClockEvidence(policy, 1001, 48000, 24, 1, Hash('d'));
+        var accepted = new AvcReviewedPpsSourceProof(optional.Algorithm, AvcUnspecifiedProofPolicy.Digest(optional),
+            core with { Frames = core.Frames with { EditorialClockFrames = 1 } }, pps, pps,
+            ContainerEditorialClock: clock, AnnexBEditorialClock: clock);
+        HashSet<string> approvals = [AvcUnspecifiedProofPolicy.Digest(optional)];
+        HashSet<string> strictApprovals = [AvcUnspecifiedProofPolicy.Digest(strict)];
+        Assert.NotEqual(strictApprovals.Single(), approvals.Single());
+        Assert.DoesNotContain("editorialClock", ExecutionContract.Serialize(strict));
+        AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(optional, accepted, approvals);
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(optional, accepted, strictApprovals));
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(strict,
+            accepted with { ReviewSha256 = AvcUnspecifiedProofPolicy.Digest(strict) }, strictApprovals));
+        var unknown = strict with { EditorialClockPolicy = "anything" };
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.ValidateReviewedPpsReview(unknown, new HashSet<string> { AvcUnspecifiedProofPolicy.Digest(unknown) }));
+        foreach (var bad in new[] {
+            accepted with { ContainerEditorialClock = null },
+            accepted with { AnnexBEditorialClock = clock with { SemanticSha256 = Hash('f') } },
+            accepted with { Core = accepted.Core with { Frames = core.Frames } },
+            accepted with { ContainerEditorialClock = clock with { Clocks = 2 }, AnnexBEditorialClock = clock with { Clocks = 2 } },
+            accepted with { ContainerEditorialClock = clock with { TimeScale = 24000 }, AnnexBEditorialClock = clock with { TimeScale = 24000 } },
+            accepted with { ContainerEditorialClock = clock with { TimeOffsetBits = 0 }, AnnexBEditorialClock = clock with { TimeOffsetBits = 0 } },
+            accepted with { ContainerEditorialClock = clock with { Policy = "discard-anything" }, AnnexBEditorialClock = clock with { Policy = "discard-anything" } },
+        }) Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(optional, bad, approvals));
+        Assert.Throws<IOException>(() => AvcUnspecifiedProofPolicy.MatchProof(review,
+            Proof(review) with { Frames = core.Frames with { EditorialClockFrames = 1 } }));
+    }
+
+    [Fact]
+    public void OptionalClockCompactParserRequiresExactKnownSmpteGrammarAndPreservesPlaybackDigest()
+    {
+        const string side = "|tag:timecode=23:59:59:23|side_datum/smpte_12_1_timecode:side_data_type=SMPTE 12-1 timecode|timecode|value=23:59:59:23";
+        string f = Frame("0.000000").TrimEnd('\n');
+        var valid = f + side + "\n\n";
+        AvcFrameProof Read(string text, bool opt)
+        {
+            using var sink = new AvcUnspecifiedFramePacketProof(true, 0, 1920, 1080, "1:1", optionalEditorialClock: opt);
+            foreach (var b in Encoding.UTF8.GetBytes(text)) sink.Write(new byte[] { b });
+            return sink.CompleteFrames();
+        }
+        var evidence = Read(valid, true);
+        Assert.Equal(1, evidence.EditorialClockFrames);
+        Assert.Equal(Frames(f + "\n").SemanticSha256, evidence.SemanticSha256);
+        Assert.NotEqual(Frames(f + "\n").RawSha256, evidence.RawSha256);
+        Assert.Throws<IOException>(() => Read(valid, false));
+        Assert.Throws<IOException>(() => Read(f + "\n", true));
+        Assert.Equal(1, Read(f + side + "\r\n\r\n", true).EditorialClockFrames);
+        foreach (var bad in new[] {
+            valid.Replace("23:59:59:23","24:59:59:23"),
+            valid.Replace("23:59:59:23","23:59:59:24"),
+            valid.Replace("23:59:59:23","23:59:59;23"),
+            valid.Replace("value=23:59:59:23","value=23:59:59:22"),
+            valid.Replace("|timecode|value=23:59:59:23",""),
+            valid.Replace("|tag:timecode=23:59:59:23",""),
+            valid.Replace("SMPTE 12-1 timecode","HDR Dynamic Metadata SMPTE2094-40"),
+            valid.Replace("\n\n","|side_data_type=unknown\n\n"),
+            valid.Replace("\n\n",side + "\n\n"),
+            valid + "\n",
+            valid[..^1],
+            "\n" + valid,
+        }) Assert.Throws<IOException>(() => Read(bad, true));
+    }
+
     static JsonElement Video(string codec = "hevc", string range = "tv", string matrix = "unknown",
         string primaries = "unknown", string transfer = "unknown", string sar = "1:1", string pixFmt = "yuv420p") =>
         JsonSerializer.SerializeToElement(new { codec_type = "video", codec_name = codec, pix_fmt = pixFmt, field_order = "progressive",

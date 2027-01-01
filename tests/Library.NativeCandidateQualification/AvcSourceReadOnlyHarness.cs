@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Library.Companion;
 using Library.Execution;
 
@@ -9,7 +10,8 @@ using Library.Execution;
 // created, changed, encoded, or registered by this harness.
 public static class AvcSourceReadOnlyHarness
 {
-    public sealed record Invocation(WindowsWorkerConfiguration Configuration, AvcUnspecifiedSourceReview Review, string ToolsRoot);
+    public sealed record Invocation(WindowsWorkerConfiguration Configuration, AvcUnspecifiedSourceReview Review, string ToolsRoot,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EditorialClockPolicy = null);
     static Invocation Read(string path)
     {
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Absolute invocation JSON path required.");
@@ -28,7 +30,11 @@ public static class AvcSourceReadOnlyHarness
             throw new IOException("Exact one source root, separate existing state/tool roots, and source observation required.");
         return value;
     }
-    static string Digest(Invocation value) => DerivedMedia.Digest(ExecutionContract.Serialize(value));
+    static string Digest(Invocation value)
+    {
+        if (value.EditorialClockPolicy is not null) throw new IOException("Source-v1 does not allow editorial clock omission.");
+        return DerivedMedia.Digest(ExecutionContract.Serialize(value));
+    }
     // No source/media access, only returns digest of the explicit review JSON.
     public static string ReviewDigest(string invocationPath) => Digest(Read(invocationPath));
     public static string Run(string invocationPath, string approvedInvocationSha256) =>
@@ -36,8 +42,12 @@ public static class AvcSourceReadOnlyHarness
     // A distinct v2 invocation combines the exact v1 source/root/tool review with
     // a fixed algorithm identity; existing v1 digest and execution stay unchanged.
     const string ReviewedPpsAlgorithm = "avc-unspecified-colour-reviewed-pps-whole-title-v2";
-    static string ReviewedPpsDigest(Invocation value) =>
-        DerivedMedia.Digest(ExecutionContract.Serialize(new { algorithm = ReviewedPpsAlgorithm, invocation = value }));
+    static string ReviewedPpsDigest(Invocation value)
+    {
+        if (value.EditorialClockPolicy is not (null or "discard-validated-progressive-avc-editorial-clock-v1"))
+            throw new IOException("Unsupported editorial clock policy.");
+        return DerivedMedia.Digest(ExecutionContract.Serialize(new { algorithm = ReviewedPpsAlgorithm, invocation = value }));
+    }
     public static string ReviewedPpsReviewDigest(string invocationPath) => ReviewedPpsDigest(Read(invocationPath));
     public static string RunReviewedPps(string invocationPath, string approvedInvocationSha256) =>
         RunReviewedPpsAsync(invocationPath, approvedInvocationSha256).GetAwaiter().GetResult();
@@ -49,7 +59,7 @@ public static class AvcSourceReadOnlyHarness
             throw new IOException("Exact source/root/tool and reviewed-PPS v2 invocation approval differs.");
         using var deadline = new CancellationTokenSource(TimeSpan.FromHours(12));
         var inspector = new WindowsAvcUnspecifiedSourceInspector(invocation.Configuration, invocation.ToolsRoot);
-        var review = new AvcReviewedPpsSourceReview(invocation.Review, ReviewedPpsAlgorithm);
+        var review = new AvcReviewedPpsSourceReview(invocation.Review, ReviewedPpsAlgorithm, invocation.EditorialClockPolicy);
         var proof = await inspector.InspectReviewedPpsAsync(review,
             new HashSet<string>(StringComparer.Ordinal) { DerivedMedia.Digest(ExecutionContract.Serialize(review)) }, deadline.Token);
         return ExecutionContract.Serialize(new {

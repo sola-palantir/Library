@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Library.Companion;
@@ -70,6 +71,99 @@ public static class AvcReviewedPpsProofHarness
 
     public static string Run(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot, false).GetAwaiter().GetResult();
     public static string RunInitialVariant(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot, true).GetAwaiter().GetResult();
+    // Explicit invented-only path. The exact build package contains one
+    // immutable generated clock fixture, never a user-selected media path.
+    public static string RunOptionalEditorialClock(string testParent, string toolsRoot, string packageRoot) =>
+        RunOptionalEditorialClockAsync(testParent, toolsRoot, packageRoot).GetAwaiter().GetResult();
+
+    static async Task<string> RunOptionalEditorialClockAsync(string testParent, string toolsRoot, string packageRoot)
+    {
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException();
+        testParent = Path.GetFullPath(testParent); toolsRoot = Path.GetFullPath(toolsRoot); packageRoot = Path.GetFullPath(packageRoot);
+        using var parent = new Scope(testParent); using var package = new Scope(packageRoot);
+        var drive = new DriveInfo(Path.GetPathRoot(testParent)!);
+        Require(drive.DriveFormat == "NTFS" && drive.AvailableFreeSpace >= 1L << 30, "Isolated local NTFS scratch required.");
+        Require(!testParent.Equals(toolsRoot, StringComparison.OrdinalIgnoreCase) &&
+            !testParent.StartsWith(toolsRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+            "Scratch cannot be inside pinned tool root.");
+        const string fixtureHash = "8b2d06908f0c698727b5c7487d4a3a930af797cad8dab69573babd45d27db915";
+        const string compressedHash = "74bd5c7ded7b093111a7923bfc7cdaf7f3945f6e043f5ba0ce421367235ca7a0";
+        const string clockHash = "0c5cfcaa9246a10fd25910bedf97df59ec951d2f147391a9a9d023772de45919";
+        const string clockPolicy = "discard-validated-progressive-avc-editorial-clock-v1";
+        var bytes = new byte[141419];
+        using (var pinned = package.Read("fixtures/optional-editorial-clock/invented.mkv.gz"))
+        {
+            Require(pinned.Length == 129354 && Convert.ToHexStringLower(SHA256.HashData(pinned)) == compressedHash,
+                "Exact packaged invented editorial fixture required.");
+            pinned.Position = 0;
+            using var compressed = new GZipStream(pinned, CompressionMode.Decompress, true);
+            compressed.ReadExactly(bytes);
+            Require(compressed.ReadByte() < 0 && Convert.ToHexStringLower(SHA256.HashData(bytes)) == fixtureHash,
+                "Invented editorial fixture identity or expansion changed.");
+        }
+        var home = Path.Combine(testParent, "avc-editorial-clock-synthetic-" + Guid.NewGuid().ToString("N"));
+        Require(!Directory.Exists(home) && !File.Exists(home), "Fixture directory collision.");
+        Directory.CreateDirectory(home);
+        using var homeScope = new Scope(home);
+        var source = Directory.CreateDirectory(Path.Combine(home, "source")).FullName;
+        var state = Directory.CreateDirectory(Path.Combine(home, "state")).FullName;
+        var fixture = Path.Combine(source, "invented-clock.mkv");
+        using (var copy = new FileStream(fixture, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        { await copy.WriteAsync(bytes); copy.Flush(true); }
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        var ct = deadline.Token;
+        var checks = new List<string>();
+        async Task Refused(Func<Task> action, string expected, string label)
+        {
+            try { await action(); }
+            catch (IOException e) when (e.Message.Contains(expected, StringComparison.Ordinal))
+            { checks.Add(label + ": " + e.Message); return; }
+            throw new IOException("Expected refusal not observed: " + label);
+        }
+        try
+        {
+            var configuration = new WindowsWorkerConfiguration(state, [new("source", source, "source")]);
+            var identity = await new WindowsMediaWorker(configuration).InspectAsync("source", "invented-clock.mkv", ct);
+            Require(identity.Sha256 == fixtureHash && identity.Observation.Bytes == bytes.Length, "Invented source identity changed.");
+            var review = new AvcUnspecifiedSourceReview(identity, 1, 1, ["eng"], [new(1, "eng", "main"), new(2, "eng", "subtitle")], true);
+            var inspector = new WindowsAvcUnspecifiedSourceInspector(configuration, toolsRoot);
+            var strict = new AvcReviewedPpsSourceReview(review, Algorithm);
+            var optional = strict with { EditorialClockPolicy = clockPolicy };
+            HashSet<string> Approve(AvcReviewedPpsSourceReview r) => [Digest(r)];
+            await Refused(() => inspector.InspectAsync(review, ct), "unqualified timestamp", "strict v1 rejects invented embedded clocks");
+            await Refused(() => inspector.InspectReviewedPpsAsync(strict, Approve(strict), ct), "unqualified timestamp", "default reviewed-PPS v2 rejects invented embedded clocks");
+            await Refused(() => inspector.InspectReviewedPpsAsync(optional, Approve(strict), ct), "Exact locally approved", "strict v2 approval cannot authorize optional clocks");
+            var forged = optional with { Review = review with { Source = identity with { Sha256 = new string('0',64) } } };
+            await Refused(() => inspector.InspectReviewedPpsAsync(forged, Approve(forged), ct), "Pinned source changed", "forged approved source SHA refused");
+            var proof = await inspector.InspectReviewedPpsAsync(optional, Approve(optional), ct);
+            Require(proof.Algorithm == Algorithm && proof.ReviewSha256 == Digest(optional) &&
+                proof.Core.Source == identity && proof.Core.Frames.Count == 48 && proof.Core.Frames.EditorialClockFrames == 48 &&
+                proof.Core.VideoPackets.Count == 48 && proof.Core.Container.VideoBlockCount == 48 && proof.Core.Bitstream.Pictures == 48 &&
+                proof.ContainerPps == proof.AnnexBPps && proof.ContainerEditorialClock is { } c &&
+                c == proof.AnnexBEditorialClock && c.Policy == clockPolicy && c.Clocks == 48 && c.TimeOffsetBits == 24 &&
+                c.NumUnitsInTick == 1001 && c.TimeScale == 48000 && c.SemanticSha256 == clockHash &&
+                proof.Core.CopiedPackets.Length == 2 && !proof.Executable && !proof.ArchiveEligible,
+                "Invented optional clock proof does not match exact complete independently traced histories.");
+            checks.Add("48 matching decoded/packet/block/picture/clock records, exact independent signed offset history and copied packet evidence");
+            Require(Hash(fixture) == fixtureHash && Directory.EnumerateFileSystemEntries(source).Count() == 1,
+                "Invented original changed or proof created a media output.");
+            checks.Add("invented original bytes unchanged, no candidate output");
+            var result = Path.Combine(home, "evidence.json");
+            Write(result, ExecutionContract.Serialize(new { passed = true, sourceCommit = QualificationProvenance.Commit,
+                tree = QualificationProvenance.Tree, syntheticOnly = true, candidateExecution = false, archiveEligible = false,
+                fixtureSha256 = fixtureHash, checks, proof }));
+            Console.WriteLine("PASS invented optional editorial clock source proof: " + result);
+            return result;
+        }
+        catch (Exception error)
+        {
+            Write(Path.Combine(home, "failure.json"), ExecutionContract.Serialize(new { passed = false, sourceCommit = QualificationProvenance.Commit,
+                tree = QualificationProvenance.Tree, syntheticOnly = true, fixtureSha256 = fixtureHash, checks,
+                error = error.Message, inventedFilesUnchanged = Hash(fixture) == fixtureHash }));
+            throw;
+        }
+    }
+
     static async Task<string> RunAsync(string testParent, string toolsRoot, bool initialVariant)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException();

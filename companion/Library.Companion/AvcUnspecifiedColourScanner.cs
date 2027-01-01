@@ -32,12 +32,14 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
     private readonly PictureParameters? reviewedBaselinePictureParameters;
     private readonly AvcReviewedPpsTracker? reviewedPps;
     private AvcReviewedPpsEvidence? reviewedPpsEvidence;
+    private readonly AvcEditorialClockTracker? editorialClocks;
+    private AvcEditorialClockEvidence? editorialClockEvidence;
     private PictureIdentity? identity;
     private int lastMb = -1;
     private bool needsIdr = true;
     private sealed record Hrd(int CpbCount, int InitialDelayBits, int RemovalDelayBits, int OutputDelayBits, int TimeOffsetBits);
     private sealed record Sequence(int Id, int Width, int Height, int MaxMacroblocks, int FrameNumBits, int PocType,
-        int PocBits, bool DeltaAlwaysZero, string RangeEvidence, string ColourEvidence, Hrd? NalHrd, Hrd? VclHrd, bool PicStruct);
+        int PocBits, bool DeltaAlwaysZero, string RangeEvidence, string ColourEvidence, Hrd? NalHrd, Hrd? VclHrd, bool PicStruct, uint NumUnitsInTick, uint TimeScale, bool FixedFrameRate);
     private sealed record PictureParameters(int Id, int SpsId, bool BottomFieldPocPresent, bool Cabac);
     private sealed record PictureIdentity(int FrameNum, bool Idr, int IdrId, int RefClass, int Poc, int Delta0, int Delta1);
     private static IOException Refusal(string reason) => new("Unspecified-colour AVC evidence refused: " + reason);
@@ -49,7 +51,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
         this.maximumBytes = maximumBytes;
     }
     /// <summary>Separate source-v2 opt-in. Strict source-v1 constructor remains unchanged.</summary>
-    internal AvcUnspecifiedColourScanner(long maximumBytes, ReadOnlySpan<byte> baselineSps, ReadOnlySpan<byte> baselinePps)
+    internal AvcUnspecifiedColourScanner(long maximumBytes, ReadOnlySpan<byte> baselineSps, ReadOnlySpan<byte> baselinePps, bool allowOptionalEditorialClocks = false)
         : this(maximumBytes)
     {
         Require(baselineSps.Length is >= 2 and <= 65536 && baselinePps.Length is >= 2 and <= 65536,
@@ -64,6 +66,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
         var baselineSequence = ParseSps(BaselineRbsp(reviewedBaselineSps, 7));
         reviewedBaselinePictureParameters = ParsePps(BaselineRbsp(reviewedBaselinePps, 8), baselineSequence);
         reviewedPps = new AvcReviewedPpsTracker(reviewedBaselinePps);
+        if (allowOptionalEditorialClocks) editorialClocks = new AvcEditorialClockTracker(EditorialClockTiming(baselineSequence));
     }
     private static byte[] BaselineRbsp(ReadOnlySpan<byte> nal, int type)
     {
@@ -78,6 +81,22 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
         if (!completed || failed || reviewedPpsEvidence == null)
             throw new InvalidOperationException("Reviewed PPS evidence requires a successfully completed opt-in scanner.");
         return reviewedPpsEvidence;
+    }
+    internal AvcEditorialClockEvidence GetEditorialClockEvidence()
+    {
+        if (!completed || failed || editorialClockEvidence is null)
+            throw new InvalidOperationException("Editorial clock evidence requires completed approved source-v2 analysis.");
+        return editorialClockEvidence;
+    }
+    internal static AvcEditorialClockTiming EditorialClockTiming(ReadOnlySpan<byte> baselineSps) =>
+        EditorialClockTiming(ParseSps(BaselineRbsp(baselineSps, 7)));
+    private static AvcEditorialClockTiming EditorialClockTiming(Sequence sequence)
+    {
+        var hrd = sequence.NalHrd ?? sequence.VclHrd;
+        Require(sequence.PicStruct && sequence.FixedFrameRate && sequence.NumUnitsInTick == 1001 &&
+            sequence.TimeScale == 48000 && hrd is not null && hrd.TimeOffsetBits == 24,
+            "optional editorial clock requires fixed progressive 1001/48000 VUI and HRD signed 24-bit offset");
+        return new(sequence.NumUnitsInTick, sequence.TimeScale, hrd!.RemovalDelayBits, hrd.OutputDelayBits, hrd.TimeOffsetBits);
     }
     public override bool CanRead => false;
     public override bool CanSeek => false;
@@ -144,6 +163,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             Require(sequence != null && pictureParameters != null && pictures > 0 && spsBytes != null && ppsBytes != null,
                 "missing SPS/PPS or coded picture");
             reviewedPpsEvidence = reviewedPps?.Complete();
+            editorialClockEvidence = editorialClocks?.Complete(pictures);
             completed = true;
             using var sets = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             sets.AppendData(spsBytes!); sets.AppendData(ppsBytes!);
@@ -209,14 +229,17 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
                     break;
                 case 9:
                     Require(rbsp.Length == 1 && (rbsp[0] & 31) == 0x10, "malformed access-unit delimiter");
+                    editorialClocks?.CheckBoundary();
                     break;
                 case 10:
                     Require(rbsp.Length == 0 && pictures > 0, "malformed end-of-sequence");
+                    editorialClocks?.CheckBoundary();
                     // EOS marks sequence termination. If another coded sequence follows it must begin with an IDR.
                     needsIdr = true; identity = null; lastMb = -1;
                     break;
                 case 11:
                     Require(rbsp.Length == 0 && pictures > 0, "malformed end-of-stream");
+                    editorialClocks?.CheckBoundary();
                     ended = true; break;
                 case 12:
                     Require(rbsp.Length > 0 && rbsp[^1] == 0x80, "malformed filler RBSP");
@@ -346,7 +369,8 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
         }
         Require(width is >= 16 and <= 1920 && height is >= 16 and <= 1080 && (width & 1) == 0 && (height & 1) == 0, "invalid/unsupported cropped dimensions");
         string range = "inferred-limited", colour = "omitted-unspecified";
-        Hrd? nalHrd = null, vclHrd = null; bool picStruct = false;
+        Hrd? nalHrd = null, vclHrd = null; bool picStruct = false, fixedFrameRate = false;
+        uint numUnitsInTick = 0, timeScale = 0;
         if (r.Flag()) // vui_parameters_present_flag
         {
             if (r.Flag())
@@ -367,7 +391,15 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
                 }
             }
             if (r.Flag()) { r.Ue(5); r.Ue(5); }
-            if (r.Flag()) { Require(r.U(32) > 0 && r.U(32) > 0, "invalid VUI timing"); r.Flag(); }
+            if (r.Flag())
+            {
+                numUnitsInTick = r.U(32);
+                // Preserve existing short-circuit refusal on invalid timing.
+                Require(numUnitsInTick > 0, "invalid VUI timing");
+                timeScale = r.U(32);
+                Require(timeScale > 0, "invalid VUI timing");
+                fixedFrameRate = r.Flag();
+            }
             if (r.Flag()) nalHrd = ParseHrd(ref r);
             if (r.Flag()) vclHrd = ParseHrd(ref r);
             if (nalHrd != null || vclHrd != null) r.Flag();
@@ -383,7 +415,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             }
         }
         r.Trailing();
-        return new(spsId, width, height, mbw * mbh, frameNumBits, pocType, pocBits, deltaAlwaysZero, range, colour, nalHrd, vclHrd, picStruct);
+        return new(spsId, width, height, mbw * mbh, frameNumBits, pocType, pocBits, deltaAlwaysZero, range, colour, nalHrd, vclHrd, picStruct, numUnitsInTick, timeScale, fixedFrameRate);
     }
     private static Hrd ParseHrd(ref BitReader r)
     {
@@ -442,6 +474,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
             lastMb = mb;
         }
         reviewedPps?.ObserveVcl(ppsId, mb == 0);
+        editorialClocks?.ObserveVcl(mb == 0);
     }
     private void ParseSei(ReadOnlySpan<byte> data)
     {
@@ -462,8 +495,9 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
                     foreach (var hrd in new[] { sequence.NalHrd, sequence.VclHrd })
                         if (hrd != null) for (int i = 0; i < hrd.CpbCount; i++) { buffer.U(hrd.InitialDelayBits); buffer.U(hrd.InitialDelayBits); }
                     buffer.PayloadEnd(); break;
-                case 1: // Picture timing: only progressive frames without embedded clock timestamps.
+                case 1: // Strict default; exact clock grammar only through approved source-v2 tracker.
                     Require(sequence != null, "picture timing before SPS");
+                    if (editorialClocks is not null) { editorialClocks.ObservePictureTiming(payload); break; }
                     var timing = new BitReader(payload); var delays = sequence!.NalHrd ?? sequence.VclHrd;
                     if (delays != null) { timing.U(delays.RemovalDelayBits); timing.U(delays.OutputDelayBits); }
                     if (sequence.PicStruct) Require(timing.U(4) == 0 && !timing.Flag(), "non-frame picture structure or unqualified timestamp");
@@ -546,7 +580,7 @@ internal sealed class AvcUnspecifiedColourScanner : Stream
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { hash.Dispose(); nonConfigHash.Dispose(); nal.Dispose(); reviewedPps?.Dispose(); }
+        if (disposing) { hash.Dispose(); nonConfigHash.Dispose(); nal.Dispose(); reviewedPps?.Dispose(); editorialClocks?.Dispose(); }
         base.Dispose(disposing);
     }
 }

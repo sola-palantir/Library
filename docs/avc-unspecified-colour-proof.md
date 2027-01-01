@@ -131,3 +131,55 @@ Windows qualification passes. It creates no media, can output a JSON proof
 to an isolated evidence destination, and cannot encode. Instructions and
 manifest/checksum requirements are in
 [the native qualification README](../tests/Library.NativeCandidateQualification/README.md).
+
+## Explicit optional progressive editorial clock policy (source-v2 only)
+
+The reviewed-PPS v2 source review remains strictly rejecting embedded editorial
+clocks unless the exact source-specific review and approval set include
+the affirmative policy string
+**discard-validated-progressive-avc-editorial-clock-v1**. The scope is omission
+of optional editorial metadata during a separately approved candidate
+conversion; it is **not** permission to encode, release, delete originals,
+or mark a candidate archive-eligible. Source-v1 and existing default source-v2
+approvals retain their original strict serialization and behavior.
+
+This policy recognizes only the reviewed progressive, fixed-rate 24000/1001
+AVC profile: VUI num_units_in_tick 1001 / time_scale 48000, pic_struct 0,
+one clock slot and flag1, ct_type0, field-based flag1, counting_type1, full
+timestamp, discontinuity flag1, non-drop, valid HH/MM/SS/frame ranges and
+a signed 24-bit time offset. The existing validated HRD syntax supplies the
+CPB/DPB delay widths; those transport timing bytes remain protected through
+exact raw NAL proof. Complete payload alignment is checked. No clock may be
+missing, duplicated, between slices, or left unconsumed.
+
+The separate length-prefixed Matroska walk and Annex-B walk independently
+parse every permitted clock, bind its fixed semantic fields including the
+sign-extended offset in coded-picture order, and require identical SHA-256
+histories. A complete FFprobe decode must also observe exactly one valid
+SMPTE 12-1 clock and matching timecode tag per progressive picture. The raw
+frame digest retains this observation; playback frame semantics and all
+other source hash, frame/timestamp, selected-stream, metadata, colour, HDR,
+interlacing, and opaque-SEI safeguards are unchanged. No sidecar or claim of
+editorial clock preservation is made. A source with other clock syntax stays
+refused.
+
+Invented regression tests include real 48-picture encoded AVC with B-frame
+reordering, editorial day rollover, positive and negative signed offsets
+including extrema, and matching independent clock histories. This bitstream
+grammar follows ITU-T H.264 Annex D.1.2/D.2.2. Native source-specific proof
+still requires exact package provenance, pinned tool hashes and explicit
+single-source approval.
+
+For the read-only reviewed-PPS native harness, the invocation JSON may include
+the top-level field editorialClockPolicy with the exact value above. Generate
+and approve a **new v2 invocation digest** after adding this field. Omitting
+the field retains the old strict path.
+
+An already separately approved reviewed-PPS candidate worker recomputes the
+same source proof on its pinned read handles before reservation/encoding.
+The entire optional policy and matching independent histories are part of
+that proof digest and candidate command approval. Only the affirmative GPU
+command adds explicit s12m_tc=0; the CPU arguments are unchanged. The
+independent HEVC output proof remains strict, including refusal of output
+editorial clocks. The optional source-policy implementation has not encoded
+any actual user media.
