@@ -5,6 +5,8 @@ export type CandidateMode =
   | "invented-queue"
   | "native-evidence"
   | "managed-native";
+export const fullTitleScope = "admin-reviewed-strict-full-title-v1" as const;
+export type CandidateScope = typeof fullTitleScope;
 export type CandidateAction = "pause" | "resume" | "cancel";
 export type CandidateRequestAction = CandidateAction | "start";
 type Observation = { bytes: number; ticks: number; identity: string };
@@ -112,6 +114,10 @@ export type CandidateQueueView = {
   label: string;
   controlToken: string | null;
   jobs: CandidateJob[];
+  scope?: CandidateScope | null;
+  approvedFromUtc?: string | null;
+  approvedUntilUtc?: string | null;
+  approvedPlanSha256?: string | null;
 };
 
 export const validMode = (value: unknown): value is CandidateMode =>
@@ -266,6 +272,27 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       : value.controlToken !== null)
   )
     throw new Error("Candidate queue response unavailable or inconsistent.");
+  const from = utcMilliseconds(value.approvedFromUtc);
+  const until = utcMilliseconds(value.approvedUntilUtc);
+  if (value.scope === fullTitleScope) {
+    if (
+      value.mode !== "managed-native" ||
+      value.jobs.length !== 1 ||
+      from === null ||
+      until === null ||
+      until <= from ||
+      until - from > 24 * 60 * 60 * 1000 ||
+      !digestShape(value.approvedPlanSha256)
+    )
+      throw new Error("Full-title approved scope unavailable or inconsistent.");
+  } else if (
+    value.scope != null ||
+    value.approvedFromUtc != null ||
+    value.approvedUntilUtc != null ||
+    value.approvedPlanSha256 != null
+  ) {
+    throw new Error("Unexpected candidate approval scope.");
+  }
   const ids = new Set<string>();
   for (const row of value.jobs) {
     if (
@@ -286,6 +313,10 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       !object(row.command) ||
       row.command.jobId !== row.jobId ||
       row.command.profile !== row.profile ||
+      (value.scope === fullTitleScope &&
+        (row.command.dtsDurationPolicy != null ||
+          (object(row.command.sourceReview) &&
+            row.command.sourceReview.editorialClockPolicy != null))) ||
       row.command.sourceProofSha256 !== row.sourceProofSha256 ||
       typeof row.command.targetRootId !== "string" ||
       row.command.confirmFullTitle !== true ||
@@ -407,7 +438,32 @@ export function candidateStartRequest(job: CandidateJob) {
     commandSha256: job.commandSha256,
   };
 }
-export function candidateModePresentation(mode: CandidateMode | undefined) {
+export function fullTitleApprovalActive(
+  view: CandidateQueueView,
+  now = Date.now(),
+): boolean {
+  if (view.scope !== fullTitleScope) return true;
+  const from = utcMilliseconds(view.approvedFromUtc),
+    until = utcMilliseconds(view.approvedUntilUtc);
+  return from !== null && until !== null && from <= now && now < until;
+}
+export function candidateModePresentation(
+  mode: CandidateMode | undefined,
+  scope?: CandidateScope | null,
+) {
+  if (mode === "managed-native" && scope === fullTitleScope)
+    return {
+      badge: "Approved full-title · isolated",
+      title: "Administrator-reviewed strict full-title candidate",
+      notice:
+        "One exact locally approved source, command and profile may run within its fixed UTC approval window. No renewal, automatic retry, source replacement, catalog import, promotion or archive authorization.",
+      origin:
+        "Administrator-reviewed immutable full-title plan · actual native evidence when reported",
+      receiptTitle: "Accepted full-title staging evidence",
+      receiptNote:
+        "Candidate-only receipt records historical native staging verification. This page does not re-inspect current media bytes. Not archive eligible, not catalog media, and no source replacement or deletion authorized.",
+      receiptCount: "Candidate receipts accepted",
+    };
   if (mode === "managed-native")
     return {
       badge: "Managed native qualification",

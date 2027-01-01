@@ -89,6 +89,89 @@ internal static partial class NativeReceiptQualification
         Console.WriteLine("Prepared invented-only reviewed source and plan. No queue, native candidate, or installation modified.");
         return 0;
     }
+    // Exercise the ACTUAL full-title local preparation command with an
+    // independently generated source outside the app parent. No user source
+    // path can be provided to this test entry; both parents must be fresh.
+    private static int PrepareManagedFullTitle(string[] args)
+    {
+        if(args.Length!=7||args[6] is not ("CPU" or "GPU"))
+        {
+            Console.Error.WriteLine("Usage: NativeReceiptQualification --prepare-managed-full-title <fresh named full-title parent> <fresh named synthetic source parent> <tools root> <Manager exe> <Companion exe> CPU|GPU");
+            return 2;
+        }
+        Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Windows x64 only.");
+        string parent=Absolute(args[1]),inputParent=Absolute(args[2]),tools=Absolute(args[3]),manager=Absolute(args[4]),companion=Absolute(args[5]);
+        Require(parent==args[1]&&inputParent==args[2]&&tools==args[3]&&manager==args[4]&&companion==args[5],"Canonical local paths required.");
+        static bool Named(string path,string prefix)
+        {
+            string name=Path.GetFileName(path);
+            return name.StartsWith(prefix,StringComparison.Ordinal)&&Guid.TryParseExact(name[prefix.Length..],"N",out var id)&&
+                id!=Guid.Empty&&name==prefix+id.ToString("N");
+        }
+        Require(Named(parent,ManagedCandidateAppPlanContract.FullTitleParentPrefix)&&
+            Named(inputParent,"library-candidate-full-title-synthetic-source-"),"Fresh separate named generated test parents required.");
+        using var parentScope=new Scope(parent);using var inputScope=new Scope(inputParent);using var toolScope=new Scope(tools);
+        using var managerScope=new Scope(Path.GetDirectoryName(manager)!);using var companionScope=new Scope(Path.GetDirectoryName(companion)!);
+        var scopes=new[]{parentScope,inputScope,toolScope,managerScope,companionScope};
+        for(int i=0;i<scopes.Length;i++)
+            for(int j=i+1;j<scopes.Length;j++)
+                Require(!Overlaps(scopes[i].Root,scopes[j].Root)&&!Overlaps(PhysicalDirectory(scopes[i].Root),PhysicalDirectory(scopes[j].Root)),
+                    "Generated source, app parent, tools and executable directories must be physically separate.");
+        Require(Path.GetFileName(manager)=="Library.Manager.exe"&&Path.GetFileName(companion)=="Library.Companion.exe"&&
+            !Directory.EnumerateFileSystemEntries(parent).Any()&&!Directory.EnumerateFileSystemEntries(inputParent).Any()&&
+            new DriveInfo(Path.GetPathRoot(parent)!).AvailableFreeSpace>=51L<<30,"Fresh bounded isolated NTFS qualification roots required.");
+        using var managerFile=managerScope.Read(Path.GetFileName(manager));using var companionFile=companionScope.Read(Path.GetFileName(companion));
+        Require(managerFile.Length is >0 and <=512L<<20&&companionFile.Length is >0 and <=512L<<20,"Bounded exact executable files required.");
+        string managerSha=Convert.ToHexStringLower(SHA256.HashData(managerFile)),companionSha=Convert.ToHexStringLower(SHA256.HashData(companionFile));
+        string generatedEvidence=AvcReviewedPpsProofHarness.Run(inputParent,tools);
+        using var document=JsonDocument.Parse(File.ReadAllBytes(generatedEvidence),new JsonDocumentOptions{MaxDepth=64});
+        Require(document.RootElement.GetProperty("passed").GetBoolean()&&document.RootElement.GetProperty("syntheticOnly").GetBoolean(),"Invented-source proof failed.");
+        var proof=document.RootElement.GetProperty("proof").Deserialize<AvcReviewedPpsSourceProof>(ExecutionContract.Json)!;
+        string source=Path.Combine(Path.GetDirectoryName(generatedEvidence)!,"source");
+        Require(proof.Core.Source.RootId=="source"&&proof.Core.Source.RelativePath=="invented.mkv"&&proof.Core.Frames.Count==48&&
+            proof.Core.Source.Sha256==Hash(Path.Combine(source,"invented.mkv"))&&!proof.ArchiveEligible&&!proof.Executable,"Exact invented strict source proof required.");
+        var sourceFiles=Files(source);
+        var review=new AvcReviewedPpsSourceReview(new(proof.Core.Source,1,1,["eng"],[new(1,"eng","main"),new(2,"eng","subtitle")],true),
+            ReviewedPpsCandidateContract.SourceAlgorithm);
+        Require(Digest(review)==proof.ReviewSha256,"Exact generated source review changed.");
+        string invocationDirectory=Directory.CreateDirectory(Path.Combine(parent,"invocation")).FullName;
+        string stage=Directory.CreateDirectory(Path.Combine(invocationDirectory,"receipt-worker-stage")).FullName,
+            state=Directory.CreateDirectory(Path.Combine(invocationDirectory,"receipt-worker-state")).FullName;
+        var configuration=new WindowsWorkerConfiguration(state,[new("source",source,"source"),new("stage",stage,"staging")]);
+        var command=new ReviewedPpsCandidateCommand(review,Digest(proof),Id(),"stage",args[6]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu,true);
+        string proofPath=Path.Combine(invocationDirectory,ManagedCandidateAppPlanContract.FullTitleProofName);
+        WriteNew(proofPath,ExecutionContract.Serialize(proof));
+        string invocationPath=Path.Combine(invocationDirectory,"receipt-invocation.json"),commandSha=ReviewedPpsCandidateContract.Digest(command);
+        WriteNew(invocationPath,ExecutionContract.Serialize(new NativeReceiptLocalInvocation(configuration,command,tools)));
+        string invocationBytesSha=Hash(invocationPath),proofSha=Hash(proofPath);
+        string invocationSha=Digest(new{algorithm=InvocationAlgorithm,sourceCommit=QualificationProvenance.Commit,
+            tree=QualificationProvenance.Tree,invocationPath,invocationBytesSha256=invocationBytesSha,commandSha256=commandSha});
+        var from=DateTimeOffset.UtcNow;var until=from.AddHours(2);
+        string planPath=Path.Combine(parent,ManagedCandidateAppPlanContract.PlanName);
+        var start=new System.Diagnostics.ProcessStartInfo(companion){UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,RedirectStandardError=true};
+        foreach(string arg in new[]{"candidate-prepare-full-title",planPath,invocationBytesSha,invocationSha,commandSha,proofSha,
+            QualificationProvenance.Commit,QualificationProvenance.Tree,manager,managerSha,companionSha,
+            from.ToString("O",System.Globalization.CultureInfo.InvariantCulture),until.ToString("O",System.Globalization.CultureInfo.InvariantCulture)})
+            start.ArgumentList.Add(arg);
+        using var child=System.Diagnostics.Process.Start(start)??throw new IOException("Actual local preparation command unavailable.");
+        var output=child.StandardOutput.ReadToEndAsync();var error=child.StandardError.ReadToEndAsync();
+        if(!child.WaitForExit(60000)){child.Kill(entireProcessTree:true);throw new IOException("Actual local preparation timeout.");}
+        Require(child.ExitCode==0&&string.IsNullOrWhiteSpace(error.GetAwaiter().GetResult()),"Actual local preparation command refused.");
+        string planSha=output.GetAwaiter().GetResult().Trim();ExecutionContract.Hash(planSha);
+        var plan=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
+        Require(ManagedCandidateAppPlanContract.IsFullTitle(plan)&&planSha==Hash(planPath)&&plan.CommandSha256==commandSha&&
+            plan.ApprovedUntilUtc==until&&plan.ApprovedFromUtc==from&&Same(sourceFiles,Files(source))&&
+            !Directory.EnumerateFileSystemEntries(stage).Any()&&!Directory.EnumerateFileSystemEntries(state).Any(),"Full-title local prep changed source or authorized output.");
+        Console.WriteLine("MANAGED_APP_PLAN="+planPath);
+        Console.WriteLine("MANAGED_APP_PLAN_SHA256="+planSha);
+        Console.WriteLine("MANAGED_APP_CATALOG="+Path.Combine(parent,"catalog"));
+        Console.WriteLine("MANAGED_APP_JOB="+command.JobId);
+        Console.WriteLine("MANAGED_APP_COMMAND_SHA256="+commandSha);
+        Console.WriteLine("Prepared actual strict full-title plan from newly generated external source only. No queue, output or installation modified.");
+        return 0;
+    }
+
     // Independent read-only evidence of the actual durable active-slot state.
     // Not a queue opener, claim issuer, repair, retry, or receipt acceptance.
     private static int VerifyManagedSlot(string[] args)

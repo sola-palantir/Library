@@ -134,8 +134,9 @@ internal static class ManagedCandidateSession
                 WorkingDirectory=Path.GetDirectoryName(plan.CompanionExecutable)!
             };
             foreach(var argument in new[]{"candidate-worker",planPath,approvedSha,args[3],session})start.ArgumentList.Add(argument);
+            using var timeout=new CancellationTokenSource(ManagedCandidateAppPlanContract.Remaining(plan,DateTimeOffset.UtcNow));
+            timeout.Token.ThrowIfCancellationRequested();
             using var child=Process.Start(start)??throw new IOException("Candidate worker process unavailable.");
-            using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(25));
             ConsoleCancelEventHandler cancel=(_,e)=>{e.Cancel=true;timeout.Cancel();};
             Console.CancelKeyPress+=cancel;
             using var input=Console.OpenStandardInput();using var output=Console.OpenStandardOutput();

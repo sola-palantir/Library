@@ -39,17 +39,23 @@ internal sealed class ManagedCandidateAppSession
         string sha=options.CandidateManagedPlanSha256??throw new InvalidOperationException("Approved managed plan digest missing.");
         Require(path==Path.Combine(parent,ManagedCandidateAppPlanContract.PlanName),"Exact local plan must be a sibling of the isolated catalog.");
         var plan=ManagedCandidateAppPlanContract.ReadApproved(path,sha);
+        Require(ManagedCandidateAppPlanContract.IsFullTitle(plan)==options.CandidateFullTitleScope,
+            "Managed plan scope does not match explicitly isolated app scope.");
+        var now=DateTimeOffset.UtcNow;
+        var fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
+        if(fullTitle)_=ManagedCandidateAppPlanContract.Remaining(plan,now);
+        var expiry=fullTitle ? plan.ApprovedUntilUtc!.Value : now.AddHours(1);
+        Require(expiry>now,"Managed approved plan lifetime expired.");
         var fixture=Path.GetDirectoryName(plan.InvocationPath)!;
         Require(Directory.EnumerateFileSystemEntries(parent).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{path,fixture}),
             "Managed qualification scratch must contain only the new approved plan and exact generated fixture; no state reuse.");
         var queueDir=Directory.CreateDirectory(Path.Combine(parent,"controller-state")).FullName;
         var witnessDir=Directory.CreateDirectory(Path.Combine(parent,"admin-witness")).FullName;
         var store=NativeCandidateQueueStore.CreateTerminalQualification(Path.Combine(queueDir,"queue.sqlite"),Path.Combine(witnessDir,"witness.json"));
-        var now=DateTimeOffset.UtcNow;
         var cap=new NativeCandidateCapability(1,Id(),plan.InstallationCommit,NativeCandidateSupervision.FfmpegSha256,
             NativeCandidateSupervision.FfprobeSha256,[plan.Command.Profile],
             [new("source",NativeCandidateSupervision.SourceRole),new("stage",NativeCandidateSupervision.StageRole)]);
-        var grant=new NativeCandidateGrant(1,Id(),cap.WorkerId,D(cap),"source","stage",now,now.AddHours(1));
+        var grant=new NativeCandidateGrant(1,Id(),cap.WorkerId,D(cap),"source","stage",now,expiry);
         var approval=new NativeCandidateApproval(1,Id(),grant.GrantId,plan.CommandSha256,plan.Command.SourceProofSha256,
             NativeCandidateSupervision.HdrAbsent,NativeCandidateSupervision.NativeEvidence,now,grant.ExpiresUtc,D(grant));
         store.Admit(plan.Command,cap,grant,approval,now);
@@ -60,10 +66,13 @@ internal sealed class ManagedCandidateAppSession
         lock(gate)
         {
             var rows=Store.ListReviews();
-            return new {mode="managed-native",label="Actual generated managed native qualification (staging only)",controlToken=token,
+            bool fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
+            return new {mode="managed-native",label=fullTitle?"Administrator-reviewed strict full-title candidate (isolated staging only)":"Actual generated managed native qualification (staging only)",controlToken=token,
+                scope=plan.Scope,approvedFromUtc=plan.ApprovedFromUtc,approvedUntilUtc=plan.ApprovedUntilUtc,
+                approvedPlanSha256=fullTitle?planSha:null,
                 launchPending=pending,failureCategory,childDiagnostics,
                 jobs=rows.Select(j=>new {
-                    jobId=j.Command.JobId,sourceLabel="Generated native approved "+(plan.Command.Profile==ReviewedPpsCandidateContract.Cpu?"CPU":"GPU"),
+                    jobId=j.Command.JobId,sourceLabel=(fullTitle?"Administrator-reviewed full title ":"Generated native approved ")+(plan.Command.Profile==ReviewedPpsCandidateContract.Cpu?"CPU":"GPU"),
                     sourceSha256=j.Command.SourceReview.Review.Source.Sha256,commandSha256=D(j.Command),
                     sourceProofSha256=j.Command.SourceProofSha256,profile=j.Command.Profile,command=j.Command,snapshot=j.Snapshot,
                     launchAllowed=!started&&j.Snapshot.State.Status=="queued"&&DateTimeOffset.UtcNow<grant.ExpiresUtc,
@@ -77,6 +86,9 @@ internal sealed class ManagedCandidateAppSession
         {
             Require(!started&&!stopping.IsCancellationRequested&&jobId==plan.Command.JobId&&
                 commandSha==plan.CommandSha256,"Only one exact preapproved candidate launch is allowed.");
+            Require(DateTimeOffset.UtcNow<grant.ExpiresUtc,"Exact approved plan lifetime expired.");
+            if(ManagedCandidateAppPlanContract.IsFullTitle(plan))
+                _=ManagedCandidateAppPlanContract.Remaining(plan,DateTimeOffset.UtcNow);
             var snapshot=Store.Get(jobId);
             Require(snapshot.State.Status=="queued"&&snapshot.State.Revision==revision&&
                 snapshot.State.CommandSha256==plan.CommandSha256,"Stale or mismatched managed plan revision.");
@@ -93,7 +105,10 @@ internal sealed class ManagedCandidateAppSession
         try
         {
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
-            deadline.CancelAfter(TimeSpan.FromMinutes(25));var ct=deadline.Token;
+            bool fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
+            var remaining=ManagedCandidateAppPlanContract.Remaining(plan,DateTimeOffset.UtcNow);
+            Require(remaining>TimeSpan.Zero,"Managed approved plan lifetime expired.");
+            deadline.CancelAfter(remaining);var ct=deadline.Token;
             var reviewed=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
             Require(D(reviewed)==D(plan),"Reviewed managed launch plan changed.");
             using var planPin=ManagedCandidateAppPlanContract.OpenVerifiedFile(planPath,planSha);
@@ -128,12 +143,16 @@ internal sealed class ManagedCandidateAppSession
                 result.TargetRootId=="stage"&&result.RelativePath==ReviewedPpsCandidateContract.Destination(plan.Command)&&!result.ArchiveEligible,
                 "Exact managed result identity differs.");
             now=DateTimeOffset.UtcNow;
+            string? lifetimePolicy=fullTitle?NativeReceiptVerificationContract.LongLifetimePolicy:null;
+            var maximumReceipt=NativeReceiptVerificationContract.MaximumDuration(lifetimePolicy);
+            var receiptExpiry=now+maximumReceipt<grant.ExpiresUtc?now+maximumReceipt:grant.ExpiresUtc;
+            Require(receiptExpiry>now,"Approved lifetime expired before independent receipt reproof.");
             var authorization=new NativeCandidateTerminalAuthorization(1,Id(),D(pairing),binding,plan.InvocationSha256,
-                now,now.AddMinutes(5)<grant.ExpiresUtc?now.AddMinutes(5):grant.ExpiresUtc);
+                now,receiptExpiry,lifetimePolicy);
             var challenge=Store.AuthorizeTerminalReceipt(authorization,D(authorization),now);
             int phases=0;
             var signed=await controller.ExportAsync(Store,claim,challenge,_=>{
-                if(Interlocked.Increment(ref phases)>128)throw new IOException("Native proof phase budget exceeded.");
+                if(Interlocked.Increment(ref phases)>(fullTitle?NativeReceiptVerificationContract.MaximumReports:128))throw new IOException("Native proof phase budget exceeded.");
             },ct);
             var running=Store.Get(claim.JobId);
             var accepted=Store.AcceptTerminalReceipt(ExecutionContract.Serialize(signed),running.State.Revision,DateTimeOffset.UtcNow);
@@ -147,9 +166,7 @@ internal sealed class ManagedCandidateAppSession
                 ManagedDispatchLaunchException=>"manager-launch-refused",IOException=>"native-io-refused",_=>"managed-candidate-refused"};}
             try
             {
-                var row=Store.Get(claim.JobId);
-                if(row.State.Status is "running" or "cancel-requested")
-                    Store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,"disconnected",DateTimeOffset.UtcNow);
+                RetainFailedActiveClaim(Store,claim,ManagedCandidateAppPlanContract.IsFullTitle(plan),DateTimeOffset.UtcNow);
             }
             catch{/* retain reservations; no repair or retry */}
             if(error is ManagedDispatchLaunchException launch)lock(gate){childDiagnostics=launch.Diagnostics;}
@@ -164,6 +181,18 @@ internal sealed class ManagedCandidateAppSession
             }
             lock(gate){pending=false;}
         }
+    }
+    // A full-title absolute approval expiry makes ordinary authenticated
+    // ReportReview unavailable. Sweep is already the explicit conservative
+    // durable expiry mechanism: retain active/source/stage reservations and
+    // mark uncertain; never retry, repair, or infer successful cancellation.
+    internal static void RetainFailedActiveClaim(NativeCandidateQueueStore store,NativeCandidateClaimReceipt claim,
+        bool fullTitle,DateTimeOffset now)
+    {
+        var row=store.Get(claim.JobId);
+        if(row.State.Status is not ("running" or "cancel-requested"))return;
+        if(fullTitle&&now>=claim.ExpiresUtc)store.Sweep(now,TimeSpan.FromMinutes(5));
+        else store.ReportReview(claim.JobId,claim.ClaimId,claim.WorkerId,"disconnected",now);
     }
     internal void Stop()
     {
