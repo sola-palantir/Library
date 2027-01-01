@@ -46,14 +46,23 @@ public sealed class Scope : IDisposable
         if ((File.Exists(path) || Directory.Exists(path)) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Symlink file refused.");
         return path;
     }
-    public FileStream Read(string relative)
+    public FileStream Read(string relative) => ReadCore(relative, exclusive: false);
+    // Only for read-only abandoned-worker verification. Existing lock, no
+    // create, no write/delete access or shared readers. Refuses a live worker
+    // or concurrent lock holder without changing the historical lease file.
+    internal FileStream ReadExistingExclusiveLock()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Native worker lock observation requires Windows.");
+        return ReadCore("media-worker.lock", exclusive: true);
+    }
+    private FileStream ReadCore(string relative, bool exclusive)
     {
         var path = Resolve(relative);
         FileStream file;
         if (!OperatingSystem.IsWindows()) file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         else
         {
-            var h = CreateFile(path, 0x80000000, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            var h = CreateFile(path, 0x80000000, exclusive ? 0u : 1u, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
             if (h.IsInvalid) { h.Dispose(); throw new Win32Exception(Marshal.GetLastWin32Error()); }
             if (!GetFileInformationByHandle(h, out var info) || (info.Attributes & (0x400 | 0x10)) != 0) { h.Dispose(); throw new IOException("Unsafe file handle."); }
             try { file = new FileStream(h, FileAccess.Read); }
