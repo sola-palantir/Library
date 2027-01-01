@@ -144,3 +144,26 @@ pwsh -NoProfile -File .\run-avc-reviewed-pps-readonly-proof.ps1 -InvocationJson 
 The digest includes the explicit v2 algorithm; a v1 approval cannot authorize
 this path. It opens the exact approved source read-only only; no output or
 candidate approval. Verify exact artifact and generated qualification first.
+
+### Protected offline reviewed-PPS candidate worker (invented only)
+
+Run CPU and GPU **separately** with the exact verified artifact, locally pinned
+FFmpeg/FFprobe, and isolated existing NTFS scratch (51 GiB minimum free; native
+worker preserves 50 GiB plus source capacity). The GPU case requires qualified
+hardware; no CPU fallback or silent unqualified NVENC metadata acceptance.
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-candidate.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools' -Profile CPU
+pwsh -NoProfile -File .\run-reviewed-pps-candidate.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools' -Profile GPU
+```
+
+The harness creates its own dynamic-PPS source using the existing invented source
+proof harness. It tests an immutable RF20 or NVENC CQ24 command (never user
+media), wrong-profile approval, forged source/proof SHA, collision, cancellation,
+cross-worker reservations, shared lease, validated-interruption reconciliation,
+idempotent completion, and changed retained output refusal. A successful test
+deliberately corrupts the generated candidate only *after* validating/reconciling
+it to prove no recovery overwrite. Source bytes remain unchanged; a corrupt
+candidate is retained for controlled test cleanup. Evidence and all source/output
+fixture files live in a unique isolated directory. No real-file harness,
+catalog/API/UI activation or archive publication is present.

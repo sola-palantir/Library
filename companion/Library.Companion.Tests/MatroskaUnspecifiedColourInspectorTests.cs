@@ -119,6 +119,12 @@ public sealed class MatroskaUnspecifiedColourInspectorTests
         Assert.Equal(2, proof.NonConfigNals);
         Assert.Equal(Aggregate(HevcPicture, [0x02, 0x01, 0x80]), proof.NonConfigNalSha256);
         Assert.Equal(proof, InspectHevc(file));
+        var bound = MatroskaUnspecifiedColourInspector.InspectHevcWithConfig(input);
+        Assert.Equal(4, input.Position);
+        Assert.Equal(proof, bound.Container);
+        Assert.Equal(Vps, bound.BaselineVps);
+        Assert.Equal(HevcSps, bound.BaselineSps);
+        Assert.Equal(HevcPps, bound.BaselinePps);
         Refused(file); // HEVC cannot masquerade as AVC
         HevcRefused(Default()); // AVC cannot masquerade as a HEVC candidate
         var reversed = InspectHevc(HevcFile(HevcEntry(), Block(payload: second), Block(payload: first)));
@@ -126,6 +132,52 @@ public sealed class MatroskaUnspecifiedColourInspectorTests
         Assert.NotEqual(proof.NonConfigNalSha256, reversed.NonConfigNalSha256);
         var mutated = InspectHevc(HevcFile(HevcEntry(), Block(payload: first), Block(payload: Avcc([0x02, 0x01, 0x81]))));
         Assert.NotEqual(proof.NonConfigNalSha256, mutated.NonConfigNalSha256);
+    }
+
+    [Fact]
+    public void HevcDirectSeiCountsPictureTimingAndRetainsKnownNonTimingPayloads()
+    {
+        byte[] timing = [0x4e, 1, 1, 3, 0, 0, 3, 0, 0x80]; // escaped three-byte timing RBSP
+        byte[] secondTimingAndFiller = [0x4e, 1, 1, 3, 0xa0, 0x10, 0x90, 3, 2, 0xff, 0xff, 0x80];
+        byte[] recovery = [0x4e, 1, 6, 1, 0x80, 0x80];
+        byte[] suffixHash = [0x50, 1, 132, 7, 1, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x80];
+        byte[] suffixFiller = [0x50, 1, 3, 1, 0xff, 0x80];
+        var proof = InspectHevc(HevcFile(HevcEntry(), Block(payload: Avcc(timing, recovery, HevcPicture, suffixHash)),
+            Block(payload: Avcc(secondTimingAndFiller, HevcPicture, suffixFiller))));
+        Assert.Equal(5, proof.SeiNals);
+        Assert.Equal(2, proof.PictureTimingSeiPayloads);
+        Assert.Equal(7, proof.NonConfigNals);
+        Assert.Equal(Aggregate(timing, recovery, HevcPicture, suffixHash, secondTimingAndFiller, HevcPicture, suffixFiller),
+            proof.NonConfigNalSha256);
+        var noTiming = InspectHevc(HevcFile(HevcEntry(), Block(payload: Avcc(recovery, HevcPicture, suffixHash))));
+        Assert.Equal(2, noTiming.SeiNals);
+        Assert.Equal(0, noTiming.PictureTimingSeiPayloads);
+        Assert.Equal(0, InspectHevc(HevcFile()).SeiNals);
+    }
+
+    [Fact]
+    public void HevcDirectSeiRejectsOpaqueHdrMalformedOrUnsupportedPayloads()
+    {
+        foreach (var nal in new byte[][] {
+            [0x50, 1, 1, 3, 0x11, 0x22, 0x33, 0x80], // suffix timing
+            [0x4e, 1, 1, 0, 0x80], // empty timing
+            [0x4e, 1, 1, 4, 0x11, 0x22, 0x33, 0x80], // size exceeds payload
+            [0x4e, 1, 1, 3, 0x11, 0x22, 0x33, 0x00], // invalid trailing bits
+            [0x4e, 1, 1, 3, 0, 0, 0x03, 0x04, 0x80], // invalid emulation prevention
+            [0x4e, 1, 1, 3, 0, 0, 0, 0x80], // unescaped reserved sequence
+            [0x4e, 1, 0xff, 0x80], // truncated extended header
+            [0x4e, 1, 3, 1, 0x00, 0x80], // invalid filler
+            [0x50, 1, 6, 1, 0x80, 0x80], // suffix recovery point
+            [0x4e, 1, 132, 7, 1, 1, 2, 3, 4, 5, 6, 0x80], // prefix decoded hash
+            [0x50, 1, 132, 2, 1, 1, 0x80], // invalid decoded hash size
+            [0x4e, 1, 0, 1, 0x80, 0x80], // unsupported buffering period
+            [0x4e, 1, 4, 1, 0x80, 0x80], // registered user-data
+            [0x4e, 1, 5, 1, 0x80, 0x80], // unregistered user-data
+            [0x4e, 1, 137, 1, 0x80, 0x80], // mastering display
+            [0x4e, 1, 144, 1, 0x80, 0x80], // content light
+            [0x4e, 1, 1, 17, .. Enumerable.Repeat((byte)0x11,17), 0x80]
+        })
+            HevcRefused(HevcFile(HevcEntry(), Block(payload: Avcc(nal, HevcPicture))));
     }
 
     [Fact]

@@ -8,7 +8,10 @@ namespace Library.Companion;
 /// <summary>Exact bounded HEVC Annex-B structural evidence, not a decoder or a claim about actual colorimetry.</summary>
 public sealed record HevcBitstreamProof(string AnnexBSha256, long Bytes, long Nals, long Vps, long Sps, long Pps, long Pictures,
     long Sei, string ParameterSetSha256, string RangeEvidence, string ColourTripletEvidence, int Width, int Height,
-    string VpsSha256, string SpsSha256, string PpsSha256, long NonConfigNals, string NonConfigNalSha256, string ChromaSitingEvidence);
+    string VpsSha256, string SpsSha256, string PpsSha256, long NonConfigNals, string NonConfigNalSha256, string ChromaSitingEvidence,
+    long PictureTimingSeiPayloads = 0, int PictureTimingAuCpbDelayBits = 0, int PictureTimingDpbOutputDelayBits = 0,
+    int ShortTermSpsSets = 0, int ShortTermSpsNegativePictures = 0, long ShortTermSpsSelectedSlices = 0,
+    long ShortTermSliceExplicitSets = 0, long IdrPictures = 0);
 
 // Narrow HEVC Main single-layer 8-bit progressive 4:2:0 evidence. This parser checks
 // the complete Annex-B stream and the syntax carrying colour/SEI signaling; the
@@ -24,13 +27,18 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
     private readonly MemoryStream nal = new();
     private bool started, completed, failed, ended;
     private int pendingZeros;
-    private long bytes, nals, vpsCount, spsCount, ppsCount, pictures, seiCount, nonConfigNals;
+    private long bytes, nals, vpsCount, spsCount, ppsCount, pictures, seiCount, nonConfigNals, pictureTimingSeiPayloads, otherSeiPayloads;
+    private long shortTermSliceExplicitSets, idrPictures;
+    private bool pendingPictureTiming;
+    private readonly bool seededConfiguration;
     private Sequence? sequence;
     private PictureParameters? pictureParameters;
     private byte[]? vpsBytes, spsBytes, ppsBytes;
     private int? vpsId;
     private bool needsIdr = true;
-    private sealed record Sequence(int Id, int Width, int Height, string RangeEvidence, string ColourEvidence, string ChromaSitingEvidence);
+    private sealed record Hrd(int AuCpbDelayBits, int DpbOutputDelayBits);
+    private sealed record Sequence(int Id, int Width, int Height, string RangeEvidence, string ColourEvidence,
+        string ChromaSitingEvidence, Hrd? TimingHrd, int PocBits, int DpbBufferingMinus1, int ShortTermSpsSets, int ShortTermSpsNegativePictures);
     private sealed record PictureParameters(int Id, int SpsId);
     private static IOException Refusal(string reason) => new("Unspecified-colour HEVC evidence refused: " + reason);
     private static void Require(bool ok, string reason) { if (!ok) throw Refusal(reason); }
@@ -39,6 +47,33 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
     {
         if (maximumBytes <= 0 || maximumBytes > 200L * 1024 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         this.maximumBytes = maximumBytes;
+    }
+    // hevc_mp4toannexb may emit an original prefix SEI before injecting the
+    // hvcC parameter sets. Only directly inspected exact hvcC bytes may seed
+    // the parser; every actual in-band config remains byte-bound to these.
+    internal HevcUnspecifiedColourScanner(long maximumBytes, ReadOnlySpan<byte> baselineVps,
+        ReadOnlySpan<byte> baselineSps, ReadOnlySpan<byte> baselinePps) : this(maximumBytes)
+    {
+        try
+        {
+            vpsId = ParseVps(ConfigRbsp(baselineVps, 32));
+            sequence = ParseSps(ConfigRbsp(baselineSps, 33), vpsId.Value);
+            pictureParameters = ParsePps(ConfigRbsp(baselinePps, 34), sequence);
+            vpsBytes = baselineVps.ToArray();
+            spsBytes = baselineSps.ToArray();
+            ppsBytes = baselinePps.ToArray();
+            seededConfiguration = true;
+        }
+        catch { Dispose(); throw; }
+    }
+
+    private static byte[] ConfigRbsp(ReadOnlySpan<byte> raw, int type)
+    {
+        Require(raw.Length is >= 3 and <= 65536 && raw[0] == type << 1 && raw[1] == 1,
+            "invalid hvcC baseline parameter-set header/length");
+        byte[] rbsp = new byte[raw.Length - 2];
+        int length = Unescape(raw[2..], rbsp, false);
+        return rbsp[..length];
     }
     public override bool CanRead => false;
     public override bool CanSeek => false;
@@ -102,14 +137,21 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         {
             Require(started, "missing start code");
             ConsumeNal(); // Annex B trailing_zero_8bits are hashed but not part of the final NAL.
-            Require(sequence != null && pictureParameters != null && pictures > 0 && vpsBytes != null && spsBytes != null && ppsBytes != null,
+            Require(sequence != null && pictureParameters != null && pictures > 0 && vpsBytes != null && spsBytes != null && ppsBytes != null &&
+                vpsCount > 0 && spsCount > 0 && ppsCount > 0,
                 "missing VPS/SPS/PPS or coded picture");
+            Require(!pendingPictureTiming && pictureTimingSeiPayloads == (sequence!.TimingHrd != null ? pictures : 0),
+                "missing or unassociated picture timing SEI");
+            if (sequence!.ShortTermSpsSets != 0)
+                Require(shortTermSliceExplicitSets == pictures - idrPictures, "missing explicit non-IDR slice reference sets");
             completed = true;
             using var sets = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             sets.AppendData(vpsBytes!); sets.AppendData(spsBytes!); sets.AppendData(ppsBytes!);
             return new(Convert.ToHexStringLower(hash.GetHashAndReset()), bytes, nals, vpsCount, spsCount, ppsCount, pictures, seiCount,
                 Convert.ToHexStringLower(sets.GetHashAndReset()), sequence!.RangeEvidence, sequence.ColourEvidence, sequence.Width, sequence.Height,
-                Convert.ToHexStringLower(SHA256.HashData(vpsBytes!)), Convert.ToHexStringLower(SHA256.HashData(spsBytes!)), Convert.ToHexStringLower(SHA256.HashData(ppsBytes!)), nonConfigNals, Convert.ToHexStringLower(nonConfigHash.GetHashAndReset()), sequence.ChromaSitingEvidence);
+                Convert.ToHexStringLower(SHA256.HashData(vpsBytes!)), Convert.ToHexStringLower(SHA256.HashData(spsBytes!)), Convert.ToHexStringLower(SHA256.HashData(ppsBytes!)), nonConfigNals, Convert.ToHexStringLower(nonConfigHash.GetHashAndReset()), sequence.ChromaSitingEvidence, pictureTimingSeiPayloads,
+                sequence.TimingHrd?.AuCpbDelayBits ?? 0, sequence.TimingHrd?.DpbOutputDelayBits ?? 0,
+                sequence.ShortTermSpsSets, sequence.ShortTermSpsNegativePictures, 0, shortTermSliceExplicitSets, idrPictures);
         }
         catch { failed = true; throw; }
     }
@@ -128,6 +170,10 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
             int length = Unescape(raw[2..], rented, vcl);
             var rbsp = rented.AsSpan(0, length);
             if (type is >= 32 and <= 34) Require(raw.Length <= 65536, "parameter set exceeds strict size budget");
+            if (type is >= 35 and <= 37 || !seededConfiguration && type is >= 32 and <= 34)
+                Require(!pendingPictureTiming, "picture timing SEI precedes a parameter set or access-unit/sequence boundary");
+            // In seeded mode only byte-identical hvcC injections may sit between
+            // prefix timing and VCL. The individual cases below enforce equality.
             switch (type)
             {
                 case 32:
@@ -136,12 +182,17 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
                     vpsCount++;
                     break;
                 case 33:
-                    Require(vpsId.HasValue && (spsBytes == null || raw.SequenceEqual(spsBytes)), "missing VPS or non-identical SPS");
-                    if (spsBytes == null) { sequence = ParseSps(rbsp, vpsId!.Value); spsBytes = raw.ToArray(); }
+                    Require(vpsId.HasValue && vpsCount > 0 && (spsBytes == null || raw.SequenceEqual(spsBytes)), "missing VPS or non-identical SPS");
+                    if (spsBytes == null)
+                    {
+                        sequence = ParseSps(rbsp, vpsId!.Value);
+                        Require(sequence.TimingHrd == null || otherSeiPayloads == 0, "non-timing SEI in NAL-HRD stream");
+                        spsBytes = raw.ToArray();
+                    }
                     spsCount++;
                     break;
                 case 34:
-                    Require(sequence != null && (ppsBytes == null || raw.SequenceEqual(ppsBytes)), "missing SPS or non-identical PPS");
+                    Require(sequence != null && spsCount > 0 && (ppsBytes == null || raw.SequenceEqual(ppsBytes)), "missing SPS or non-identical PPS");
                     if (ppsBytes == null) { pictureParameters = ParsePps(rbsp, sequence!); ppsBytes = raw.ToArray(); }
                     ppsCount++;
                     break;
@@ -260,11 +311,12 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         r.Flag(); // general_inbld_flag
         Require(r.U(8) is 30 or 60 or 63 or 90 or 93 or 120 or 123 or 150 or 153 or 156 or 180 or 183 or 186, "unsupported level");
     }
-    private static void SubLayerOrdering(ref BitReader r)
+    private static int SubLayerOrdering(ref BitReader r)
     {
         r.Flag(); // only sublayer 0, so syntax is identical whether flag is set
         int buffering = r.Ue(15);
         r.Ue(buffering); r.Ue(); // max reorder and latency
+        return buffering;
     }
     private static int ParseVps(ReadOnlySpan<byte> data)
     {
@@ -298,8 +350,8 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         }
         Require(width is > 0 and <= 1920 && height is > 0 and <= 1080, "unsupported display dimensions");
         Require(r.Ue(0) == 0 && r.Ue(0) == 0, "not 8-bit luma/chroma");
-        r.Ue(12); // log2_max_pic_order_cnt_lsb_minus4
-        SubLayerOrdering(ref r);
+        int pocBits = r.Ue(12) + 4;
+        int bufferingMinus1 = SubLayerOrdering(ref r);
         int minCb = r.Ue(3), diffCb = r.Ue(3);
         Require(minCb + diffCb <= 3, "invalid coding block sizes");
         int minTb = r.Ue(3), diffTb = r.Ue(3);
@@ -308,16 +360,31 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         Require(!r.Flag(), "custom or default enabled scaling lists unsupported");
         r.Flag(); r.Flag(); // amp and sao
         Require(!r.Flag(), "PCM mode unsupported");
-        // Bound the initial scope to encoder-generated SPS with no SPS-level RPS or long-term references.
-        // Slice-level reference syntax is independently checked by the full decode, not interpreted here.
-        Require(r.Ue(0) == 0 && !r.Flag(), "SPS reference picture sets unsupported");
-        r.Flag(); r.Flag(); // temporal MVP and strong intra smoothing
+        // Keep the previous zero-SPS-RPS path. The only additional admitted SPS
+        // pattern is the observed bounded NAL-HRD GPU syntax: one explicit set,
+        // five consecutive earlier pictures, first four used, fifth unused.
+        // It is never selected directly; each non-IDR slice supplies its own set.
+        int spsSets = r.Ue(1), spsNegatives = 0;
+        if (spsSets == 1)
+        {
+            Require(bufferingMinus1 == 5, "unqualified SPS reference buffer size");
+            spsNegatives = r.Ue(5);
+            Require(spsNegatives == 5 && r.Ue(0) == 0, "unqualified SPS short-term reference picture set");
+            for (int i = 0; i < spsNegatives; i++)
+                Require(r.Ue(0) == 0 && r.Flag() == (i < 4), "unqualified SPS short-term reference delta or use flag");
+            Require(spsNegatives < (1 << pocBits), "SPS reference delta exceeds POC modulus");
+        }
+        Require(!r.Flag(), "SPS long-term reference pictures unsupported");
+        bool temporalMvp = r.Flag(); r.Flag(); // temporal MVP and strong intra smoothing
+        Require(spsSets == 0 || !temporalMvp, "SPS short-term RPS with temporal MVP unsupported");
         string range = "inferred-limited", colour = "omitted-unspecified", chroma = "inferred-left";
-        if (r.Flag()) (range, colour, chroma) = ParseVui(ref r);
+        Hrd? hrd = null;
+        if (r.Flag()) (range, colour, chroma, hrd) = ParseVui(ref r);
         Require(!r.Flag(), "SPS extensions unsupported"); r.Trailing();
-        return new(id, width, height, range, colour, chroma);
+        Require(spsSets == 0 || hrd != null, "SPS short-term reference set requires qualified NAL HRD");
+        return new(id, width, height, range, colour, chroma, hrd, pocBits, bufferingMinus1, spsSets, spsNegatives);
     }
-    private static (string Range, string Colour, string Chroma) ParseVui(ref BitReader r)
+    private static (string Range, string Colour, string Chroma, Hrd? Hrd) ParseVui(ref BitReader r)
     {
         if (r.Flag())
         {
@@ -347,19 +414,44 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         r.Flag(); // neutral_chroma_indication_flag
         Require(!r.Flag() && !r.Flag(), "field sequence or frame/field timing unsupported");
         Require(!r.Flag(), "default display window unsupported");
+        Hrd? hrd = null;
         if (r.Flag())
         {
             Require(r.U(32) != 0 && r.U(32) != 0, "invalid VUI timing");
             if (r.Flag()) r.Ue();
-            Require(!r.Flag(), "VUI HRD unsupported");
+            if (r.Flag()) hrd = ParseNalHrd(ref r);
         }
         if (r.Flag())
         {
             r.Flag(); r.Flag(); r.Flag();
             r.Ue(4095); r.Ue(16); r.Ue(16); r.Ue(15); r.Ue(15);
         }
-        return (range, colour, chroma);
+        return (range, colour, chroma, hrd);
     }
+
+    // H.265 Annex E.2.2: complete NAL-only, single-sublayer, single-CPB
+    // HRD syntax. Sub-picture/DU operation, VCL HRD and multiple CPBs are
+    // deliberately unqualified. This proves syntax/SEI framing, not CPB timing
+    // model conformance; independent output frame/timestamp proof is still required.
+    private static Hrd ParseNalHrd(ref BitReader r)
+    {
+        Require(r.Flag() && !r.Flag(), "only declared NAL HRD is qualified");
+        Require(!r.Flag(), "sub-picture HRD/decoding units unsupported");
+        r.U(4); r.U(4); // bit_rate_scale, cpb_size_scale
+        r.U(5); // initial_cpb_removal_delay_length_minus1 (buffering-period SEI not qualified)
+        int auDelayBits = (int)r.U(5) + 1;
+        int dpbDelayBits = (int)r.U(5) + 1;
+        bool fixedRateGeneral = r.Flag();
+        bool fixedRateWithin = fixedRateGeneral || r.Flag(); // inferred true if general flag is true
+        bool lowDelay = false;
+        if (fixedRateWithin) r.Ue(2047); // elemental_duration_in_tc_minus1
+        else lowDelay = r.Flag();
+        if (!lowDelay) Require(r.Ue(31) == 0, "multiple HRD CPB entries unsupported");
+        // sub_layer_hrd_parameters(0), exactly one NAL CPB and no DU parameters.
+        r.Ue(); r.Ue(); r.Flag(); // bit_rate_value_minus1, cpb_size_value_minus1, cbr_flag
+        return new(auDelayBits, dpbDelayBits);
+    }
+
     private static PictureParameters ParsePps(ReadOnlySpan<byte> data, Sequence sequence)
     {
         var r = new BitReader(data);
@@ -386,7 +478,7 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
     }
     private void ParseSlice(ReadOnlySpan<byte> data, int type)
     {
-        Require(sequence != null && pictureParameters != null, "slice before parameter sets");
+        Require(sequence != null && pictureParameters != null && vpsCount > 0 && spsCount > 0 && ppsCount > 0, "slice before in-band parameter sets");
         var r = new BitReader(data);
         // Single slice per picture is deliberately required for the first qualified profile.
         Require(r.Flag(), "non-first or multiple slice segments unsupported");
@@ -396,10 +488,48 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         if (needsIdr) Require(type is 19 or 20, "coded sequence must begin with IDR");
         int sliceType = r.Ue(2);
         Require(!irap || sliceType == 2, "IRAP picture is not I slice");
+        bool idr = type is 19 or 20;
+        if (sequence!.ShortTermSpsSets != 0 && !idr)
+        {
+            Require(!irap && sliceType is 0 or 1, "unqualified non-IDR intra/IRAP slice in NAL-HRD reference path");
+            r.U(sequence.PocBits); // slice_pic_order_cnt_lsb
+            Require(!r.Flag(), "direct SPS short-term reference-set selection unsupported");
+            ParseExplicitSliceReferences(ref r, sequence);
+            shortTermSliceExplicitSets++;
+        }
+        if (idr) idrPictures++;
         Require(r.Remaining > 0, "empty slice data");
+        Require(pendingPictureTiming == (sequence!.TimingHrd != null), "NAL-HRD picture lacks its exact prefix timing SEI");
+        pendingPictureTiming = false;
         pictures++;
         needsIdr = false;
         // Remaining CABAC syntax is checked by a separate complete decode, not interpreted here.
+    }
+    // H.265 7.3.6.1 and 7.3.7 / 7.4.8: one prior SPS set exists, so the
+    // slice-local inter_ref_pic_set_prediction_flag is present and must be zero.
+    // Only the observed explicit bounded set family is qualified. This verifies
+    // syntax and bounds, not actual decoded-picture-buffer reference semantics.
+    private static void ParseExplicitSliceReferences(ref BitReader r, Sequence sequence)
+    {
+        Require(!r.Flag(), "inter-predicted short-term reference set unsupported");
+        int negative = r.Ue(sequence.DpbBufferingMinus1);
+        Require(negative >= 1, "empty earlier-picture reference set unsupported");
+        int positive = r.Ue(Math.Min(2, sequence.DpbBufferingMinus1 - negative));
+        int negativeMagnitude = 0, positiveMagnitude = 0, used = 0;
+        int pocModulus = 1 << sequence.PocBits;
+        for (int i = 0; i < negative; i++)
+        {
+            negativeMagnitude += r.Ue(3) + 1;
+            Require(negativeMagnitude < pocModulus, "earlier-picture reference delta exceeds POC modulus");
+            if (r.Flag()) used++;
+        }
+        for (int i = 0; i < positive; i++)
+        {
+            positiveMagnitude += r.Ue(1) + 1;
+            Require(positiveMagnitude < pocModulus && r.Flag(), "unqualified later-picture reference delta or use flag");
+            used++;
+        }
+        Require(used > 0, "inter slice reference set has no used references");
     }
     private static int ExtendedSeiValue(ReadOnlySpan<byte> data, ref int pos)
     {
@@ -412,7 +542,7 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
         } while (b == 255);
         return value;
     }
-    private static void ParseSei(ReadOnlySpan<byte> data, bool suffix)
+    private void ParseSei(ReadOnlySpan<byte> data, bool suffix)
     {
         Require(data.Length > 1 && data.Length <= 65536 && data[^1] == 0x80, "malformed or oversized SEI RBSP");
         int pos = 0;
@@ -421,8 +551,25 @@ internal sealed class HevcUnspecifiedColourScanner : Stream
             int type = ExtendedSeiValue(data[..^1], ref pos), size = ExtendedSeiValue(data[..^1], ref pos);
             Require(size <= data.Length - 1 - pos, "truncated SEI payload");
             var payload = data.Slice(pos, size); pos += size;
+            if (type != 1)
+            {
+                Require(sequence?.TimingHrd == null, "non-timing SEI in NAL-HRD stream");
+                otherSeiPayloads++;
+            }
             switch (type)
             {
+                case 1: // picture timing, Annex D.2.3, only declared NAL HRD and no frame-field/DU fields
+                    var hrd = sequence?.TimingHrd;
+                    Require(!suffix && hrd != null && !pendingPictureTiming, "undeclared, duplicate or misplaced picture timing SEI");
+                    int fieldBits = hrd!.AuCpbDelayBits + hrd.DpbOutputDelayBits;
+                    Require(payload.Length == (fieldBits + 7) / 8, "picture timing payload length differs from declared HRD");
+                    var timing = new BitReader(payload);
+                    timing.U(hrd.AuCpbDelayBits); timing.U(hrd.DpbOutputDelayBits);
+                    // No extra extension bytes; if not byte-aligned, require exactly one stop bit and zero padding.
+                    timing.PayloadEnd();
+                    pendingPictureTiming = true;
+                    pictureTimingSeiPayloads++;
+                    break;
                 case 3: // filler payload
                     foreach (byte b in payload) Require(b == 255, "malformed SEI filler");
                     break;

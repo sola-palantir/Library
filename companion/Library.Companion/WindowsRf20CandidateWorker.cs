@@ -114,6 +114,11 @@ public sealed class WindowsRf20CandidateWorker
                 (other.ReviewedSource.Plan.SourceAssetId == review.Plan.SourceAssetId || other.ReviewedSource.Source.Observation.Identity == review.Source.Observation.Identity))
                 throw new IOException("Another candidate already reserves this source.");
         }
+        // Both offline full-title worker types use the same media-worker lease
+        // and durable source/job reservation envelope. Existing strict encode
+        // profile, source/color gate and output verification are unchanged.
+        ReviewedPpsCandidatePolicy.CheckReviewedReservations(state, journal, review.Plan.SourceAssetId,
+            review.Plan.Request.SourceCopyId, review.Source.Observation.Identity, review.JobId, sameWorker: false);
         var finalName = Rf20CandidatePolicy.Destination(command); var partialName = finalName + ".partial";
         var finalExists = File.Exists(target.Resolve(finalName)); var partialExists = File.Exists(target.Resolve(partialName));
         var validated = journal.Read<Rf20CandidateResult>(validatedName);

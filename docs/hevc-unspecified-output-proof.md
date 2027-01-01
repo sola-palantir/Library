@@ -52,3 +52,38 @@ SEI, multi-layer/temporal encodes and unqualified GPU output remain refused.
 The exact future worker, resource controls/publication/recovery, encoder profile,
 and actual source-specific qualification require separate gates. No real source
 may be encoded using this verifier.
+
+### Narrow generated HEVC HRD picture timing
+
+The exact pinned NVENC synthetic output includes a prefix picture-timing SEI
+(type 1) before each VCL picture, with VUI NAL HRD declared. The initial prefix
+can arrive before `hevc_mp4toannexb` injects the hvcC parameter sets. The independent
+direct Matroska scanner returns the exact bounded hvcC VPS/SPS/PPS bytes; the
+Annex-B parser validates these before any prefix interpretation and still
+requires actual byte-identical in-band VPS/SPS/PPS evidence. No arbitrary
+unbound timing payload or omitted configuration is accepted.
+
+Only the bounded, single-layer, NAL-only, no-sub-picture HRD syntax is admitted;
+frame/field information, clock/timecode, DU complexity, VCL HRD and opaque or
+HDR SEI remain refused. Every timing payload must use exactly its declared
+removal/output-delay field widths and legal terminating alignment, be prefix
+only, and associate exactly once with the next picture. Direct container
+payload boundary parsing counts SEI NALs/type-1 payloads independently; exact
+nonconfiguration NAL sequence hashes and both counts must match the full
+Annex-B syntax proof. The existing bounded non-HRD SEI types remain unchanged.
+This establishes syntax and association, not a general HRD buffer-model proof.
+
+### Narrow generated HEVC short-term reference syntax
+
+The invented pinned NVENC sample declares one explicit SPS short-term reference
+set, five negative deltas of -1 each, use flags 11110, no positive references
+and maximum decoded-picture buffering minus one of 5. Non-IDR slices explicitly
+select their own non-interpredicted short-term set, never the SPS set. The
+bounded parser verifies POC width, set cardinality (1–5 negative, 0–2 positive,
+total ≤5), observed delta ranges and cumulative POC bounds, and positive
+references marked used. Long-term, interpredicted and selected-SPS references,
+other SPS patterns and unqualified temporal MVP are refused. The independent
+raw-NAL digest and hvcC hashes still bind configuration and slice bytes before
+and after Annex-B conversion. A complete independent decode remains mandatory;
+this is structural evidence, not reference-decoder conformance. Zero-SPS-RPS
+non-HRD behavior is unchanged.

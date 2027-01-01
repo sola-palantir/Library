@@ -262,11 +262,35 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
         var approvals = approvedReviewDigests.ToHashSet(StringComparer.Ordinal);
         AvcUnspecifiedProofPolicy.ValidateReviewedPpsReview(review, approvals);
         var result = await InspectCoreAsync(review.Review, true, cancellation);
+        return ReviewedProof(review, approvals, result);
+    }
+
+    // The isolated candidate owns the source, scope and tool read handles for its
+    // entire lifetime. Recompute the same approved read-only proof on those exact
+    // handles, never release them or reopen the source pathname.
+    internal async Task<AvcReviewedPpsSourceProof> InspectReviewedPpsPinnedAsync(AvcReviewedPpsSourceReview input,
+        IReadOnlySet<string> approvedReviewDigests, Scope source, FileStream original,
+        Scope tools, FileStream ffmpeg, FileStream ffprobe, CancellationToken cancellation, Action<string>? phase = null)
+    {
+        var review = JsonSerializer.Deserialize<AvcReviewedPpsSourceReview>(ExecutionContract.Serialize(input), ExecutionContract.Json)!;
+        var approvals = approvedReviewDigests.ToHashSet(StringComparer.Ordinal);
+        AvcUnspecifiedProofPolicy.ValidateReviewedPpsReview(review, approvals);
+        var result = await InspectPinnedCoreAsync(review.Review, true, source, original, tools, ffmpeg, ffprobe, cancellation, phase);
+        return ReviewedProof(review, approvals, result);
+    }
+
+    private static AvcReviewedPpsSourceProof ReviewedProof(AvcReviewedPpsSourceReview review, IReadOnlySet<string> approvals,
+        (AvcUnspecifiedSourceProof Core, AvcReviewedPpsEvidence? ContainerPps, AvcReviewedPpsEvidence? AnnexBPps) result)
+    {
         var proof = new AvcReviewedPpsSourceProof(AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm,
             AvcUnspecifiedProofPolicy.Digest(review), result.Core, result.ContainerPps!, result.AnnexBPps!);
         AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(review, proof, approvals);
         return proof;
     }
+
+    private WorkerRoot SourceRoot(AvcUnspecifiedSourceReview review) =>
+        configuration.Roots.SingleOrDefault(r => r.Id == review.Source.RootId && r.Role is "source" or "library")
+        ?? throw new ArgumentException("Proof requires an explicit source/library root.");
 
     private async Task<(AvcUnspecifiedSourceProof Core, AvcReviewedPpsEvidence? ContainerPps, AvcReviewedPpsEvidence? AnnexBPps)>
         InspectCoreAsync(AvcUnspecifiedSourceReview input, bool reviewedPps, CancellationToken cancellation)
@@ -274,25 +298,51 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
         var review = JsonSerializer.Deserialize<AvcUnspecifiedSourceReview>(ExecutionContract.Serialize(input), ExecutionContract.Json)!;
         AvcUnspecifiedProofPolicy.ValidateReview(review);
         WindowsMediaWorker.ValidateRoots(configuration);
+        cancellation.ThrowIfCancellationRequested();
+        using var source = new Scope(SourceRoot(review).Path);
+        using var original = source.Read(review.Source.RelativePath);
+        using var tools = new Scope(toolsRoot);
+        using var ffmpeg = tools.Read("bin/ffmpeg.exe"); using var ffprobe = tools.Read("bin/ffprobe.exe");
+        return await InspectPinnedCoreAsync(review, reviewedPps, source, original, tools, ffmpeg, ffprobe, cancellation, null);
+    }
+
+    private async Task<(AvcUnspecifiedSourceProof Core, AvcReviewedPpsEvidence? ContainerPps, AvcReviewedPpsEvidence? AnnexBPps)>
+        InspectPinnedCoreAsync(AvcUnspecifiedSourceReview review, bool reviewedPps, Scope source, FileStream original,
+            Scope tools, FileStream ffmpeg, FileStream ffprobe, CancellationToken cancellation, Action<string>? phase)
+    {
+        AvcUnspecifiedProofPolicy.ValidateReview(review);
+        WindowsMediaWorker.ValidateRoots(configuration);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromHours(12)); var ct = deadline.Token;
         ct.ThrowIfCancellationRequested();
-        var root = configuration.Roots.SingleOrDefault(r => r.Id == review.Source.RootId && r.Role is "source" or "library")
-            ?? throw new ArgumentException("Proof requires an explicit source/library root.");
-        using var scope = new Scope(root.Path);
-        using var original = scope.Read(review.Source.RelativePath);
+        static string NormalizeRoot(string p) => Path.GetFullPath(p).TrimEnd('\\', '/');
+        if (!NormalizeRoot(source.Root).Equals(NormalizeRoot(SourceRoot(review).Path), StringComparison.Ordinal) ||
+            !NormalizeRoot(tools.Root).Equals(toolsRoot, StringComparison.Ordinal))
+            throw new IOException("Pinned source or tool scope differs from the configured roots.");
         async Task CheckOriginal()
         {
+            source.AssertPinnedRead(review.Source.RelativePath, original);
             if (WindowsPublication.Observe(original) != review.Source.Observation ||
                 await Hash(original, ct) != review.Source.Sha256 ||
                 WindowsPublication.Observe(original) != review.Source.Observation)
                 throw new IOException("Pinned source changed or differs from the exact reviewed SHA-256/observation.");
         }
+        tools.AssertPinnedRead("bin/ffmpeg.exe", ffmpeg);
+        tools.AssertPinnedRead("bin/ffprobe.exe", ffprobe);
+        var ffmpegObservation = WindowsPublication.Observe(ffmpeg);
+        var ffprobeObservation = WindowsPublication.Observe(ffprobe);
+        async Task CheckTools()
+        {
+            tools.AssertPinnedRead("bin/ffmpeg.exe", ffmpeg);
+            tools.AssertPinnedRead("bin/ffprobe.exe", ffprobe);
+            if (WindowsPublication.Observe(ffmpeg) != ffmpegObservation || WindowsPublication.Observe(ffprobe) != ffprobeObservation ||
+                await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256 ||
+                WindowsPublication.Observe(ffmpeg) != ffmpegObservation || WindowsPublication.Observe(ffprobe) != ffprobeObservation)
+                throw new IOException("Only the unchanged pinned native media tools are accepted.");
+        }
         await CheckOriginal();
-        using var tools = new Scope(toolsRoot);
-        using var ffmpeg = tools.Read("bin/ffmpeg.exe"); using var ffprobe = tools.Read("bin/ffprobe.exe");
-        if (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256)
-            throw new IOException("Only the pinned native media tools are accepted.");
+        await CheckTools();
+        phase?.Invoke("preflight-inventory");
         MatroskaColourProof container;
         AvcReviewedPpsEvidence? containerPps = null, annexBPps = null;
         byte[]? baselineSps = null, baselinePps = null;
@@ -320,6 +370,7 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
         var videoIndex = video.GetProperty("index").GetInt32();
         var sar = DerivedMedia.Text(video, "sample_aspect_ratio");
 
+        phase?.Invoke("preflight-frames");
         AvcBitstreamProof bits;
         using (var scanner = reviewedPps
             ? new AvcUnspecifiedColourScanner(review.Source.Observation.Bytes, baselineSps!, baselinePps!)
@@ -339,6 +390,7 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
             await Probe(AvcUnspecifiedFramePacketProof.Arguments(true), frameSink, Rf20CandidatePolicy.EvidenceBytes);
             frames = frameSink.CompleteFrames();
         }
+        phase?.Invoke("preflight-packets");
         AvcVideoPacketProof packets;
         using (var packetSink = new AvcUnspecifiedFramePacketProof(false, videoIndex, container.Width, container.Height, sar))
         {
@@ -353,6 +405,7 @@ public sealed class WindowsAvcUnspecifiedSourceInspector
             copied = copiedSink.Complete();
         }
         await CheckOriginal();
+        await CheckTools();
         var proof = new AvcUnspecifiedSourceProof(reviewedPps ? AvcUnspecifiedProofPolicy.ReviewedPpsAlgorithm : AvcUnspecifiedProofPolicy.Algorithm,
             AvcUnspecifiedProofPolicy.Digest(review),
             review.Source, NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256,
