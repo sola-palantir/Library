@@ -30,7 +30,7 @@ public sealed record DtsDurationDiagnostic(string Algorithm, string ReviewSha256
 
 internal static class DtsDefaultDurationNormalizationProof
 {
-    internal const string Algorithm = "diagnostic-dts-hdma-matroska-default-duration-v1";
+    internal const string Algorithm = ReviewedPpsCandidateContract.DtsDurationPolicy;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static void Require(bool pass, string message)
     {

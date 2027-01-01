@@ -1,15 +1,11 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Library.Execution;
 
 namespace Library.Companion;
 
 // Distinct local-only candidate contracts. Neither implements the media API or
 // produces WorkerResult/Archive validation evidence.
-public record ReviewedPpsCandidateCommand(AvcReviewedPpsSourceReview SourceReview, string SourceProofSha256,
-    string JobId, string TargetRootId, string Profile, bool ConfirmFullTitle,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DtsDurationPolicy = null);
 public record ReviewedPpsCandidateResult(string CommandSha256, string Profile, WorkerSource Source,
     string TargetRootId, string RelativePath, FileObservation Output, string Sha256,
     AvcReviewedPpsSourceProof SourceProof, HevcReviewedPpsOutputProof OutputProof, long PeakCommittedBytes,
@@ -17,28 +13,14 @@ public record ReviewedPpsCandidateResult(string CommandSha256, string Profile, W
 
 internal static class ReviewedPpsCandidatePolicy
 {
-    internal const string Cpu = "protected-reviewed-pps-v2-1080-rf20-slow-v1";
-    internal const string Gpu = "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
-    internal const string JournalPrefix = "reviewed-pps-";
-    internal static string Digest(ReviewedPpsCandidateCommand command) => AvcUnspecifiedProofPolicy.Digest(command);
-    internal static string Destination(ReviewedPpsCandidateCommand command) =>
-        $"{(command.Profile == Gpu ? "reviewed-pps-nvenc-cq24" : "reviewed-pps-rf20")}-{command.JobId}.mkv";
+    internal const string Cpu = ReviewedPpsCandidateContract.Cpu;
+    internal const string Gpu = ReviewedPpsCandidateContract.Gpu;
+    internal const string JournalPrefix = ReviewedPpsCandidateContract.JournalPrefix;
+    internal static string Digest(ReviewedPpsCandidateCommand command) => ReviewedPpsCandidateContract.Digest(command);
+    internal static string Destination(ReviewedPpsCandidateCommand command) => ReviewedPpsCandidateContract.Destination(command);
 
-    internal static void Validate(ReviewedPpsCandidateCommand command, IReadOnlySet<string> approvals)
-    {
-        if (command is null || command.SourceReview is null || command.SourceReview.Review is null ||
-            !command.ConfirmFullTitle || command.Profile is not (Cpu or Gpu) ||
-            command.DtsDurationPolicy is not (null or DtsDefaultDurationNormalizationProof.Algorithm) ||
-            !Guid.TryParseExact(command.JobId, "N", out _) || string.IsNullOrWhiteSpace(command.TargetRootId) ||
-            command.TargetRootId == command.SourceReview.Review.Source?.RootId ||
-            ExecutionContract.Serialize(command).Length > 65536 || !approvals.Contains(Digest(command)))
-            throw new IOException("Exact locally approved immutable reviewed-PPS v2 full-title candidate required.");
-        ExecutionContract.Hash(command.SourceProofSha256);
-        // The exact worker command approval includes the entire source review.
-        // This digest is derived locally only after the command is approved.
-        AvcUnspecifiedProofPolicy.ValidateReviewedPpsReview(command.SourceReview,
-            new HashSet<string>(StringComparer.Ordinal) { AvcUnspecifiedProofPolicy.Digest(command.SourceReview) });
-    }
+    internal static void Validate(ReviewedPpsCandidateCommand command, IReadOnlySet<string> approvals) =>
+        ReviewedPpsCandidateContract.ValidateApproved(command, approvals);
 
     internal static void MatchSource(ReviewedPpsCandidateCommand command, AvcReviewedPpsSourceProof proof)
     {
