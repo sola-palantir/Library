@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../server/Library.Api/Library.Api.csproj" />
+    <ProjectReference Include="../../companion/Library.Companion/Library.Companion.csproj" />
+    <Compile Include="../Library.NativeCandidateQualification/AvcReviewedPpsProofHarness.cs" Link="AvcReviewedPpsProofHarness.cs" />
+    <Compile Include="$(QualificationProvenanceFile)" Link="QualificationProvenance.cs" Condition="'$(QualificationProvenanceFile)' != ''" />
+  </ItemGroup>
+  <Target Name="RequireQualificationProvenance" BeforeTargets="CoreCompile" Condition="'$(QualificationProvenanceFile)' == ''">
+    <Error Text="QualificationProvenanceFile from exact tracked package source is required." />
+  </Target>
+</Project>
