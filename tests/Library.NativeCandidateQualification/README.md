@@ -279,3 +279,67 @@ reassembled only after chunk-count, size and full SHA-256 verification.
 The native source proof then checks the committed expanded SHA-256,
 dimensions and exact independent editorial-clock semantic digest; the
 candidate still has the original source-size ceiling and all output gates.
+
+### Retained reviewed-PPS HEVC mismatch diagnosis (read-only)
+
+This separate local diagnostic explains the exact verifier's compound mismatch
+without rerunning an encoder, creating a candidate/receipt, reconciling a
+reservation, altering state, or deciding archive eligibility. It is not a full
+verification (does not run the final decode gate). Even an empty mismatch list
+does not approve any candidate. A malformed stream or an unqualified parser/
+inventory condition still fails closed before the compound comparison.
+
+Prepare bounded JSON outside the reviewed roots:
+
+```text
+{
+  "configuration": {
+    "stateRoot": "<existing separate local state directory; never written>",
+    "roots": [
+      { "id": "<exact source rootId>", "path": "<source directory>", "role": "source" },
+      { "id": "<exact partial rootId>", "path": "<retained staging directory>", "role": "staging" }
+    ]
+  },
+  "review": {
+    "algorithm": "hevc-reviewed-pps-readonly-mismatch-diagnostic-v1",
+    "sourceReview": <the exact original AvcReviewedPpsSourceReview>,
+    "sourceProofSha256": "<previously approved source proof SHA-256>",
+    "candidate": <exact WorkerSource observation and SHA-256 of retained .mkv.partial>
+  },
+  "sourceProof": <the previously approved full AvcReviewedPpsSourceProof>,
+  "toolsRoot": "<separate pinned FFmpeg/FFprobe directory>"
+}
+```
+
+Retain approved source proof and candidate hashes independently. The preview
+reads only the invocation JSON, binds its raw bytes/path, package provenance and
+review digest, and returns the exact review and roots to inspect. No media
+access until exact approvals match:
+
+```powershell
+pwsh -NoProfile -File .\run-hevc-mismatch-diagnostic.ps1 -InvocationJson 'C:\isolated\diagnostic.json' -ShowDigest
+pwsh -NoProfile -File .\run-hevc-mismatch-diagnostic.ps1 -InvocationJson 'C:\isolated\diagnostic.json' -ApprovedInvocationSha256 '<reviewed invocation>' -ApprovedReviewSha256 '<reviewed digest>' -ApprovedSourceProofSha256 '<prior approved source proof>'
+```
+
+The inspector pins both files read-only, checks exact identities and complete
+SHA-256 before and after inspection, and requires pinned tools. It collects the
+same direct container, independent Annex-B, inventory, FFprobe decoded-frame,
+video packet, and copied-stream evidence as the ordinary output verifier, then
+reports each failed compound predicate and the complete evidence records for
+local comparison. Phase messages go to stderr; JSON diagnostic goes to stdout.
+No original or partial is modified, deleted, published, or marked verified.
+
+
+Before approving a retained real-media diagnostic with a new exact package,
+qualify the separate invented fixture:
+
+```powershell
+pwsh -NoProfile -File .\run-hevc-mismatch-diagnostic-test.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools' -Profile CPU
+```
+
+It creates a verified invented candidate using the existing local qualification
+entry point, copies only that invented output into an independently observed
+isolated retained partial, then diagnoses exact matching evidence, three stale
+approval refusals and an explicitly synthetic changed expected copied-packet
+hash. Both diagnostic invocations must return no executable/archive receipt
+and leave the complete invented fixture trees, stage and state unchanged.

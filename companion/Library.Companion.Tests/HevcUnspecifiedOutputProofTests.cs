@@ -112,6 +112,82 @@ public sealed class HevcUnspecifiedOutputProofTests
     }
 
     [Fact]
+    public void StructuralMismatchDiagnosticNamesIndividualFieldsAndKeepsTheOldRefusal()
+    {
+        var source = Source(Probe(false)); var candidate = Candidate(); var container = Container(); var bits = Bits();
+        var packets = new AvcVideoPacketProof(24,1000,H('a'),H('2'));
+        var frames = new AvcFrameProof(24,H('b'),source.Frames.SemanticSha256);
+        string[] Labels(HevcMatroskaColourProof? c = null, HevcBitstreamProof? b = null,
+            AvcVideoPacketProof? p = null, AvcFrameProof? f = null, Rf20StreamProof[]? copied = null) =>
+            HevcUnspecifiedOutputPolicy.Mismatches(source,candidate,c??container,b??bits,p??packets,f??frames,copied??source.CopiedPackets);
+        const string oldRefusal = "HEVC output does not preserve complete source frame/timeline/track and limited-unspecified semantics.";
+        void Refuses(HevcMatroskaColourProof c, HevcBitstreamProof b, AvcVideoPacketProof p, AvcFrameProof f, Rf20StreamProof[] copied)
+        {
+            Assert.NotEmpty(Labels(c,b,p,f,copied));
+            var ex = Assert.Throws<IOException>(() => HevcUnspecifiedOutputPolicy.Match(source,candidate,c,b,p,f,copied));
+            Assert.Equal(oldRefusal,ex.Message);
+        }
+
+        Assert.Empty(Labels());
+        HevcUnspecifiedOutputPolicy.Match(source,candidate,container,bits,packets,frames,source.CopiedPackets);
+
+        var badFrames = frames with { Count=23, SemanticSha256=H('0'), EditorialClockFrames=0 };
+        Assert.Equal(new[] { "bitstream.pictures-vs-frames.count", "frames.count-vs-source",
+            "frames.editorialClockFrames", "frames.semanticSha256-vs-source" }, Labels(f:badFrames));
+        Refuses(container,bits,packets,badFrames,source.CopiedPackets);
+
+        var badPackets = packets with { Count=23, Bytes=2049, PayloadSha256=H('0') };
+        Assert.Equal(new[] { "bitstream.pictures-vs-packets.count", "packets.bytes", "container.videoPayloadBytes-vs-packets.bytes",
+            "container.videoPayloadSha256-vs-packets.payloadSha256" },Labels(p:badPackets));
+        Refuses(container,bits,badPackets,frames,source.CopiedPackets);
+
+        var badContainer = container with { CodecId="invented", RangeEvidence="full",
+            ColourTripletEvidence="matrix=code1;transfer=code2;primaries=code2", ChromaSitingEvidence="center",
+            VpsSha256=H('0'), SpsSha256=H('0'), PpsSha256=H('0'), Width=1280, Height=720,
+            VideoBlockCount=23, NonConfigNals=0, NonConfigNalSha256=H('0'), SeiNals=1, PictureTimingSeiPayloads=1 };
+        Assert.Equal(new[] { "container.codecId", "container.rangeEvidence", "container.colourTripletEvidence", "container.chromaSitingEvidence",
+            "container.vpsSha256-vs-bitstream", "container.spsSha256-vs-bitstream", "container.ppsSha256-vs-bitstream",
+            "container.width-vs-source", "container.height-vs-source", "bitstream.width-vs-container", "bitstream.height-vs-container",
+            "bitstream.pictures-vs-container.videoBlockCount", "container.nonConfigNals", "container.nonConfigNals-vs-bitstream",
+            "container.nonConfigNalSha256-vs-bitstream", "container.seiNals-vs-bitstream.sei",
+            "container.pictureTimingSeiPayloads-vs-bitstream" },Labels(c:badContainer));
+        Refuses(badContainer,bits,packets,frames,source.CopiedPackets);
+
+        var badBits = bits with { ChromaSitingEvidence="center", RangeEvidence="full", ColourTripletEvidence="bt709",
+            Vps=0, Sps=0, Pps=0, Nals=0, Bytes=0, Pictures=0, Sei=-1, NonConfigNals=0,
+            PictureTimingAuCpbDelayBits=1, PictureTimingDpbOutputDelayBits=1,
+            ShortTermSpsSelectedSlices=1, IdrPictures=1, ShortTermSpsNegativePictures=1, ShortTermSliceExplicitSets=1 };
+        Assert.Equal(new[] { "bitstream.chromaSitingEvidence", "bitstream.rangeEvidence", "bitstream.colourTripletEvidence",
+            "bitstream.vps", "bitstream.sps", "bitstream.pps", "bitstream.nals", "bitstream.bytes", "bitstream.pictures",
+            "bitstream.pictures-vs-frames.count", "bitstream.pictures-vs-packets.count", "bitstream.pictures-vs-container.videoBlockCount",
+            "container.nonConfigNals-vs-bitstream", "bitstream.sei", "container.seiNals-vs-bitstream.sei",
+            "bitstream.pictureTimingAuCpbDelayBits", "bitstream.pictureTimingDpbOutputDelayBits", "bitstream.shortTermSpsSelectedSlices",
+            "bitstream.idrPictures", "bitstream.shortTermSpsNegativePictures", "bitstream.shortTermSliceExplicitSets" }, Labels(b:badBits));
+        Refuses(container,badBits,packets,frames,source.CopiedPackets);
+
+        Rf20StreamProof[] badCopied = [new(9,21,H('0'))];
+        Assert.Equal(new[] { "copiedPackets.length", "copiedPackets[0].index", "copiedPackets[0].count", "copiedPackets[0].sha256" },
+            Labels(copied:badCopied));
+        Refuses(container,bits,packets,frames,badCopied);
+        Assert.Equal(new[] { "copiedPackets[1].count" },Labels(copied:[source.CopiedPackets[0],source.CopiedPackets[1] with { Count=2 }]));
+    }
+
+    [Fact]
+    public void DiagnosticIsNotAReplacementForExistingHashValidation()
+    {
+        var source=Source(Probe(false)); var candidate=Candidate(); var container=Container(); var bits=Bits();
+        var packets=new AvcVideoPacketProof(24,1000,H('a'),H('2'));
+        var frames=new AvcFrameProof(24,H('b'),source.Frames.SemanticSha256);
+        var malformed=bits with { AnnexBSha256="invalid" }; // not compared to another observation in the structural gate
+        Assert.Empty(HevcUnspecifiedOutputPolicy.Mismatches(source,candidate,container,malformed,packets,frames,source.CopiedPackets));
+        Assert.Equal("Invalid SHA-256.",Assert.Throws<ArgumentException>(()=>
+            HevcUnspecifiedOutputPolicy.Match(source,candidate,container,malformed,packets,frames,source.CopiedPackets)).Message);
+        var alsoMismatched=frames with { SemanticSha256=H('0') };
+        Assert.Equal("HEVC output does not preserve complete source frame/timeline/track and limited-unspecified semantics.",
+            Assert.Throws<IOException>(()=>HevcUnspecifiedOutputPolicy.Match(source,candidate,container,malformed,packets,alsoMismatched,source.CopiedPackets)).Message);
+    }
+
+    [Fact]
     public void DeclaredTimingProofRequiresIndependentExactSeiCountsAndCompletePictureAssociation()
     {
         var source = Source(Probe(false)); var candidate = Candidate();

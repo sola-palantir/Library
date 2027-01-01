@@ -111,43 +111,114 @@ internal static class HevcUnspecifiedOutputPolicy
         return ChapterDigest(output);
     }
 
+    // Pure diagnostic of the existing structural preservation gate. Labels
+    // contain field names and copied-packet positions only, never media data,
+    // paths, hashes or track metadata values. This is not an eligibility proof:
+    // Match still performs the original independent hash-format validation.
+    internal static string[] Mismatches(AvcUnspecifiedSourceProof source, WorkerSource candidate,
+        HevcMatroskaColourProof container, HevcBitstreamProof bits, AvcVideoPacketProof packets,
+        AvcFrameProof frames, Rf20StreamProof[] copied)
+    {
+        var labels = new List<string>();
+        void Bad(bool mismatch, string label) { if (mismatch) labels.Add(label); }
+
+        Bad(container.CodecId != "V_MPEGH/ISO/HEVC", "container.codecId");
+        Bad(container.RangeEvidence is not ("absent" or "unspecified" or "broadcast-limited"), "container.rangeEvidence");
+        Bad(!AvcUnspecifiedProofPolicy.ContainerTriplet(container.ColourTripletEvidence), "container.colourTripletEvidence");
+        Bad(container.ChromaSitingEvidence is not ("absent" or "explicit-unspecified" or "explicit-left"), "container.chromaSitingEvidence");
+        Bad(bits.ChromaSitingEvidence is not ("inferred-left" or "explicit-left"), "bitstream.chromaSitingEvidence");
+        Bad(bits.RangeEvidence != "explicit-limited", "bitstream.rangeEvidence");
+        Bad(bits.ColourTripletEvidence is not ("explicit-unspecified" or "omitted-unspecified"), "bitstream.colourTripletEvidence");
+        Bad(container.VpsSha256 != bits.VpsSha256, "container.vpsSha256-vs-bitstream");
+        Bad(container.SpsSha256 != bits.SpsSha256, "container.spsSha256-vs-bitstream");
+        Bad(container.PpsSha256 != bits.PpsSha256, "container.ppsSha256-vs-bitstream");
+        Bad(container.Width != source.Container.Width, "container.width-vs-source");
+        Bad(container.Height != source.Container.Height, "container.height-vs-source");
+        Bad(bits.Width != container.Width, "bitstream.width-vs-container");
+        Bad(bits.Height != container.Height, "bitstream.height-vs-container");
+        Bad(bits.Vps <= 0, "bitstream.vps");
+        Bad(bits.Sps <= 0, "bitstream.sps");
+        Bad(bits.Pps <= 0, "bitstream.pps");
+        Bad(bits.Nals <= 0, "bitstream.nals");
+        Bad(bits.Bytes <= 0 || bits.Bytes > candidate.Observation.Bytes, "bitstream.bytes");
+        Bad(bits.Pictures <= 0, "bitstream.pictures");
+        Bad(bits.Pictures != frames.Count, "bitstream.pictures-vs-frames.count");
+        Bad(bits.Pictures != packets.Count, "bitstream.pictures-vs-packets.count");
+        Bad(bits.Pictures != container.VideoBlockCount, "bitstream.pictures-vs-container.videoBlockCount");
+        Bad(frames.Count != source.Frames.Count, "frames.count-vs-source");
+        Bad(frames.EditorialClockFrames is not null, "frames.editorialClockFrames");
+        Bad(frames.SemanticSha256 != source.Frames.SemanticSha256, "frames.semanticSha256-vs-source");
+        Bad(packets.Bytes <= 0 || packets.Bytes > candidate.Observation.Bytes, "packets.bytes");
+        Bad(container.VideoPayloadBytes != packets.Bytes, "container.videoPayloadBytes-vs-packets.bytes");
+        Bad(container.VideoPayloadSha256 != packets.PayloadSha256, "container.videoPayloadSha256-vs-packets.payloadSha256");
+        Bad(container.NonConfigNals <= 0, "container.nonConfigNals");
+        Bad(container.NonConfigNals != bits.NonConfigNals, "container.nonConfigNals-vs-bitstream");
+        Bad(container.NonConfigNalSha256 != bits.NonConfigNalSha256, "container.nonConfigNalSha256-vs-bitstream");
+        Bad(bits.Sei < 0, "bitstream.sei");
+        Bad(container.SeiNals != bits.Sei, "container.seiNals-vs-bitstream.sei");
+        Bad(bits.NonConfigNals < bits.Pictures, "bitstream.nonConfigNals-vs-pictures");
+        Bad(bits.Sei > bits.NonConfigNals - bits.Pictures, "bitstream.sei-vs-nonConfigNals-minus-pictures");
+        Bad(container.PictureTimingSeiPayloads != bits.PictureTimingSeiPayloads, "container.pictureTimingSeiPayloads-vs-bitstream");
+        if (bits.PictureTimingSeiPayloads == 0)
+        {
+            Bad(bits.PictureTimingAuCpbDelayBits != 0, "bitstream.pictureTimingAuCpbDelayBits");
+            Bad(bits.PictureTimingDpbOutputDelayBits != 0, "bitstream.pictureTimingDpbOutputDelayBits");
+        }
+        else
+        {
+            Bad(bits.PictureTimingSeiPayloads != bits.Pictures, "bitstream.pictureTimingSeiPayloads-vs-pictures");
+            Bad(bits.Sei != bits.Pictures, "bitstream.sei-vs-pictures");
+            Bad(bits.PictureTimingAuCpbDelayBits is < 1 or > 32, "bitstream.pictureTimingAuCpbDelayBits");
+            Bad(bits.PictureTimingDpbOutputDelayBits is < 1 or > 32, "bitstream.pictureTimingDpbOutputDelayBits");
+        }
+        Bad(bits.ShortTermSpsSelectedSlices != 0, "bitstream.shortTermSpsSelectedSlices");
+        Bad(bits.IdrPictures < 0 || bits.IdrPictures > bits.Pictures, "bitstream.idrPictures");
+        if (bits.ShortTermSpsSets == 0)
+        {
+            Bad(bits.ShortTermSpsNegativePictures != 0, "bitstream.shortTermSpsNegativePictures");
+            Bad(bits.ShortTermSliceExplicitSets != 0, "bitstream.shortTermSliceExplicitSets");
+        }
+        else
+        {
+            Bad(bits.ShortTermSpsSets != 1, "bitstream.shortTermSpsSets");
+            Bad(bits.ShortTermSpsNegativePictures != 5, "bitstream.shortTermSpsNegativePictures");
+            Bad(bits.PictureTimingSeiPayloads != bits.Pictures, "bitstream.shortTermRps-pictureTimingSeiPayloads-vs-pictures");
+            Bad(bits.IdrPictures <= 0, "bitstream.shortTermRps-idrPictures");
+            Bad(bits.ShortTermSliceExplicitSets != bits.Pictures - bits.IdrPictures, "bitstream.shortTermSliceExplicitSets");
+        }
+
+        // Retain the exact existing record-sequence equality gate, while exposing
+        // individual mismatching positions and fields. In particular, equal
+        // fields on different record subtypes must not bypass SequenceEqual.
+        if (!copied.SequenceEqual(source.CopiedPackets))
+        {
+            int before = labels.Count;
+            Bad(copied.Length != source.CopiedPackets.Length, "copiedPackets.length");
+            for (int i = 0; i < Math.Min(copied.Length, source.CopiedPackets.Length); i++)
+            {
+                var actual = copied[i];
+                var expected = source.CopiedPackets[i];
+                if (actual == expected) continue;
+                string position = "copiedPackets[" + i.ToString(System.Globalization.CultureInfo.InvariantCulture) + "].";
+                int fields = labels.Count;
+                if (actual is not null && expected is not null)
+                {
+                    Bad(actual.Index != expected.Index, position + "index");
+                    Bad(actual.Count != expected.Count, position + "count");
+                    Bad(actual.Sha256 != expected.Sha256, position + "sha256");
+                }
+                if (labels.Count == fields) labels.Add(position + "record");
+            }
+            if (labels.Count == before) labels.Add("copiedPackets.sequence");
+        }
+        return labels.ToArray();
+    }
+
     internal static void Match(AvcUnspecifiedSourceProof source, WorkerSource candidate,
         HevcMatroskaColourProof container, HevcBitstreamProof bits, AvcVideoPacketProof packets,
         AvcFrameProof frames, Rf20StreamProof[] copied)
     {
-        if (container.CodecId != "V_MPEGH/ISO/HEVC" ||
-            container.RangeEvidence is not ("absent" or "unspecified" or "broadcast-limited") ||
-            !AvcUnspecifiedProofPolicy.ContainerTriplet(container.ColourTripletEvidence) ||
-            container.ChromaSitingEvidence is not ("absent" or "explicit-unspecified" or "explicit-left") ||
-            bits.ChromaSitingEvidence is not ("inferred-left" or "explicit-left") ||
-            bits.RangeEvidence != "explicit-limited" ||
-            bits.ColourTripletEvidence is not ("explicit-unspecified" or "omitted-unspecified") ||
-            container.VpsSha256 != bits.VpsSha256 || container.SpsSha256 != bits.SpsSha256 || container.PpsSha256 != bits.PpsSha256 ||
-            container.Width != source.Container.Width || container.Height != source.Container.Height ||
-            bits.Width != container.Width || bits.Height != container.Height ||
-            bits.Vps <= 0 || bits.Sps <= 0 || bits.Pps <= 0 || bits.Nals <= 0 ||
-            bits.Bytes <= 0 || bits.Bytes > candidate.Observation.Bytes ||
-            bits.Pictures <= 0 || bits.Pictures != frames.Count || bits.Pictures != packets.Count ||
-            bits.Pictures != container.VideoBlockCount || frames.Count != source.Frames.Count ||
-            frames.EditorialClockFrames is not null || frames.SemanticSha256 != source.Frames.SemanticSha256 ||
-            packets.Bytes <= 0 || packets.Bytes > candidate.Observation.Bytes ||
-            container.VideoPayloadBytes != packets.Bytes || container.VideoPayloadSha256 != packets.PayloadSha256 ||
-            container.NonConfigNals <= 0 || container.NonConfigNals != bits.NonConfigNals ||
-            container.NonConfigNalSha256 != bits.NonConfigNalSha256 ||
-            bits.Sei < 0 || container.SeiNals != bits.Sei || bits.NonConfigNals < bits.Pictures ||
-            bits.Sei > bits.NonConfigNals - bits.Pictures ||
-            container.PictureTimingSeiPayloads != bits.PictureTimingSeiPayloads ||
-            (bits.PictureTimingSeiPayloads == 0
-                ? bits.PictureTimingAuCpbDelayBits != 0 || bits.PictureTimingDpbOutputDelayBits != 0
-                : bits.PictureTimingSeiPayloads != bits.Pictures || bits.Sei != bits.Pictures ||
-                    bits.PictureTimingAuCpbDelayBits is < 1 or > 32 || bits.PictureTimingDpbOutputDelayBits is < 1 or > 32) ||
-            bits.ShortTermSpsSelectedSlices != 0 || bits.IdrPictures < 0 || bits.IdrPictures > bits.Pictures ||
-            (bits.ShortTermSpsSets == 0
-                ? bits.ShortTermSpsNegativePictures != 0 || bits.ShortTermSliceExplicitSets != 0
-                : bits.ShortTermSpsSets != 1 || bits.ShortTermSpsNegativePictures != 5 ||
-                    bits.PictureTimingSeiPayloads != bits.Pictures || bits.IdrPictures <= 0 ||
-                    bits.ShortTermSliceExplicitSets != bits.Pictures - bits.IdrPictures) ||
-            !copied.SequenceEqual(source.CopiedPackets))
+        if (Mismatches(source, candidate, container, bits, packets, frames, copied).Length != 0)
             throw new IOException("HEVC output does not preserve complete source frame/timeline/track and limited-unspecified semantics.");
         foreach (var hash in new[] { container.CodecPrivateSha256, container.MetadataSha256, container.VpsSha256,
             container.SpsSha256, container.PpsSha256, container.VideoPayloadSha256, container.NonConfigNalSha256,
@@ -190,6 +261,16 @@ internal static class HevcUnspecifiedOutputPolicy
     }
 
 }
+
+// Diagnostic evidence is distinct from a verification proof or worker receipt.
+// It is never executable or archive-eligible, even if all collected predicates match.
+public record HevcReviewedPpsDiagnosticReview(string Algorithm, AvcReviewedPpsSourceReview SourceReview,
+    string SourceProofSha256, WorkerSource Candidate);
+public record HevcReviewedPpsDiagnosticEvidence(string Algorithm, string ReviewSha256, string SourceProofSha256,
+    WorkerSource Source, WorkerSource Candidate, string FfmpegSha256, string FfprobeSha256,
+    string ProbeSha256, string ChapterSha256, HevcMatroskaColourProof Container, HevcBitstreamProof Bitstream,
+    AvcVideoPacketProof VideoPackets, AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets,
+    string[] Mismatches, bool FullDecodePerformed = false, bool ArchiveEligible = false, bool Executable = false);
 
 // Isolated read-only verification. No encoding, approval of candidate creation,
 // staging publication, worker command, file writes, catalog or transport integration.
@@ -301,9 +382,66 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
         return wrapper;
     }
 
-    private async Task<HevcUnspecifiedOutputProof> VerifyPinnedCoreAsync(HevcUnspecifiedOutputReview review,
-        AvcUnspecifiedSourceProof proof, string algorithm, FileStream original, FileStream candidate,
-        Scope tools, FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
+    const string DiagnosticAlgorithm = "hevc-reviewed-pps-readonly-mismatch-diagnostic-v1";
+
+    // Separate trusted-local, read-only entry. Exact original and retained
+    // candidate observations/SHA plus an already approved source proof bind
+    // all evidence. No worker lease, reservation, writes, decode, publication
+    // or success receipt; even zero mismatches is NOT verification.
+    public async Task<HevcReviewedPpsDiagnosticEvidence> DiagnoseReviewedPpsAsync(
+        HevcReviewedPpsDiagnosticReview input, AvcReviewedPpsSourceProof approvedSourceProof,
+        IReadOnlySet<string> approvedDiagnosticDigests, CancellationToken cancellation,
+        Action<string>? phase = null)
+    {
+        var review = JsonSerializer.Deserialize<HevcReviewedPpsDiagnosticReview>(
+            ExecutionContract.Serialize(input), ExecutionContract.Json)!;
+        var proof = JsonSerializer.Deserialize<AvcReviewedPpsSourceProof>(
+            ExecutionContract.Serialize(approvedSourceProof), ExecutionContract.Json)!;
+        string digest = AvcUnspecifiedProofPolicy.Digest(review);
+        if (review is null || review.Algorithm != DiagnosticAlgorithm || !approvedDiagnosticDigests.Contains(digest))
+            throw new IOException("Exact locally approved read-only HEVC diagnostic required.");
+        ExecutionContract.Hash(review.SourceProofSha256);
+        if (proof is null || AvcUnspecifiedProofPolicy.Digest(proof) != review.SourceProofSha256)
+            throw new IOException("Provided source proof differs from exact approved digest.");
+        AvcUnspecifiedProofPolicy.MatchReviewedPpsProof(review.SourceReview, proof,
+            new HashSet<string>(StringComparer.Ordinal) { AvcUnspecifiedProofPolicy.Digest(review.SourceReview) });
+        var envelope = new HevcUnspecifiedOutputReview(review.SourceReview.Review, review.SourceProofSha256, review.Candidate);
+        HevcUnspecifiedOutputPolicy.ValidateReviewEnvelope(envelope);
+        WindowsMediaWorker.ValidateRoots(configuration);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromHours(12)); var ct = deadline.Token;
+        var sourceRoot = configuration.Roots.SingleOrDefault(r => r.Id == envelope.SourceReview.Source.RootId && r.Role is "source" or "library")
+            ?? throw new IOException("Explicit read-only source root required.");
+        var stageRoot = configuration.Roots.SingleOrDefault(r => r.Id == envelope.Candidate.RootId && r.Role == "staging")
+            ?? throw new IOException("Explicit separate retained staging root required.");
+        using var source = new Scope(sourceRoot.Path); using var stage = new Scope(stageRoot.Path);
+        using var tools = new Scope(toolsRoot);
+        using var original = source.Read(envelope.SourceReview.Source.RelativePath);
+        using var candidate = stage.Read(envelope.Candidate.RelativePath);
+        using var ffmpeg = tools.Read("bin/ffmpeg.exe"); using var ffprobe = tools.Read("bin/ffprobe.exe");
+        phase?.Invoke("diagnostic-hash-before");
+        await Check(original, envelope.SourceReview.Source, false, ct);
+        await Check(candidate, envelope.Candidate, true, ct);
+        var collected = await CollectPinnedEvidenceAsync(envelope, proof.Core, original, candidate, tools, ffmpeg, ffprobe, ct, phase);
+        var mismatches = HevcUnspecifiedOutputPolicy.Mismatches(proof.Core, envelope.Candidate, collected.Container,
+            collected.Bitstream, collected.VideoPackets, collected.Frames, collected.CopiedPackets);
+        phase?.Invoke("diagnostic-hash-after");
+        await Check(original, envelope.SourceReview.Source, false, ct);
+        await Check(candidate, envelope.Candidate, true, ct);
+        if (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256)
+            throw new IOException("Pinned diagnostic tool digest changed.");
+        return new(DiagnosticAlgorithm, digest, review.SourceProofSha256, proof.Core.Source, review.Candidate,
+            NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256, collected.ProbeSha256, collected.ChapterSha256,
+            collected.Container, collected.Bitstream, collected.VideoPackets, collected.Frames, collected.CopiedPackets, mismatches);
+    }
+
+    // Shared, unmodified native evidence collection; verification still calls
+    // the exact original Match, sample/decode and final hash gates below.
+    sealed record CollectedEvidence(string ProbeSha256, string ChapterSha256, HevcMatroskaColourProof Container,
+        HevcBitstreamProof Bitstream, AvcVideoPacketProof VideoPackets, AvcFrameProof Frames, Rf20StreamProof[] CopiedPackets);
+    private async Task<CollectedEvidence> CollectPinnedEvidenceAsync(HevcUnspecifiedOutputReview review,
+        AvcUnspecifiedSourceProof proof, FileStream original, FileStream candidate, Scope tools,
+        FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
     {
         if (await Hash(ffmpeg, ct) != NativeMediaProcessor.FfmpegSha256 || await Hash(ffprobe, ct) != NativeMediaProcessor.FfprobeSha256)
             throw new IOException("Pinned output verification tools required.");
@@ -357,7 +495,16 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
             await Probe(candidate, Rf20EvidenceSink.Arguments(false), sink, Rf20CandidatePolicy.EvidenceBytes);
             copied = sink.Complete();
         }
-        HevcUnspecifiedOutputPolicy.Match(proof, review.Candidate, container, bits, packets, frames, copied);
+        return new(AvcUnspecifiedProofPolicy.Digest(outputProbe), chapterSha, container, bits, packets, frames, copied);
+    }
+
+    private async Task<HevcUnspecifiedOutputProof> VerifyPinnedCoreAsync(HevcUnspecifiedOutputReview review,
+        AvcUnspecifiedSourceProof proof, string algorithm, FileStream original, FileStream candidate,
+        Scope tools, FileStream ffmpeg, FileStream ffprobe, CancellationToken ct, Action<string>? phase = null)
+    {
+        var collected = await CollectPinnedEvidenceAsync(review, proof, original, candidate, tools, ffmpeg, ffprobe, ct, phase);
+        HevcUnspecifiedOutputPolicy.Match(proof, review.Candidate, collected.Container, collected.Bitstream,
+            collected.VideoPackets, collected.Frames, collected.CopiedPackets);
         phase?.Invoke("verify-decode");
         var decode = await NativeProcess.RunFullTitle(tools.Resolve("bin/ffmpeg.exe"),
             ["-nostdin", "-v", "error", "-xerror", "-max_alloc", "67108864", "-threads", "2", "-protocol_whitelist", "fd",
@@ -373,6 +520,7 @@ public sealed class WindowsHevcUnspecifiedOutputInspector
             throw new IOException("Pinned output verification tool digest changed.");
         return new(algorithm, AvcUnspecifiedProofPolicy.Digest(review), review.SourceProofSha256,
             proof.Source, review.Candidate, NativeMediaProcessor.FfmpegSha256, NativeMediaProcessor.FfprobeSha256,
-            AvcUnspecifiedProofPolicy.Digest(outputProbe), chapterSha, container, bits, packets, frames, copied);
+            collected.ProbeSha256, collected.ChapterSha256, collected.Container, collected.Bitstream,
+            collected.VideoPackets, collected.Frames, collected.CopiedPackets);
     }
 }
