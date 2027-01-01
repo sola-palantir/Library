@@ -58,6 +58,16 @@ public sealed class CandidateProductFixtureTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch.Parent));
     }
     [Fact]
+    public void StateReadRefusalClassificationNeverReturnsExceptionText()
+    {
+        Assert.Equal("terminal-witness-integrity-refused",CandidateQueueFixture.StateRefusalCategory(new InvalidDataException("sensitive path")));
+        Assert.Equal("terminal-witness-io-refused",CandidateQueueFixture.StateRefusalCategory(new IOException("private filename")));
+        Assert.Equal("terminal-operation-timeout",CandidateQueueFixture.StateRefusalCategory(new IOException("Terminal store operation wait exceeded its bounded deadline.")));
+        Assert.Equal("terminal-state-database-refused",CandidateQueueFixture.StateRefusalCategory(new SqliteException("private database",5)));
+        Assert.Equal("candidate-state-refused",CandidateQueueFixture.StateRefusalCategory(new InvalidOperationException("private data")));
+    }
+
+    [Fact]
     public void InventedFixtureUsesDurableAuditedQueueAndNeverReusesState()
     {
         using var scratch=new Scratch();

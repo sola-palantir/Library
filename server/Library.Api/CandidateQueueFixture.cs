@@ -121,15 +121,29 @@ internal sealed class CandidateQueueFixture
         return supplied.Count==1&&supplied[0] is { } value&&value.Length==token.Length&&
             CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(value),System.Text.Encoding.UTF8.GetBytes(token));
     }
+    internal static string StateRefusalCategory(Exception error)=>error switch
+    {
+        IOException io when io.Message=="Terminal store operation wait exceeded its bounded deadline."=>"terminal-operation-timeout",
+        InvalidDataException=>"terminal-witness-integrity-refused",
+        IOException=>"terminal-witness-io-refused",
+        Microsoft.Data.Sqlite.SqliteException=>"terminal-state-database-refused",
+        _=>"candidate-state-refused"
+    };
     internal static void Map(WebApplication app,CandidateQueueFixture? fixture)
     {
         // Explicit 404s (not the SPA fallback) when disabled. No state or
         // mutation endpoint on the default catalog-only instance.
         app.MapGet("/api/native-candidates",(HttpContext context)=>{
             if(fixture is null)return Results.NotFound();
-            if(!Local(context))return Results.StatusCode(403);
+            if(!Local(context))return Results.Json(new{category="local-request-refused"},statusCode:403);
             context.Response.Headers.CacheControl="no-store";
-            return Results.Json(fixture.View(),ExecutionContract.Json);
+            try{return Results.Json(fixture.View(),ExecutionContract.Json);}
+            catch(Exception e) when(e is IOException or InvalidDataException or ArgumentException or InvalidOperationException or JsonException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                // Never expose raw paths, exception messages, plan/receipt JSON
+                // or tokens on a refusal. Do not retry an integrity error.
+                return Results.Json(new{category=StateRefusalCategory(e)},statusCode:409);
+            }
         });
         app.MapPost("/api/native-candidates/{jobId}/start",async (HttpContext context,string jobId)=>{
             if(fixture?.managed is null)return Results.NotFound();

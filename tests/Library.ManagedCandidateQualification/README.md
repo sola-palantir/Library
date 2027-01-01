@@ -65,6 +65,16 @@ retained. If the encode finishes first it fails the cancellation test rather
 than pretending cancellation happened. The successful complete mode similarly
 checks exactly one terminal receipt and released active slot in read-only SQLite. Both modes independently cross-check the external witness marker, generation, state digest and lock instance against the durable SQLite marker. A passing JSON is written only after those read-only checks and host exit; this marker cross-check is not a replacement for the product’s full receipt/witness ledger validation.
 
+If the actual app fails, the runner writes `managed-qualification-failure.json`
+with the first failed phase, last observed durable revision/native phase, bounded
+128-entry HTTP tail (route class, method, numeric status, fixed classification),
+and disposable-host startup/exit classification. The first failure remains
+recorded even if best-effort cleanup later sees another state. Raw API bodies,
+tokens, headers, URLs, private paths, arbitrary error strings and console output
+are not written into diagnostic evidence. An unexpected state read or mutation
+failure still fails qualification; diagnostic recording does not retry or
+reinterpret failed execution as success.
+
 For separate actual-browser qualification, do **not** run that API-driven start
 script first: the one exact launch cannot be reused. Use a newly generated and
 independently approved plan. From the verified package API directory, launch
