@@ -93,6 +93,13 @@ test("actual product API feature gate defaults off", async ({ request }) => {
   expect((await request.get(root)).status()).toBe(404);
   expect(
     (
+      await request.post(`${root}/${"1".repeat(32)}/start`, {
+        data: { expectedRevision: 0, commandSha256: "a".repeat(64) },
+      })
+    ).status(),
+  ).toBe(404);
+  expect(
+    (
       await request.post(`${root}/${"1".repeat(32)}/control`, {
         data: { expectedRevision: 1, action: "pause" },
       })
@@ -136,6 +143,14 @@ test("actual product API qualification enforces exact revisions and refuses unau
     "X-Qualification-Control": baseline.controlToken,
     Origin: apiOrigin,
   };
+  expect(
+    (
+      await request.post(`${apiOrigin}${root}/${gpu.jobId}/start`, {
+        data: { expectedRevision: rev, commandSha256: gpu.commandSha256 },
+        headers: token,
+      })
+    ).status(),
+  ).toBe(404);
   const refused = async (
     data: unknown,
     headers: Record<string, string>,

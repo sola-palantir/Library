@@ -3,6 +3,10 @@ import { Layers3, RefreshCw, ShieldCheck } from "lucide-react";
 import { bytes } from "./types";
 import {
   candidateActions,
+  canStartCandidate,
+  candidateModePresentation,
+  candidateStartKey,
+  candidateStartRequest,
   candidateProfile,
   candidateProgress,
   candidateStatus,
@@ -11,7 +15,7 @@ import {
   parseCandidateQueue,
 } from "./candidateQueue";
 import type {
-  CandidateAction,
+  CandidateRequestAction,
   CandidateJob,
   CandidateMode,
   CandidateQueueView,
@@ -97,16 +101,8 @@ function CandidateEvidence({
         className="candidate-evidence accepted"
         data-testid="completed-evidence"
       >
-        <h4>
-          {mode === "native-evidence"
-            ? "Accepted native staging evidence"
-            : "Invented candidate receipt"}
-        </h4>
-        <p>
-          {mode === "native-evidence"
-            ? "Historical generated candidate-only receipt. This page does not inspect current media bytes. Not archive eligible, not catalog media, and no source replacement or deletion authorized."
-            : "Invented test receipt. This does not establish an actual encode or media verification."}
-        </p>
+        <h4>{candidateModePresentation(mode).receiptTitle}</h4>
+        <p>{candidateModePresentation(mode).receiptNote}</p>
         <Facts
           items={[
             ["Candidate relative path", result.candidate.relativePath],
@@ -186,12 +182,7 @@ function CandidateReview({
       <Facts
         items={[
           ["Profile", candidateProfile(job.profile)],
-          [
-            "Evidence origin",
-            mode === "invented-queue"
-              ? "Invented structural fixture (not native proof)"
-              : "Historical generated native evidence (not fresh media inspection)",
-          ],
+          ["Evidence origin", candidateModePresentation(mode).origin],
           ["Revision", integer(snapshot.state.revision)],
           ["Last contact", utc(snapshot.lastContactUtc)],
           ["Job ID", job.jobId, true],
@@ -267,13 +258,15 @@ function CandidateCard({
   mode,
   controlsEnabled,
   online,
+  startAttempted,
   onControl,
 }: {
   job: CandidateJob;
   mode: CandidateMode;
   controlsEnabled: boolean;
   online: boolean;
-  onControl: (job: CandidateJob, action: CandidateAction) => void;
+  startAttempted: boolean;
+  onControl: (job: CandidateJob, action: CandidateRequestAction) => void;
 }) {
   const { snapshot } = job;
   const status = snapshot.state.status;
@@ -282,7 +275,10 @@ function CandidateCard({
   const progress = candidateProgress(snapshot);
   const [statusText, statusStyle] = candidateStatus(snapshot);
   const labels: Record<string, string> = {
-    queued: "Waiting in queue · no active encoder",
+    queued:
+      mode === "managed-native" && job.launchPending
+        ? "Launch requested · awaiting worker claim"
+        : "Waiting in queue · no active encoder",
     paused: "Paused in queue · no active encoder",
     cancelled: "Cancelled before claim · no active encoder",
     "cancel-requested": "Cancellation requested · stop not confirmed",
@@ -297,7 +293,12 @@ function CandidateCard({
     : active
       ? (progress.label ?? "Claim active · measured progress unavailable")
       : "No measured progress available";
-  const actions = candidateActions(mode, snapshot);
+  const actions = candidateActions(mode, snapshot, job.launchPending);
+  const startAvailable = canStartCandidate(mode, job, startAttempted);
+  const pendingLaunch =
+    mode === "managed-native" &&
+    job.launchPending === true &&
+    (status === "queued" || status === "paused");
   return (
     <article
       className="candidate-card"
@@ -418,9 +419,19 @@ function CandidateCard({
               Historical telemetry · no active progress claim.
             </p>
           )}
-          {actions.length > 0 ? (
+          {startAvailable || actions.length > 0 ? (
             <>
               <div className="candidate-controls">
+                {startAvailable && (
+                  <button
+                    className="primary"
+                    data-action="start"
+                    disabled={!controlsEnabled}
+                    onClick={() => onControl(job, "start")}
+                  >
+                    Start approved candidate
+                  </button>
+                )}
                 {actions.map((action) => (
                   <button
                     key={action}
@@ -448,20 +459,33 @@ function CandidateCard({
               <p className="candidate-note">
                 {active
                   ? "Running work cannot pause or resume. Cancellation requests a stop; it does not confirm one."
-                  : "Queue-only control · does not start an encoder or modify any source."}
+                  : mode === "managed-native"
+                    ? "Launch is separate from queue-only pause, resume and cancel; only the controller's exact approved generated plan can start."
+                    : "Queue-only control · does not start an encoder or modify any source."}
               </p>
             </>
           ) : (
             <p className="candidate-note">
               {mode === "native-evidence"
                 ? "Read-only native evidence. No controls available."
-                : status === "cancel-requested"
-                  ? "Waiting for confirmed disposition · no retry or active pause"
-                  : status === "review-required"
-                    ? "Review required · no automatic retry"
-                    : "No queue controls available for this state."}
+                : pendingLaunch
+                  ? "Launch pending · no duplicate start or queue control until the worker claim is reported."
+                  : status === "cancel-requested"
+                    ? "Waiting for confirmed disposition · no retry or active pause"
+                    : status === "review-required"
+                      ? "Review required · no automatic retry"
+                      : "No queue controls available for this state."}
             </p>
           )}
+          {mode === "managed-native" &&
+            startAttempted &&
+            status === "queued" &&
+            !pendingLaunch && (
+              <p className="candidate-note">
+                Start already requested for this exact command and revision.
+                Review the durable worker state; no automatic retry.
+              </p>
+            )}
         </section>
         <CandidateReview job={job} mode={mode} />
       </div>
@@ -484,6 +508,10 @@ export function CandidateJobs() {
   const alive = useRef(false);
   const generation = useRef(0);
   const controlPending = useRef(false);
+  // A dispatched start is not repeated for the same exact displayed command
+  // and revision, even when the response is lost. The durable one-use launch
+  // disposition still governs after navigation/reload.
+  const attemptedStarts = useRef(new Set<string>());
   const controlRequest = useRef<AbortController | null>(null);
   const inFlight = useRef<{
     controller: AbortController;
@@ -566,7 +594,7 @@ export function CandidateJobs() {
     };
   }, [refresh]);
 
-  async function control(job: CandidateJob, action: CandidateAction) {
+  async function control(job: CandidateJob, action: CandidateRequestAction) {
     if (controlPending.current || !alive.current) return;
     const epoch = generation.current;
     controlPending.current = true;
@@ -581,11 +609,23 @@ export function CandidateJobs() {
       const matching = latest?.jobs.find((row) => row.jobId === job.jobId);
       if (
         !connected.current ||
-        latest?.mode !== "invented-queue" ||
+        !latest ||
+        latest.mode === "native-evidence" ||
         !latest.controlToken ||
         !matching ||
         matching.snapshot.state.revision !== job.snapshot.state.revision ||
-        !candidateActions(latest.mode, matching.snapshot).includes(action)
+        matching.commandSha256 !== job.commandSha256 ||
+        (action === "start"
+          ? !canStartCandidate(
+              latest.mode,
+              matching,
+              attemptedStarts.current.has(candidateStartKey(matching)),
+            )
+          : !candidateActions(
+              latest.mode,
+              matching.snapshot,
+              matching.launchPending,
+            ).includes(action))
       ) {
         outcome = {
           text: "Queue changed or is unavailable. Review current status before requesting control.",
@@ -593,13 +633,15 @@ export function CandidateJobs() {
         };
         return;
       }
+      const starting = action === "start";
+      if (starting) attemptedStarts.current.add(candidateStartKey(job));
       const controller = new AbortController();
       controlRequest.current = controller;
       try {
         const response = await fetch(
           "/api/native-candidates/" +
             encodeURIComponent(job.jobId) +
-            "/control",
+            (starting ? "/start" : "/control"),
           {
             method: "POST",
             cache: "no-store",
@@ -609,10 +651,11 @@ export function CandidateJobs() {
               "Content-Type": "application/json",
               "X-Qualification-Control": latest.controlToken,
             },
-            body: JSON.stringify({
-              expectedRevision: job.snapshot.state.revision,
-              action,
-            }),
+            body: JSON.stringify(
+              starting
+                ? candidateStartRequest(job)
+                : { expectedRevision: job.snapshot.state.revision, action },
+            ),
             signal: AbortSignal.any([
               controller.signal,
               AbortSignal.timeout(15000),
@@ -621,7 +664,11 @@ export function CandidateJobs() {
         );
         if (response.ok)
           outcome = {
-            text: "Queue control request accepted by fixture.",
+            text: starting
+              ? "Start request accepted. Waiting for observed worker state and receipt."
+              : latest.mode === "managed-native"
+                ? "Queue control request accepted by managed qualification."
+                : "Queue control request accepted by fixture.",
             error: false,
           };
         else
@@ -629,14 +676,18 @@ export function CandidateJobs() {
             text:
               response.status === 409
                 ? "Queue state changed before the request was applied. Refreshed current revision; no automatic retry."
-                : "Queue control refused (HTTP " +
+                : (starting
+                    ? "Start request refused (HTTP "
+                    : "Queue control refused (HTTP ") +
                   response.status +
                   "). Refreshed current state.",
             error: true,
           };
       } catch {
         outcome = {
-          text: "Control outcome unknown. Refreshed current state; no automatic retry.",
+          text:
+            (starting ? "Start" : "Control") +
+            " outcome unknown. Refreshed current state; no automatic retry.",
           error: true,
         };
       } finally {
@@ -661,12 +712,16 @@ export function CandidateJobs() {
   }
 
   const mode = view?.mode;
-  const native = mode === "native-evidence";
+  const native = mode === "native-evidence" || mode === "managed-native";
+  const modeView = candidateModePresentation(mode);
   const jobs = view?.jobs ?? [];
   const count = (statuses: string[]) =>
     jobs.filter((job) => statuses.includes(job.snapshot.state.status)).length;
   const controlsEnabled =
-    online && !busy && mode === "invented-queue" && !!view?.controlToken;
+    online &&
+    !busy &&
+    (mode === "invented-queue" || mode === "managed-native") &&
+    !!view?.controlToken;
   return (
     <section
       className="candidate-workspace"
@@ -679,11 +734,7 @@ export function CandidateJobs() {
             data-testid="candidate-mode"
             className={"candidate-mode " + (native ? "native" : "")}
           >
-            {native
-              ? "Native evidence · read-only"
-              : mode
-                ? "Invented queue"
-                : "Loading"}
+            {modeView.badge}
           </span>
           <span className="candidate-connection" role="status">
             {online
@@ -704,18 +755,10 @@ export function CandidateJobs() {
       <div className={"candidate-notice " + (native ? "native" : "")}>
         <ShieldCheck size={20} aria-hidden="true" />
         <div>
-          <strong>
-            {native
-              ? "Read-only native qualification evidence"
-              : mode
-                ? "Invented queue simulation"
-                : "Isolated qualification only"}
-          </strong>
+          <strong>{modeView.title}</strong>
           <p>
             {view?.label ? view.label + ". " : ""}
-            {native
-              ? "Historical generated staging-only receipt evidence; this page does not inspect current media bytes. No real encode can be launched, and no source, catalog, or archive action is authorized."
-              : "Simulated progress and queue controls only. No real encode, source changes, catalog import, or archive authorization."}
+            {modeView.notice}
           </p>
         </div>
       </div>
@@ -738,7 +781,7 @@ export function CandidateJobs() {
             [count(["review-required"]), "Review required"],
             [
               jobs.filter((job) => completedCandidate(job.snapshot)).length,
-              native ? "Candidate receipts accepted" : "Invented receipts",
+              modeView.receiptCount,
             ],
           ].map(([n, label]) => (
             <div key={label}>
@@ -764,6 +807,7 @@ export function CandidateJobs() {
             mode={mode!}
             controlsEnabled={controlsEnabled}
             online={online}
+            startAttempted={attemptedStarts.current.has(candidateStartKey(job))}
             onControl={(row, action) => void control(row, action)}
           />
         ))}

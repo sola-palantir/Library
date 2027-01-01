@@ -1,0 +1,44 @@
+name: Package disposable managed candidate qualification
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: library-managed-candidate-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package-disposable-win-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - name: Parse generated-only qualification runner (no execution)
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tests/Library.ManagedCandidateQualification/qualify-managed-app.ps1'), [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -ne 0) { throw "Managed qualification script syntax refused." }
+      - name: Package exact tracked app and invented-only preparer (no native execution)
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 tests/Library.ManagedCandidateQualification/package.py --expected-commit "$EXPECTED_COMMIT" --output "$RUNNER_TEMP/managed-candidate-qualification-package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: managed-candidate-disposable-win-x64
+          path: ${{ runner.temp }}/managed-candidate-qualification-package/*
+          if-no-files-found: error
+          retention-days: 7

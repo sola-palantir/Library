@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   candidateActions,
+  canStartCandidate,
+  candidateModePresentation,
+  candidateStartKey,
+  candidateStartRequest,
   candidateProgress,
   candidateStatus,
   completedCandidate,
@@ -250,5 +254,129 @@ test("candidate view rejects mismatched immutable command and unsafe response en
         },
       }),
     ),
+  );
+});
+
+test("managed queue controls allow request-cancel only when active, and refuse pending launch races", () => {
+  assert.deepEqual(candidateActions("managed-native", state("queued")), [
+    "pause",
+    "cancel",
+  ]);
+  assert.deepEqual(candidateActions("managed-native", state("paused")), [
+    "resume",
+    "cancel",
+  ]);
+  assert.deepEqual(candidateActions("managed-native", state("running")), [
+    "cancel",
+  ]);
+  assert.deepEqual(
+    candidateActions("managed-native", state("queued"), true),
+    [],
+  );
+  assert.deepEqual(
+    candidateActions("managed-native", state("paused"), true),
+    [],
+  );
+  assert.deepEqual(candidateActions("managed-native", state("running"), true), [
+    "cancel",
+  ]);
+  for (const status of [
+    "candidate-completed",
+    "cancel-requested",
+    "review-required",
+    "cancelled",
+  ])
+    assert.deepEqual(candidateActions("managed-native", state(status)), []);
+});
+
+test("only the exact preapproved managed queued command can start, once per observed revision", () => {
+  const job = {
+    ...fixture().jobs[0],
+    launchAllowed: true,
+    launchPending: false,
+  };
+  assert.equal(canStartCandidate("managed-native", job), true);
+  assert.equal(canStartCandidate("invented-queue", job), false);
+  assert.equal(canStartCandidate("native-evidence", job), false);
+  for (const invalid of [
+    { ...job, launchAllowed: false },
+    { ...job, launchAllowed: undefined },
+    { ...job, launchPending: true },
+    { ...job, launchPending: undefined },
+    { ...job, commandSha256: "c".repeat(64) },
+    { ...job, snapshot: state("running") },
+    { ...job, snapshot: state("paused") },
+    { ...job, snapshot: state("candidate-completed") },
+  ])
+    assert.equal(canStartCandidate("managed-native", invalid), false);
+  const attempted = new Set<string>();
+  attempted.add(candidateStartKey(job));
+  assert.equal(
+    canStartCandidate(
+      "managed-native",
+      job,
+      attempted.has(candidateStartKey(job)),
+    ),
+    false,
+  );
+  assert.deepEqual(candidateStartRequest(job), {
+    expectedRevision: 1,
+    commandSha256: hash,
+  });
+  assert.deepEqual(Object.keys(candidateStartRequest(job)).sort(), [
+    "commandSha256",
+    "expectedRevision",
+  ]);
+  const later = {
+    ...job,
+    snapshot: {
+      ...job.snapshot,
+      state: { ...job.snapshot.state, revision: 2 },
+    },
+  };
+  assert.notEqual(candidateStartKey(later), candidateStartKey(job));
+  assert.equal(
+    canStartCandidate(
+      "managed-native",
+      later,
+      attempted.has(candidateStartKey(later)),
+    ),
+    true,
+  );
+});
+
+test("managed view requires valid control envelope and mode-specific honest labels", () => {
+  const old = fixture();
+  const job = { ...old.jobs[0], launchAllowed: true, launchPending: false };
+  const managed = { ...old, mode: "managed-native", jobs: [job] };
+  assert.deepEqual(parseCandidateQueue(managed), managed);
+  assert.throws(() => parseCandidateQueue({ ...managed, controlToken: null }));
+  assert.throws(() =>
+    parseCandidateQueue({
+      ...managed,
+      jobs: [{ ...job, launchPending: "false" }],
+    }),
+  );
+  assert.throws(() => parseCandidateQueue({ ...old, jobs: [job] }));
+  assert.throws(() =>
+    parseCandidateQueue({
+      ...managed,
+      mode: "native-evidence",
+      controlToken: null,
+    }),
+  );
+  const mode = candidateModePresentation("managed-native");
+  assert.match(mode.badge, /managed native/i);
+  assert.match(mode.notice, /exact preapproved generated candidate plan/i);
+  assert.match(mode.notice, /no production encoding/i);
+  assert.match(mode.receiptNote, /not archive eligible/i);
+  assert.doesNotMatch(Object.values(mode).join(" "), /invented|simulated/i);
+  assert.match(
+    candidateModePresentation("invented-queue").notice,
+    /simulated/i,
+  );
+  assert.match(
+    candidateModePresentation("native-evidence").badge,
+    /read-only/i,
   );
 });

@@ -1,0 +1,112 @@
+# Disposable managed native candidate qualification (invented-only)
+
+This artifact is **not** a production release or installer. It contains the actual
+React app and API plus private self-contained Manager, Companion and inventoried
+native preparation console. No FFmpeg binaries, customer media or catalog are
+included. Package build never launches Windows or processes media.
+
+## Verify and prepare
+
+Use an explicitly approved disposable package and check its ZIP SHA-256 against
+the independently delivered `.sha256`. Extract to a new local NTFS directory.
+Inspect the `manifest.json` commit/tree, then verify **every** listed file's
+SHA-256 and byte count before launching any executable. Refuse missing, extra,
+modified, or reparse-point files; do not install or use a current Library folder.
+
+From Windows PowerShell, after verification, set `$package` to the canonical
+extracted directory and `$tools` to the separately approved pinned native tools
+root. Use a dedicated new scratch sibling with at least 51 GiB free; neither it
+nor the tools root may overlap the package. Generate only the invented test
+fixture:
+
+```powershell
+$parent = Join-Path $env:USERPROFILE ('library-candidate-managed-qualification-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $parent -ErrorAction Stop | Out-Null
+& "$package\prep\NativeReceiptQualification.exe" --prepare-managed-app $parent $tools "$package\manager\Library.Manager.exe" "$package\companion\Library.Companion.exe" CPU
+if ($LASTEXITCODE -ne 0) { throw 'Invented-only preparation refused' }
+```
+
+Use `GPU` only for the separately approved CQ24 qualification. The preparer
+creates a 48-frame invented dynamic-PPS AVC source with silent PCM/SRT, verifies
+its whole-title source proof, writes a canonical `managed-candidate-plan.json`
+with exact pinned invocation/command/executable digests, and prints its raw
+SHA-256. It does **not** approve a plan, create any candidate queue, launch a
+worker, encode or publish. Review and independently approve that exact plan
+hash before launching the application. Do not substitute paths or an existing
+fixture if preparation fails.
+
+## Run the independently approved exact plan
+
+`qualify-managed-app.ps1` requires the exact approved plan SHA-256 as a mandatory
+argument; it does not implicitly approve its own preparation output. It verifies
+package files and plan identity, starts only the disposable API, sends actual
+strict-refusal and revision-bound start requests, waits for native candidate-only
+terminal evidence and checks original source and staged output bytes. It refuses
+duplicate launches and checks that the exact packaged Manager and Companion
+children were actually observed by exact package path/PID and exited with the expected reported Manager exit code before stopping the disposable API host. Any unresolved
+worker/process state is retained for review, never retried automatically.
+Evidence directory must be new and outside both package and fixture:
+
+```powershell
+$approved = '<independently approved exact SHA256>'
+$evidence = Join-Path $env:USERPROFILE ('library-managed-qualification-evidence-' + [Guid]::NewGuid().ToString('N'))
+& "$package\qualify-managed-app.ps1" -Package $package -Parent $parent -ApprovedPlanSha256 $approved -EvidenceDirectory $evidence -Port 5097
+```
+
+For an independent cancellation qualification, first generate and review a
+**different, fresh** prepared parent. Use the exact new approved digest and
+another new evidence directory, add `-Disposition cancel` to the same runner
+command, and preferably choose CPU for time to observe actual progress. The
+runner waits for first real native progress, submits revision-bound cancellation,
+requires `review-required` with `cancelled-unconfirmed`, checks no terminal
+receipt and every original source file, then separately queries the read-only
+durable queue to confirm the active slot and permanent source reservations are
+retained. If the encode finishes first it fails the cancellation test rather
+than pretending cancellation happened. The successful complete mode similarly
+checks exactly one terminal receipt and released active slot in read-only SQLite. Both modes independently cross-check the external witness marker, generation, state digest and lock instance against the durable SQLite marker. A passing JSON is written only after those read-only checks and host exit; this marker cross-check is not a replacement for the product’s full receipt/witness ledger validation.
+
+For separate actual-browser qualification, do **not** run that API-driven start
+script first: the one exact launch cannot be reused. Use a newly generated and
+independently approved plan. From the verified package API directory, launch
+only the actual loopback app with explicitly scoped environment variables (use
+an isolated child PowerShell, no ambient `LIBRARY_CONFIG` or live settings):
+
+```powershell
+$env:ASPNETCORE_ENVIRONMENT = 'CandidateQualification'
+$env:Library__CandidateQueueFixture = 'true'
+$env:Library__ExecutionBackend = 'windows-worker'
+$env:Library__DataPath = Join-Path $parent 'catalog'
+$env:Library__CandidateManagedPlanPath = Join-Path $parent 'managed-candidate-plan.json'
+$env:Library__CandidateManagedPlanSha256 = $approved
+$env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $evidence 'private-bundle-cache'
+Set-Location -LiteralPath "$package\api"
+& .\Library.Api.exe --urls http://127.0.0.1:5097
+```
+
+Open `http://127.0.0.1:5097` and select **Candidate jobs**, confirm the exact
+approved generated job, then **Start approved candidate**. The API owns the
+Manager relay; never launch Manager or Companion directly. Observe actual native
+progress and candidate-only completion, with archive/executable flags false.
+Stop the isolated host from its own console after its children have exited.
+The app package contains `api/wwwroot` with the actual production-built React
+assets. No Docker, Plex, production mounts, installation, auto-update or system
+runtime changes are part of this qualification. Manager/Companion are separately
+pinned single-file self-contained bundles; their private native extraction stays
+in the explicitly assigned generated evidence directory.
+
+## Reproducible packaging (Linux cloud/CI)
+
+The package workflow is packaging-only. Run from a committed source checkout
+with pinned .NET SDK 10.0.401 and Node 24:
+
+```bash
+python3 tests/Library.ManagedCandidateQualification/package.py \
+  --expected-commit "$(git rev-parse HEAD)" \
+  --expected-tree "$(git rev-parse 'HEAD^{tree}')" \
+  --output /tmp/managed-candidate-qualification-package
+```
+
+The script builds from a disposable `git archive` of exactly that commit; no
+untracked sources or local binaries enter the package. It checks self-contained
+private runtime dependencies, verifies every ZIP payload byte against the
+manifest, and refuses to overwrite a prior artifact. No native run is implied.

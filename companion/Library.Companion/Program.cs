@@ -6,6 +6,8 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if(args.Length>0&&args[0]=="candidate-worker")
+            return ManagedCandidateWorkerEntry.RunAsync(args).GetAwaiter().GetResult();
         try
         {
             if (args.SequenceEqual(new[] { "--version" })) { Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return 0; }
