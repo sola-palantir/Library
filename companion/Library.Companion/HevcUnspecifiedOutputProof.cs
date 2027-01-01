@@ -274,7 +274,7 @@ public record HevcReviewedPpsDiagnosticEvidence(string Algorithm, string ReviewS
 
 // Isolated read-only verification. No encoding, approval of candidate creation,
 // staging publication, worker command, file writes, catalog or transport integration.
-public sealed class WindowsHevcUnspecifiedOutputInspector
+public sealed partial class WindowsHevcUnspecifiedOutputInspector
 {
     readonly WindowsWorkerConfiguration configuration;
     readonly string toolsRoot;
