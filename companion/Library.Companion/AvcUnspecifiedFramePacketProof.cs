@@ -14,7 +14,7 @@ public record AvcVideoPacketProof(long Count, long Bytes, string Sha256, string 
 // remain unspecified. This is not a generic relaxation of RF20 validation.
 internal sealed class AvcUnspecifiedFramePacketProof : Stream
 {
-    readonly bool frames;
+    readonly bool frames, requireExplicitLimited;
     readonly int index, width, height;
     readonly string sar;
     readonly byte[] line = new byte[8192];
@@ -29,9 +29,9 @@ internal sealed class AvcUnspecifiedFramePacketProof : Stream
     static readonly string[] ColourFields = ["color_range", "color_space", "color_primaries", "color_transfer"];
     static readonly string[] PacketFields = ["stream_index", "pts_time", "dts_time", "duration_time", "size", "data_hash"];
 
-    internal AvcUnspecifiedFramePacketProof(bool frames, int index, int width, int height, string sar)
+    internal AvcUnspecifiedFramePacketProof(bool frames, int index, int width, int height, string sar, bool requireExplicitLimited = false)
     {
-        this.frames = frames; this.index = index; this.width = width; this.height = height; this.sar = sar;
+        this.frames = frames; this.requireExplicitLimited = requireExplicitLimited; this.index = index; this.width = width; this.height = height; this.sar = sar;
         if (index < 0 || width is < 16 or > 1920 || height is < 16 or > 1080 || !AvcUnspecifiedProofPolicy.ValidSar(sar))
             throw new ArgumentException("Known bounded AVC frame format required.");
     }
@@ -57,7 +57,7 @@ internal sealed class AvcUnspecifiedFramePacketProof : Stream
             // The independent whole-Annex-B parser validates actual SEI bytes.
             // FFprobe can describe its already validated x264 signature as this
             // generic side-data field; every other side-data type is refused.
-            if (frames && (key == "side_data_type" || key.EndsWith(":side_data_type", StringComparison.Ordinal)) &&
+            if (frames && !requireExplicitLimited && (key == "side_data_type" || key.EndsWith(":side_data_type", StringComparison.Ordinal)) &&
                 value is "H.26[45] User Data Unregistered SEI message" or "H.264 User Data Unregistered SEI message")
                 continue;
             if (!fields.TryAdd(key, value)) throw new IOException("Duplicate AVC proof field.");
@@ -73,7 +73,7 @@ internal sealed class AvcUnspecifiedFramePacketProof : Stream
                 fields["pix_fmt"] != "yuv420p" || fields["sample_aspect_ratio"] != sar || fields["interlaced_frame"] != "0")
                 throw new IOException("Unqualified decoded AVC frame or timeline.");
             string Colour(string key) => fields.TryGetValue(key, out var value) ? value : "";
-            if (!AvcUnspecifiedProofPolicy.LimitedOrUnspecified(Colour("color_range")) ||
+            if (!(requireExplicitLimited ? Colour("color_range") == "tv" : AvcUnspecifiedProofPolicy.LimitedOrUnspecified(Colour("color_range"))) ||
                 ColourFields.Skip(1).Any(f => !AvcUnspecifiedProofPolicy.Unspecified(Colour(f))))
                 throw new IOException("Decoded frame conflicts with proven AVC unspecified colour.");
             prior = time;

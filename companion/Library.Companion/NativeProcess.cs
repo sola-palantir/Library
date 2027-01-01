@@ -120,6 +120,21 @@ internal static class NativeProcess
             exactSourceBytes, caller, null, true, null, null, null, true);
     }
 
+    // Offline HEVC output proof only, fixed MP4-to-Annex-B stream-copy command.
+    internal static Task<NativeProcessEvidence> RunHevcUnspecifiedProof(string pinnedFfmpeg, FileStream source,
+        HevcUnspecifiedColourScanner scanner, long exactSourceBytes, CancellationToken caller)
+    {
+        if (!source.CanSeek || exactSourceBytes <= 0 || exactSourceBytes > Rf20CandidatePolicy.MaximumSourceBytes ||
+            source.Length != exactSourceBytes)
+            throw new ArgumentException("Exact bounded pinned HEVC output required.");
+        string[] args = ["-nostdin", "-v", "error", "-xerror", "-max_alloc", "67108864",
+            "-protocol_whitelist", "fd", "-format_whitelist", "matroska,webm", "-i", "fd:",
+            "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc",
+            "-protocol_whitelist", "pipe", "pipe:1"];
+        return RunCore(pinnedFfmpeg, args, source, scanner, NativeProcessLimits.FullTitle,
+            exactSourceBytes, caller, null, true, null, null, null, true);
+    }
+
     static async Task<NativeProcessEvidence> RunCore(string executable, string[] arguments, FileStream? input, Stream output,
         NativeProcessLimits limits, long outputLimit, CancellationToken caller, Action<uint>? started,
         bool fullTitle, FileStream? seekablePartial, Action<long>? progress, Action<EncoderTelemetry>? encodingProgress, bool avcProof)
@@ -133,8 +148,8 @@ internal static class NativeProcess
         else limits.Validate();
         caller.ThrowIfCancellationRequested();
         if (avcProof && (!fullTitle || input == null || seekablePartial != null ||
-            encodingProgress != null || output is not AvcUnspecifiedColourScanner))
-            throw new ArgumentException("Expanded streaming bound belongs only to the offline AVC proof parser.");
+            encodingProgress != null || output is not (AvcUnspecifiedColourScanner or HevcUnspecifiedColourScanner)))
+            throw new ArgumentException("Expanded streaming bound belongs only to the offline AVC/HEVC proof parsers.");
         var maxOutput = fullTitle ? seekablePartial == null && !avcProof ? 1L << 30 : 100L << 30 : 268435456L;
         if (!Path.IsPathFullyQualified(executable) || outputLimit <= 0 || outputLimit > maxOutput || arguments.Length > 512) throw new ArgumentException("Explicit executable and bounded output required.");
         if (encodingProgress != null && (!fullTitle || seekablePartial == null)) throw new ArgumentException("Encoder telemetry requires protected seekable output.");
