@@ -39,8 +39,38 @@ public static class AvcReviewedPpsProofHarness
         finally { if (!process.HasExited) { process.Kill(true); process.WaitForExit(5000); } }
     }
 
-    public static string Run(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot).GetAwaiter().GetResult();
-    static async Task<string> RunAsync(string testParent, string toolsRoot)
+    // Invented fixture only: parse local generated Annex-B parameter sets,
+    // requiring all instances of each requested type to be byte-identical.
+    static byte[] ParameterSet(string path, int type)
+    {
+        byte[] data = File.ReadAllBytes(path);
+        Require(data.LongLength is > 0 and < Cap / 2, "Invented elementary segment exceeds cap.");
+        byte[]? result = null;
+        int start = -1, zeros = 0;
+        void End(int end)
+        {
+            if (start < 0 || end <= start || (data[start] & 31) != type) return;
+            var raw = data.AsSpan(start, end - start);
+            Require(raw.Length <= 65535 && raw.Length >= 2, "Invented reviewed parameter set length invalid.");
+            if (result == null) result = raw.ToArray();
+            else Require(raw.SequenceEqual(result), "Invented parameter set changed inside segment.");
+        }
+        for (int i = 0; i < data.Length; i++)
+        {
+            byte b = data[i];
+            if (b == 0) { zeros++; continue; }
+            if (b == 1 && zeros >= 2) { End(i - zeros); start = i + 1; }
+            zeros = 0;
+        }
+        End(data.Length - zeros);
+        return result ?? throw new IOException("Missing invented parameter set.");
+    }
+    static byte[] AvcConfigTail(byte[] sps, byte[] pps) =>
+        [(byte)(sps.Length >> 8), (byte)sps.Length, .. sps, 1, (byte)(pps.Length >> 8), (byte)pps.Length, .. pps];
+
+    public static string Run(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot, false).GetAwaiter().GetResult();
+    public static string RunInitialVariant(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot, true).GetAwaiter().GetResult();
+    static async Task<string> RunAsync(string testParent, string toolsRoot, bool initialVariant)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException();
         testParent = Path.GetFullPath(testParent); toolsRoot = Path.GetFullPath(toolsRoot);
@@ -73,7 +103,9 @@ public static class AvcReviewedPpsProofHarness
                     "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=1",
                     "-c:v", "libx264", "-preset", "fast", "-tune", "zerolatency", "-crf", "18", "-threads:v", "1", "-pix_fmt", "yuv420p",
                     "-vf", "setparams=field_mode=prog:range=unspecified:color_primaries=unknown:color_trc=unknown:colorspace=unknown",
-                    "-x264-params", $"threads=1:weightp={n}:bframes=0:keyint=24:min-keyint=24:scenecut=0:repeat-headers=1:aud=1:sliced-threads=0",
+                    "-x264-params", initialVariant ?
+                        $"threads=1:weightp={n}:bframes=0:keyint=12:min-keyint=12:scenecut=0:repeat-headers=1:aud=1:sliced-threads=0:slices=4:nal-hrd=vbr:vbv-maxrate=30000:vbv-bufsize=30000:pic-struct=1:intra-refresh=1" :
+                        $"threads=1:weightp={n}:bframes=0:keyint=24:min-keyint=24:scenecut=0:repeat-headers=1:aud=1:sliced-threads=0",
                     "-f", "h264", "-fs", Cap.ToString(System.Globalization.CultureInfo.InvariantCulture), "-n", paths[n]], ct);
                 Require(new FileInfo(paths[n]).Length is >0 and < Cap / 2, "Invented AVC segment exceeds cap.");
                 hashes.Add(paths[n], Hash(paths[n]));
@@ -132,10 +164,53 @@ public static class AvcReviewedPpsProofHarness
                 proof.Core.Source == identity && proof.Core.Frames.Count == 48 && proof.Core.VideoPackets.Count == 48 &&
                 proof.Core.Container.VideoBlockCount == 48 && proof.Core.Bitstream.Pictures == 48 &&
                 proof.ContainerPps == proof.AnnexBPps && proof.ContainerPps.VariantCount == 2 &&
-                proof.ContainerPps.Transitions == 1 && proof.ContainerPps.VclNals == 48 &&
+                proof.ContainerPps.Transitions == 1 && proof.ContainerPps.VclNals == (initialVariant ? 192 : 48) &&
                 proof.Core.CopiedPackets.Length == 2 && !proof.Executable && !proof.ArchiveEligible,
                 "Invented v2 proof did not independently establish both PPS states and exact active configuration sequence.");
-            checks.Add("48 matching frames/packets/pictures/Blocks; two validated PPS variants; one transition; 48 matching active PPS slice states");
+            checks.Add(initialVariant ?
+                "48 matching frames/packets/pictures/Blocks; two validated PPS variants; one transition; 192 matching active PPS slice states (four per picture)" :
+                "48 matching frames/packets/pictures/Blocks; two validated PPS variants; one transition; 48 matching active PPS slice states");
+            AvcReviewedPpsSourceProof? shiftedProof = null;
+            if (initialVariant)
+            {
+                // Second invented copy: the avcC header now declares the *second*
+                // segment's legal PPS as baseline. First in-band PPS remains the
+                // first segment's real weighted-prediction variant, before its
+                // first VCL. Replace only the unique exact bounded header tuple,
+                // never touching coded packets or the original invented fixture.
+                byte[] sps0 = ParameterSet(paths[0], 7), sps1 = ParameterSet(paths[1], 7);
+                byte[] pps0 = ParameterSet(paths[0], 8), pps1 = ParameterSet(paths[1], 8);
+                Require(sps0.AsSpan().SequenceEqual(sps1) && pps0.Length == pps1.Length && !pps0.AsSpan().SequenceEqual(pps1),
+                    "Invented fixture needs identical SPS and distinct same-size legal PPS variants.");
+                byte[] oldTail = AvcConfigTail(sps0, pps0), newTail = AvcConfigTail(sps1, pps1);
+                var configAt = bytes.AsSpan().IndexOf(oldTail);
+                Require(configAt >= 0 && configAt < 65536 && bytes.AsSpan(configAt + oldTail.Length).IndexOf(oldTail) < 0,
+                    "Invented avcC tuple must be unique and in bounded header.");
+                newTail.CopyTo(bytes, configAt);
+                var shifted = Path.Combine(source, "invented-initial-variant.mkv");
+                using (var copy = new FileStream(shifted, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                { await copy.WriteAsync(bytes, ct); copy.Flush(true); }
+                hashes.Add(shifted, Hash(shifted));
+                var shiftedIdentity = await new WindowsMediaWorker(configuration).InspectAsync("source", "invented-initial-variant.mkv", ct);
+                var shiftedReview = review with { Source = shiftedIdentity };
+                var shiftedV2Review = v2Review with { Review = shiftedReview };
+                await Refused(() => inspector.InspectAsync(shiftedReview, ct), "v1 refuses initial in-band PPS variant");
+                shiftedProof = await inspector.InspectReviewedPpsAsync(shiftedV2Review, Approve(shiftedV2Review), ct);
+                string baseline0 = Convert.ToHexStringLower(SHA256.HashData(pps0)), baseline1 = Convert.ToHexStringLower(SHA256.HashData(pps1));
+                Require(proof.ContainerPps.BaselinePpsSha256 == baseline0 && shiftedProof.ContainerPps.BaselinePpsSha256 == baseline1 &&
+                    shiftedProof.Core.Container.PpsSha256 == baseline1 && shiftedProof.Core.Bitstream.PpsSha256 == baseline1 &&
+                    shiftedProof.ContainerPps == shiftedProof.AnnexBPps && shiftedProof.ContainerPps.VariantCount == 2 &&
+                    shiftedProof.ContainerPps.Transitions == 2 && shiftedProof.ContainerPps.VclNals == 192 &&
+                    shiftedProof.ContainerPps.VariantSetSha256 == proof.ContainerPps.VariantSetSha256 &&
+                    shiftedProof.ContainerPps.ActivePpsSequenceSha256 == proof.ContainerPps.ActivePpsSequenceSha256 &&
+                    shiftedProof.ContainerPps.TransitionSha256 != proof.ContainerPps.TransitionSha256 &&
+                    shiftedProof.Core.Container.VideoPayloadSha256 == proof.Core.Container.VideoPayloadSha256 &&
+                    shiftedProof.Core.Bitstream.NonConfigNalSha256 == proof.Core.Bitstream.NonConfigNalSha256 &&
+                    shiftedProof.Core.VideoPackets == proof.Core.VideoPackets && shiftedProof.Core.Frames == proof.Core.Frames &&
+                    shiftedProof.Core.CopiedPackets.SequenceEqual(proof.Core.CopiedPackets),
+                    "Initial variant must keep exact independent PPS state, raw payload, timeline and copied packet evidence.");
+                checks.Add("initial in-band PPS differs legally from exact header baseline; two transitions, 192 active VCL states, unchanged raw packet and frame timeline evidence");
+            }
             var v1Plan = new AvcUnspecifiedCandidateRequest(review, Digest(proof.Core), "protected-proof-bound-avc-unspecified-rf20-preview-v1",
                 Guid.NewGuid().ToString("N"), "stage", true);
             await Refused(() => inspector.PrepareCandidateAsync(v1Plan, new HashSet<string> { Digest(v1Plan) }, ct), "v2 evidence cannot activate v1 candidate plan");
@@ -143,7 +218,10 @@ public static class AvcReviewedPpsProofHarness
                 "Invented files changed or v2 proof created stage output.");
             checks.Add("all invented source bytes unchanged; staging empty");
             var result = Path.Combine(home, "evidence.json");
-            Write(result, ExecutionContract.Serialize(new { passed = true, sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree,
+            if (initialVariant)
+                Write(result, ExecutionContract.Serialize(new { passed = true, sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree,
+                    syntheticOnly = true, candidateExecution = false, archiveEligible = false, checks, proof, shiftedProof }));
+            else Write(result, ExecutionContract.Serialize(new { passed = true, sourceCommit = QualificationProvenance.Commit, tree = QualificationProvenance.Tree,
                 syntheticOnly = true, candidateExecution = false, archiveEligible = false, checks, proof }));
             Console.WriteLine("PASS invented reviewed-PPS source v2 proof: " + result); return result;
         }
