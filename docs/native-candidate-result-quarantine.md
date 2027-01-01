@@ -1,6 +1,6 @@
 # Native candidate result proposals and reconciliation boundary (inactive)
 
-This milestone intentionally **cannot admit a successful candidate result**.
+The ordinary quarantine flow intentionally **cannot admit a successful candidate result**. The later isolated, explicitly administered [terminal qualification](native-candidate-terminal-qualification.md) is separate and not registered in the application.
 The existing local Windows candidate worker performs whole-file proof and full
 decode before staged publication and persists exact intent, validated and
 completed journal records. However, the application does not yet have an
@@ -50,7 +50,7 @@ or actual native process termination.
 
 ## Durable quarantine, never completion
 
-The inactive separate SQLite queue schema advances to **v2**: new immutable
+The original inactive separate SQLite queue schema advanced to **v2**: new immutable
 `quarantined_results` table, globally unique proposal ID/digest and one row per
 original job. Existing catalog and manager schema/protocol are unchanged.
 There is no implicit migration or adoption of v1 state: earlier schema was

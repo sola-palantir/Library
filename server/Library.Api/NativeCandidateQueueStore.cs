@@ -17,19 +17,20 @@ public sealed record NativeCandidateQuarantinedResult(NativeCandidateResultPropo
 public record NativeCandidateQueueSnapshot(NativeCandidateQueueState State,
     NativeCandidateClaimReceipt? Claim = null, NativeCandidateProgress? Progress = null,
     DateTimeOffset? LastContactUtc = null, string? ReviewReason = null,
-    NativeCandidateQuarantinedResult? QuarantinedResult = null);
+    NativeCandidateQuarantinedResult? QuarantinedResult = null,
+    NativeCandidateCompletedEvidence? CompletedCandidate = null);
 
-public sealed class NativeCandidateQueueStore
+public sealed partial class NativeCandidateQueueStore
 {
     private const int ApplicationId = 0x4c435131; // LCQ1, not a catalog DB
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     public const int MaximumAdmissions = 256;
     private static readonly TimeSpan MaximumProposalContactGap = TimeSpan.FromMinutes(5);
     private readonly string path;
     public string InstanceId { get; }
     private const string SchemaSql = """
             PRAGMA application_id=1279480113;
-            PRAGMA user_version=2;
+            PRAGMA user_version=3;
             CREATE TABLE queue_identity (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), instance_id TEXT UNIQUE NOT NULL
             );
@@ -42,7 +43,7 @@ public sealed class NativeCandidateQueueStore
                 grant_id TEXT NOT NULL REFERENCES grants(id),
                 command_json TEXT NOT NULL, capability_json TEXT NOT NULL, approval_json TEXT NOT NULL,
                 approval_revoked INTEGER NOT NULL DEFAULT 0 CHECK(approval_revoked IN (0,1)),
-                status TEXT NOT NULL CHECK(status IN ('queued','paused','running','cancel-requested','cancelled','review-required')),
+                status TEXT NOT NULL CHECK(status IN ('queued','paused','running','cancel-requested','cancelled','review-required','candidate-completed')),
                 revision INTEGER NOT NULL CHECK(revision>=0), snapshot_json TEXT NOT NULL,
                 stage_key TEXT UNIQUE NOT NULL
             );
@@ -59,6 +60,39 @@ public sealed class NativeCandidateQueueStore
                 proposal_sha256 TEXT UNIQUE NOT NULL,
                 quarantine_json TEXT NOT NULL
             );
+            CREATE TABLE terminal_state (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                generation INTEGER NOT NULL CHECK(generation>=0),
+                state_sha256 TEXT NOT NULL
+            );
+            CREATE TABLE terminal_pairings (
+                id TEXT PRIMARY KEY NOT NULL,
+                worker_id TEXT UNIQUE NOT NULL,
+                pairing_sha256 TEXT UNIQUE NOT NULL,
+                pairing_json TEXT NOT NULL
+            );
+            CREATE TABLE terminal_authorizations (
+                job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id),
+                pairing_id TEXT NOT NULL REFERENCES terminal_pairings(id),
+                authorization_sha256 TEXT UNIQUE NOT NULL,
+                authorization_json TEXT NOT NULL
+            );
+            CREATE TABLE terminal_challenges (
+                session_id TEXT PRIMARY KEY NOT NULL,
+                job_id TEXT UNIQUE NOT NULL REFERENCES jobs(id),
+                pairing_id TEXT NOT NULL REFERENCES terminal_pairings(id),
+                challenge_sha256 TEXT UNIQUE NOT NULL,
+                challenge_json TEXT NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1))
+            );
+            CREATE TABLE terminal_receipts (
+                job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id),
+                session_id TEXT UNIQUE NOT NULL REFERENCES terminal_challenges(session_id),
+                signed_sha256 TEXT UNIQUE NOT NULL,
+                receipt_json TEXT NOT NULL,
+                accepted_utc TEXT NOT NULL
+            );
             """;
     private static readonly Lazy<string> ExpectedSchema = new(BuildExpectedSchema);
 
@@ -67,8 +101,8 @@ public sealed class NativeCandidateQueueStore
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 32
     };
-    private NativeCandidateQueueStore(string path, string expectedInstanceId) =>
-        (this.path, InstanceId) = (path, expectedInstanceId);
+    private NativeCandidateQueueStore(string path, string expectedInstanceId, string? witnessPath=null) =>
+        (this.path, InstanceId, this.witnessPath) = (path, expectedInstanceId, witnessPath);
 
     // Explicit creation only. Never overwrite an existing file, silently create
     // on open, migrate a catalog DB, or adopt an unknown schema.
@@ -80,6 +114,7 @@ public sealed class NativeCandidateQueueStore
         using var tx = db.BeginTransaction(deferred: false);
         Execute(db, tx, SchemaSql);
         Execute(db, tx, "INSERT INTO queue_identity(singleton,instance_id) VALUES(1,$id)", ("$id", store.InstanceId));
+        Execute(db,tx,"INSERT INTO terminal_state(singleton,enabled,generation,state_sha256) VALUES(1,0,0,$sha)",("$sha",DisabledWitnessDigest));
         tx.Commit();
         return Open(store.path, store.InstanceId);
     }
@@ -89,6 +124,7 @@ public sealed class NativeCandidateQueueStore
         if (!ValidInstanceId(expectedInstanceId))
             throw new ArgumentException("Canonical expected instance ID required.");
         var store = new NativeCandidateQueueStore(CheckPath(path), expectedInstanceId);
+        using var guard=store.LockTerminalWitness();
         using var db = store.Connect(check: true);
         return store;
     }
@@ -169,12 +205,15 @@ public sealed class NativeCandidateQueueStore
         using (var version=Command(db,tx,"PRAGMA user_version;"))
             Require(Convert.ToInt64(version.ExecuteScalar())==SchemaVersion,"unsupported native candidate state schema");
         Require(SchemaFingerprint(db,tx)==ExpectedSchema.Value,"state schema differs from exact canonical definition");
-        using var query=Command(db,tx,"SELECT singleton,instance_id FROM queue_identity");
-        using var rd=query.ExecuteReader();
-        Require(rd.Read() && rd.GetInt64(0)==1,"state instance identity missing");
-        var observed=rd.GetString(1);
-        Require(ValidInstanceId(observed) && !rd.Read(),"invalid state instance identity");
-        Require(InstanceId==observed,"state database instance changed");
+        using (var query=Command(db,tx,"SELECT singleton,instance_id FROM queue_identity"))
+        using (var rd=query.ExecuteReader())
+        {
+            Require(rd.Read() && rd.GetInt64(0)==1,"state instance identity missing");
+            var observed=rd.GetString(1);
+            Require(ValidInstanceId(observed) && !rd.Read(),"invalid state instance identity");
+            Require(InstanceId==observed,"state database instance changed");
+        }
+        CheckTerminalWitness(db,tx);
     }
 
     private static SqliteCommand Command(SqliteConnection db, SqliteTransaction tx, string sql,
@@ -292,15 +331,18 @@ public sealed class NativeCandidateQueueStore
                     "extra or mismatched source reservation owner");
         }
         Require(expected.Count==0,"historical source reservation missing");
-        using var proposals=Command(db,tx,"SELECT job_id,proposal_id,proposal_sha256,quarantine_json FROM quarantined_results");
-        using var rows=proposals.ExecuteReader();
-        while(rows.Read())
-            Require(expectedResults.Remove(rows.GetString(0),out var expectedResult) &&
-                expectedResult.Proposal.ProposalId==rows.GetString(1) &&
-                expectedResult.ProposalSha256==rows.GetString(2) &&
-                ExecutionContract.Serialize(expectedResult)==rows.GetString(3),
-                "quarantined result row/owner differs from immutable history");
+        using (var proposals=Command(db,tx,"SELECT job_id,proposal_id,proposal_sha256,quarantine_json FROM quarantined_results"))
+        using (var rows=proposals.ExecuteReader())
+        {
+            while(rows.Read())
+                Require(expectedResults.Remove(rows.GetString(0),out var expectedResult) &&
+                    expectedResult.Proposal.ProposalId==rows.GetString(1) &&
+                    expectedResult.ProposalSha256==rows.GetString(2) &&
+                    ExecutionContract.Serialize(expectedResult)==rows.GetString(3),
+                    "quarantined result row/owner differs from immutable history");
+        }
         Require(expectedResults.Count==0,"historical quarantined result row missing");
+        CheckTerminalHistory(db,tx);
     }
 
     private static void Save(SqliteConnection db, SqliteTransaction tx, NativeCandidateQueueSnapshot previous,
@@ -334,6 +376,7 @@ public sealed class NativeCandidateQueueStore
         approval = Read<NativeCandidateApproval>(ExecutionContract.Serialize(approval));
         var state = NativeCandidateSupervision.Admit(command, capability, grant, approval, now,
             new HashSet<string>(), new HashSet<string>(), new HashSet<string>());
+        using var guard=LockTerminalWitness();
         using var db = Connect();
         using var tx = db.BeginTransaction(deferred: false);
         CheckHistory(db,tx);
@@ -359,12 +402,13 @@ public sealed class NativeCandidateQueueStore
             ("$stage", StageKey(command)));
         foreach (var key in NativeCandidateSupervision.SourceReservationKeys(command))
             Execute(db, tx, "INSERT INTO source_reservations(key,job_id) VALUES($key,$job)", ("$key", key), ("$job", state.JobId));
-        tx.Commit();
+        CommitMutation(db,tx);
         return snapshot;
     }
 
     public NativeCandidateQueueSnapshot Get(string jobId)
     {
+        using var guard=LockTerminalWitness();
         using var db = Connect();
         using var tx = db.BeginTransaction(deferred: true);
         CheckHistory(db,tx);
@@ -377,6 +421,7 @@ public sealed class NativeCandidateQueueStore
         DateTimeOffset now)
     {
         Utc(now);
+        using var guard=LockTerminalWitness();
         using var db = Connect();
         using var tx = db.BeginTransaction(deferred: false);
         CheckHistory(db,tx);
@@ -394,13 +439,14 @@ public sealed class NativeCandidateQueueStore
         var receipt = new NativeCandidateClaimReceipt(jobId,Guid.NewGuid().ToString("N"),state.CommandSha256,
             state.WorkerId,state.Revision,now,row.Approval.ExpiresUtc,row.Command);
         Save(db,tx,row.Snapshot,row.Snapshot with { State=state, Claim=receipt, LastContactUtc=now });
-        tx.Commit();
+        CommitMutation(db,tx);
         return receipt;
     }
 
     public NativeCandidateQueueSnapshot Control(string jobId,long expectedRevision,string action,DateTimeOffset now)
     {
         Utc(now);
+        using var guard=LockTerminalWitness();
         using var db = Connect();
         using var tx = db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
@@ -408,7 +454,7 @@ public sealed class NativeCandidateQueueStore
         if (action is "pause" or "resume") Current(row,now);
         var state = NativeCandidateSupervision.Transition(row.Snapshot.State,expectedRevision,action);
         var next = row.Snapshot with { State=state, ReviewReason=action=="mark-uncertain"?"operator-uncertain":row.Snapshot.ReviewReason };
-        Save(db,tx,row.Snapshot,next); tx.Commit(); return next;
+        Save(db,tx,row.Snapshot,next); CommitMutation(db,tx); return next;
     }
 
     private static void MatchClaim(SqliteConnection db, SqliteTransaction tx, Row row, string claimId,
@@ -449,6 +495,7 @@ public sealed class NativeCandidateQueueStore
     {
         ArgumentNullException.ThrowIfNull(binding);
         Utc(now);
+        using var guard=LockTerminalWitness();
         using var db=Connect();using var tx=db.BeginTransaction(deferred:true);
         CheckHistory(db,tx);
         var row=Load(db,tx,binding.Command.JobId);
@@ -476,6 +523,7 @@ public sealed class NativeCandidateQueueStore
     {
         Utc(now);
         proposal=Read<NativeCandidateResultProposal>(ExecutionContract.Serialize(proposal));
+        using var guard=LockTerminalWitness();
         using var db=Connect();using var tx=db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
         var row=Load(db,tx,jobId);
@@ -494,13 +542,14 @@ public sealed class NativeCandidateQueueStore
             """,("$job",jobId),("$proposal",proposal.ProposalId),("$sha",quarantined.ProposalSha256),
             ("$json",ExecutionContract.Serialize(quarantined)));
         Save(db,tx,row.Snapshot,next);
-        tx.Commit();return next;
+        CommitMutation(db,tx);return next;
     }
 
     public NativeCandidateQueueSnapshot ReportProgress(string jobId,string claimId,string authenticatedWorkerId,
         NativeCandidateProgress progress,DateTimeOffset now)
     {
         Utc(now);
+        using var guard=LockTerminalWitness();
         using var db=Connect(); using var tx=db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
         var row=Load(db,tx,jobId);
@@ -510,7 +559,7 @@ public sealed class NativeCandidateQueueStore
             "fresh claim must begin with hashing; reconciliation is not supported");
         var next=row.Snapshot with {State=row.Snapshot.State with {Revision=checked(row.Snapshot.State.Revision+1)},
             Progress=progress,LastContactUtc=now};
-        Save(db,tx,row.Snapshot,next); tx.Commit(); return next;
+        Save(db,tx,row.Snapshot,next); CommitMutation(db,tx); return next;
     }
 
     public NativeCandidateQueueSnapshot ReportReview(string jobId,string claimId,string authenticatedWorkerId,
@@ -518,12 +567,13 @@ public sealed class NativeCandidateQueueStore
     {
         Utc(now);
         Require(reason is "retained-partial" or "cancelled-unconfirmed" or "disconnected","unqualified review reason");
+        using var guard=LockTerminalWitness();
         using var db=Connect(); using var tx=db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
         var row=Load(db,tx,jobId);
         MatchClaim(db,tx,row,claimId,authenticatedWorkerId,now);
         var result=Uncertain(db,tx,row,reason);
-        tx.Commit(); return result;
+        CommitMutation(db,tx); return result;
     }
 
     private static NativeCandidateQueueSnapshot Uncertain(SqliteConnection db,SqliteTransaction tx,Row row,string reason)
@@ -548,6 +598,7 @@ public sealed class NativeCandidateQueueStore
     {
         Utc(now);
         if(staleAfter<=TimeSpan.Zero || staleAfter>TimeSpan.FromHours(1)) throw new ArgumentException("Bounded stale interval required.");
+        using var guard=LockTerminalWitness();
         using var db=Connect();using var tx=db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
         int changed=0;
@@ -567,7 +618,7 @@ public sealed class NativeCandidateQueueStore
                 changed++;
             }
         }
-        tx.Commit();return changed;
+        CommitMutation(db,tx);return changed;
     }
 
     public void RevokeGrant(string grantId,DateTimeOffset now) => Revoke(grantId,now,grant:true);
@@ -575,6 +626,7 @@ public sealed class NativeCandidateQueueStore
     private void Revoke(string id,DateTimeOffset now,bool grant)
     {
         Utc(now);
+        using var guard=LockTerminalWitness();
         using var db=Connect();using var tx=db.BeginTransaction(deferred:false);
         CheckHistory(db,tx);
         var sql=grant?"UPDATE grants SET revoked=1 WHERE id=$id":"UPDATE jobs SET approval_revoked=1 WHERE approval_id=$id";
@@ -587,6 +639,6 @@ public sealed class NativeCandidateQueueStore
             if(snapshot.State.Status is "running" or "cancel-requested")Uncertain(db,tx,row,"authority-revoked");
             else Save(db,tx,snapshot,snapshot with {State=NativeCandidateSupervision.Transition(snapshot.State,snapshot.State.Revision,"cancel"),ReviewReason="authority-revoked"});
         }
-        tx.Commit();
+        CommitMutation(db,tx);
     }
 }

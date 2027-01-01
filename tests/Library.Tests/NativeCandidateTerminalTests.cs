@@ -1,0 +1,416 @@
+using Library.Api;
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace Library.Tests;
+
+// Invented controller and key material only. Structural fixture JSON is not
+// proof of a real encode; the separate native qualification harness must use
+// the actual freshly reverified exporter while retaining private key custody.
+public sealed class NativeCandidateTerminalTests
+{
+    private static readonly DateTimeOffset Now = new(2026,12,31,18,0,0,TimeSpan.Zero);
+    private static string H(char value) => new(value,64);
+    private static string I(char value) => new(value,32);
+    private static string Id() => Guid.NewGuid().ToString("N");
+    private static string D<T>(T value) => NativeReceiptRoundtrip.Digest(value);
+    private static string Raw(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static string Json<T>(T value) => ExecutionContract.Serialize(value);
+    private static string Sign(NativeReceiptPayload value,ECDsa key) =>
+        Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes(Json(value)),HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    private static string SignedJson(NativeReceiptPayload p,ECDsa key) => Json(new NativeSignedReceipt(p,Sign(p,key)));
+
+    // Invented minimal structural JSON, not a native media proof. A pinned
+    // local signing key proves which process possessed that key, not which
+    // media bytes actually exist or whether a decode was performed.
+    private static NativeReceiptPayload Fixture(ECDsa key, int ordinal = 1, bool dts = false)
+    {
+        var source = new WorkerSource("source", $"invented/source-{ordinal}.mkv",new(10000,1,$"123:4:{ordinal}"),H('1'));
+        var review = new AvcUnspecifiedSourceReview(source,100+ordinal,200+ordinal,["eng"],[new(1,"eng","main")],true);
+        var sourceReview = new AvcReviewedPpsSourceReview(review,ReviewedPpsCandidateContract.SourceAlgorithm);
+        var capability = new NativeCandidateCapability(1,I('a'),new string('b',40),
+            NativeCandidateSupervision.FfmpegSha256,NativeCandidateSupervision.FfprobeSha256,
+            [ReviewedPpsCandidateContract.Gpu],[new("source",NativeCandidateSupervision.SourceRole),new("stage",NativeCandidateSupervision.StageRole)]);
+        var sourceProof = new
+        {
+            Algorithm = ReviewedPpsCandidateContract.SourceAlgorithm, ReviewSha256 = D(sourceReview),
+            Core = new { Algorithm = ReviewedPpsCandidateContract.SourceAlgorithm, ReviewSha256 = D(review),
+                Source = source, capability.FfmpegSha256, capability.FfprobeSha256 },
+            Executable = false, ArchiveEligible = false
+        };
+        var command = new ReviewedPpsCandidateCommand(sourceReview,D(sourceProof),Id(),"stage",
+            ReviewedPpsCandidateContract.Gpu,true,dts ? ReviewedPpsCandidateContract.DtsDurationPolicy : null);
+        var grant = new NativeCandidateGrant(1,I('c'),capability.WorkerId,D(capability),"source","stage",Now.AddHours(-2),Now.AddHours(2));
+        var approval = new NativeCandidateApproval(1,Id(),grant.GrantId,D(command),command.SourceProofSha256,
+            NativeCandidateSupervision.HdrAbsent,NativeCandidateSupervision.NativeEvidence,Now.AddHours(-1),Now.AddHours(1),D(grant));
+        var binding = new NativeCandidateResultBinding(I('9'),I('8'),1,Now.AddMinutes(-10),approval.ExpiresUtc,
+            command,capability,grant,approval);
+        var challenge = new NativeReceiptChallenge(1,I('7'),H('8'),D($"invented invocation {ordinal}"),
+            NativeReceiptRoundtrip.PublicKeyDigest(key.ExportSubjectPublicKeyInfo()),binding,Now.AddSeconds(-10),Now.AddMinutes(2));
+        var candidate = new WorkerSource("stage",ReviewedPpsCandidateContract.Destination(command),new(8000,2,$"123:5:{ordinal}"),H('3'));
+        var partial = candidate with { RelativePath = candidate.RelativePath + ".partial" };
+        var outputReview = D(new { SourceReview = review, command.SourceProofSha256, Candidate = partial });
+        var outputProofBase = new
+        {
+            Algorithm = NativeCandidateResultContract.OutputProofAlgorithm, ReviewSha256 = outputReview,
+            command.SourceProofSha256,
+            Core = new { Algorithm = NativeCandidateResultContract.OutputProofAlgorithm, ReviewSha256 = outputReview,
+                command.SourceProofSha256, Source = source, Candidate = partial,
+                capability.FfmpegSha256, capability.FfprobeSha256, ArchiveEligible = false, Executable = false },
+            ArchiveEligible = false, Executable = false
+        };
+        var outputProof = JsonNode.Parse(Json(outputProofBase))!;
+        string? dtsSha = null;
+        if (dts)
+        {
+            var evidence = new { Algorithm = ReviewedPpsCandidateContract.DtsDurationPolicy };
+            dtsSha = D(evidence);
+            outputProof["dtsNormalization"] = JsonNode.Parse(Json(evidence));
+            outputProof["dtsNormalizationSha256"] = dtsSha;
+        }
+        var outputProofSha = Raw(Json(outputProof));
+        var nativeResult = Json(new { CommandSha256 = D(command), command.Profile, Source = source,
+            TargetRootId = candidate.RootId, candidate.RelativePath, Output = candidate.Observation, candidate.Sha256,
+            SourceProof = sourceProof, OutputProof = outputProof, PeakCommittedBytes = 1000000L, ArchiveEligible = false });
+        var nativeSha = Raw(nativeResult);
+        var fresh = Json(new { Algorithm = NativeReceiptRoundtrip.FreshEvidenceAlgorithm,
+            challenge.InvocationSha256, NativeResultSha256 = nativeSha, Source = source, Candidate = candidate,
+            command.SourceProofSha256, OriginalOutputProofSha256 = outputProofSha, FreshOutputProofSha256 = H('4'),
+            capability.FfmpegSha256, capability.FfprobeSha256, FullDecodePerformed = true });
+        var proposal = new NativeCandidateResultProposal(1,Id(),NativeCandidateResultContract.Kind,
+            binding.QueueInstanceId,command.JobId,binding.ClaimId,binding.ClaimRevision,D(command),capability.WorkerId,
+            D(capability),D(grant),D(approval),capability.InstallationCommit,capability.FfmpegSha256,
+            capability.FfprobeSha256,command.Profile,review.SourceAssetId,review.SourceCopyId,source,
+            command.SourceProofSha256,candidate,NativeCandidateResultContract.OutputProofAlgorithm,outputProofSha,
+            nativeSha,D(command),nativeSha,nativeSha,true,Raw(fresh),DtsNormalizationSha256:dtsSha);
+        return new(1,challenge,proposal,nativeResult,fresh);
+    }
+
+    private sealed class TempDb : IDisposable
+    {
+        private readonly string home=Path.Combine(Path.GetTempPath(),"candidate-terminal-"+Id());
+        public TempDb(bool terminal=true)
+        {
+            Directory.CreateDirectory(Path.Combine(home,"state"));
+            Directory.CreateDirectory(Path.Combine(home,"admin"));
+            Store=terminal?NativeCandidateQueueStore.CreateTerminalQualification(Pathname,Witness):
+                NativeCandidateQueueStore.Create(Pathname);
+        }
+        public string Pathname=>Path.Combine(home,"state","queue.sqlite");
+        public string Witness=>Path.Combine(home,"admin","witness.json");
+        public string Rollback=>Path.Combine(home,"old.sqlite");
+        public NativeCandidateQueueStore Store {get;}
+        public NativeCandidateQueueStore Open()=>NativeCandidateQueueStore.OpenTerminalQualification(Pathname,Store.InstanceId,Witness);
+        public void Corrupt(string sql)
+        {
+            using var db=new SqliteConnection(new SqliteConnectionStringBuilder {DataSource=Pathname,Pooling=false,ForeignKeys=true}.ToString());
+            db.Open();using var cmd=db.CreateCommand();cmd.CommandText=sql;cmd.ExecuteNonQuery();
+        }
+        public void Dispose(){SqliteConnection.ClearAllPools();Directory.Delete(home,true);}
+    }
+
+    private static bool IsRefusal(Exception? e)=> e is InvalidDataException or IOException or ArgumentException or
+        SqliteException or JsonException or CryptographicException or UnauthorizedAccessException;
+    private static Exception Refuse(Action action)
+    {
+        var error=Record.Exception(action);
+        Assert.True(IsRefusal(error),"Expected refusal: "+error);
+        return error!;
+    }
+
+    private static NativeCandidateTerminalPairing Pairing(NativeCandidateQueueStore store,NativeReceiptPayload p,ECDsa key) =>
+        new(1,Id(),store.InstanceId,p.Challenge.Binding.Capability,new string('c',40),
+            p.Challenge.Binding.Command.SourceReview.Review.Source.RootId,p.Challenge.Binding.Command.TargetRootId,
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),Now.AddMinutes(-1),Now.AddHours(1));
+
+    private static NativeCandidateResultBinding AdmitClaim(NativeCandidateQueueStore store,NativeReceiptPayload p)
+    {
+        var b=p.Challenge.Binding;
+        store.Admit(b.Command,b.Capability,b.Grant,b.Approval,Now);
+        var claim=store.Claim(b.Command.JobId,0,b.Capability.WorkerId,Now);
+        return b with { QueueInstanceId=store.InstanceId,ClaimId=claim.ClaimId,ClaimRevision=claim.Revision,
+            ClaimedUtc=claim.ClaimedUtc,ExpiresUtc=claim.ExpiresUtc };
+    }
+
+    private static NativeCandidateTerminalAuthorization Authorization(NativeCandidateTerminalPairing pairing,
+        NativeCandidateResultBinding b,NativeReceiptPayload p)=>new(1,Id(),D(pairing),b,p.Challenge.InvocationSha256,
+            Now,Now.AddMinutes(4));
+
+    private static NativeReceiptPayload ForChallenge(NativeReceiptPayload p,NativeReceiptChallenge challenge)
+    {
+        var b=challenge.Binding;
+        var node=JsonNode.Parse(p.FreshEvidenceJson)!;
+        node["invocationSha256"]=challenge.InvocationSha256;
+        var fresh=Json(node);
+        return p with { Challenge=challenge,FreshEvidenceJson=fresh,Proposal=p.Proposal with {
+            QueueInstanceId=b.QueueInstanceId,ClaimId=b.ClaimId,ClaimRevision=b.ClaimRevision,
+            FullDecodeEvidenceSha256=Raw(fresh) } };
+    }
+
+    private static (NativeCandidateTerminalPairing Pairing,NativeCandidateResultBinding Binding,
+        NativeCandidateTerminalAuthorization Authorization,NativeReceiptPayload Payload) Prepare(
+        NativeCandidateQueueStore store,NativeReceiptPayload p,ECDsa key)
+    {
+        var pairing=Pairing(store,p,key);
+        store.ProvisionTerminalPairing(pairing,D(pairing),Now);
+        var b=AdmitClaim(store,p);
+        var auth=Authorization(pairing,b,p);
+        var challenge=store.AuthorizeTerminalReceipt(auth,D(auth),Now);
+        return (pairing,b,auth,ForChallenge(p,challenge));
+    }
+
+    [Fact]
+    public void OrdinaryQueueCannotProvisionTerminalOrAuthorizeSuccessAndQuarantineRemainsUnverified()
+    {
+        using var db=new TempDb(false);using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=Fixture(key);var pairing=Pairing(db.Store,p,key);
+        Refuse(()=>db.Store.ProvisionTerminalPairing(pairing,D(pairing),Now));
+        var b=AdmitClaim(db.Store,p);var auth=Authorization(pairing,b,p);
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(auth,D(auth),Now));
+        var fake=ForChallenge(p,p.Challenge with {Binding=b,IssuedUtc=Now,ExpiresUtc=Now.AddMinutes(2)});
+        Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(fake,key),b.ClaimRevision,Now));
+        var result=db.Store.QuarantineResult(b.Command.JobId,b.ClaimRevision,b.Capability.WorkerId,fake.Proposal,Now);
+        Assert.Equal("review-required",result.State.Status);
+        Assert.NotNull(result.QuarantinedResult);
+        Assert.Null(result.CompletedCandidate);
+        var ordinary=NativeCandidateQueueStore.Open(db.Pathname,db.Store.InstanceId).Get(b.Command.JobId);
+        Assert.Null(ordinary.CompletedCandidate);
+    }
+
+    [Fact]
+    public void ExactAdminPairingAndAuthorizationBothRequiredBeforeReceiptCanBeConsidered()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var wrongCurve=ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        using var unapprovedKey=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=Fixture(key);var pairing=Pairing(db.Store,p,key);
+        Refuse(()=>db.Store.ProvisionTerminalPairing(pairing,H('f'),Now));
+        Refuse(()=>db.Store.ProvisionTerminalPairing(pairing with {
+            PublicKeySpki=Convert.ToBase64String(unapprovedKey.ExportSubjectPublicKeyInfo()) },D(pairing),Now));
+        foreach(var bad in new[]
+        {
+            pairing with {QueueInstanceId=Id()},pairing with {Version=2},pairing with {PairingId=I('0')},
+            pairing with {InstallationTree="bad"},pairing with {SourceRootId="other"},
+            pairing with {TargetRootId=pairing.SourceRootId},
+            pairing with {PublicKeySpki=Convert.ToBase64String(wrongCurve.ExportSubjectPublicKeyInfo())},
+            pairing with {Capability=pairing.Capability with {FfmpegSha256=H('f')}},
+            pairing with {ExpiresUtc=Now},pairing with {IssuedUtc=Now.AddSeconds(1)}
+        }) Refuse(()=>db.Store.ProvisionTerminalPairing(bad,D(bad),Now));
+        db.Store.ProvisionTerminalPairing(pairing,D(pairing),Now);
+        var b=AdmitClaim(db.Store,p);var job=b.Command.JobId;
+        var auth=Authorization(pairing,b,p);
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(auth,H('f'),Now));
+        foreach(var bad in new[]
+        {
+            auth with {Version=2},auth with {AuthorizationId=I('0')},auth with {PairingSha256=H('f')},
+            auth with {Binding=b with {ClaimId=Id()}},auth with {Binding=b with {ClaimRevision=b.ClaimRevision+1}},
+            auth with {Binding=b with {QueueInstanceId=Id()}},auth with {InvocationSha256=H('0')},
+            auth with {ExpiresUtc=Now},auth with {ExpiresUtc=Now.AddHours(2)}
+        }) Refuse(()=>db.Store.AuthorizeTerminalReceipt(bad,D(bad),Now));
+        var challenge=db.Store.AuthorizeTerminalReceipt(auth,D(auth),Now);
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(auth,D(auth),Now));
+        var duplicateAuth=auth with {AuthorizationId=Id()};
+        Refuse(()=>db.Store.AuthorizeTerminalReceipt(duplicateAuth,D(duplicateAuth),Now));
+        var receipt=ForChallenge(p,challenge);
+        using var wrong=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(receipt,wrong),b.ClaimRevision,Now));
+        Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(receipt with {Challenge=challenge with {Nonce=H('f')}},key),b.ClaimRevision,Now));
+        Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(receipt with {Challenge=challenge with {SessionId=Id()}},key),b.ClaimRevision,Now));
+        Assert.Null(db.Store.Get(job).CompletedCandidate);
+        Assert.Null(db.Store.Get(job).QuarantinedResult);
+    }
+
+    [Fact]
+    public void AdminPairedReceiptCommitsCandidateOnlyAndReleasesOnlyActiveSlotAcrossRestart()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=Fixture(key);var prepared=Prepare(db.Store,p,key);var b=prepared.Binding;
+        var job=b.Command.JobId;var signed=SignedJson(prepared.Payload,key);
+        var reopened=db.Open();
+        // Durable authorization alone is insufficient after process restart;
+        // only the exact live authorizing store holds the ephemeral session.
+        Refuse(()=>reopened.AcceptTerminalReceipt(signed,b.ClaimRevision,Now));
+        var result=db.Store.AcceptTerminalReceipt(signed,b.ClaimRevision,Now);
+        Assert.Equal("candidate-completed",result.State.Status);
+        Assert.Equal(b.ClaimRevision+1,result.State.Revision);
+        var completed=Assert.IsType<NativeCandidateCompletedEvidence>(result.CompletedCandidate);
+        Assert.Equal(1,completed.Version);
+        Assert.Equal(D(prepared.Pairing),completed.PairingSha256);
+        Assert.Equal(D(prepared.Authorization),completed.AuthorizationSha256);
+        Assert.Equal(prepared.Payload.Challenge.SessionId,completed.SessionId);
+        Assert.Equal(Raw(signed),completed.SignedReceiptSha256);
+        Assert.Equal(D(prepared.Payload.Proposal),completed.ProposalSha256);
+        Assert.Equal(prepared.Payload.Proposal.NativeResultSha256,completed.NativeResultSha256);
+        Assert.Equal(prepared.Payload.Proposal.Candidate,completed.Candidate);
+        Assert.Equal(Now,completed.AcceptedUtc);
+        Assert.False(completed.ArchiveEligible);Assert.False(completed.Executable);
+        Assert.Null(result.QuarantinedResult);
+        Assert.Equal(Json(result),Json(db.Open().Get(job)));
+        Refuse(()=>NativeCandidateQueueStore.Open(db.Pathname,db.Store.InstanceId));
+        Refuse(()=>NativeCandidateQueueStore.OpenTerminalQualification(db.Pathname,Id(),db.Witness));
+        Refuse(()=>reopened.AcceptTerminalReceipt(signed,result.State.Revision,Now));
+        // Source reservation is permanent, even though a distinct file may run.
+        var duplicate=b.Command with {JobId=Id()};
+        var duplicateApproval=b.Approval with {ApprovalId=Id(),CommandSha256=D(duplicate)};
+        Refuse(()=>reopened.Admit(duplicate,b.Capability,b.Grant,duplicateApproval,Now));
+        // Independently retain asset, copy and physical identity reservation keys.
+        var fresh=Fixture(key,3).Challenge.Binding;
+        var priorReview=b.Command.SourceReview.Review;var newReview=fresh.Command.SourceReview.Review;
+        foreach(var collision in new[]
+        {
+            newReview with {SourceAssetId=priorReview.SourceAssetId},
+            newReview with {SourceCopyId=priorReview.SourceCopyId},
+            newReview with {Source=newReview.Source with {Observation=newReview.Source.Observation with {
+                Identity=priorReview.Source.Observation.Identity}}}
+        })
+        {
+            var collisionCommand=fresh.Command with {JobId=Id(),SourceReview=fresh.Command.SourceReview with {Review=collision}};
+            var collisionApproval=fresh.Approval with {ApprovalId=Id(),CommandSha256=D(collisionCommand)};
+            Refuse(()=>reopened.Admit(collisionCommand,fresh.Capability,fresh.Grant,collisionApproval,Now));
+        }
+        var next=Fixture(key,2);var second=AdmitClaim(reopened,next);
+        Assert.Equal("running",db.Open().Get(second.Command.JobId).State.Status);
+        Assert.Equal("candidate-completed",db.Open().Get(job).State.Status);
+        var secondAuth=Authorization(prepared.Pairing,second,next);
+        var secondChallenge=reopened.AuthorizeTerminalReceipt(secondAuth,D(secondAuth),Now);
+        var secondResult=reopened.AcceptTerminalReceipt(SignedJson(ForChallenge(next,secondChallenge),key),second.ClaimRevision,Now);
+        Assert.Equal("candidate-completed",secondResult.State.Status);
+        Assert.Equal(Json(result),Json(db.Open().Get(job)));
+    }
+
+    [Theory]
+    [InlineData("revoked")]
+    [InlineData("expired")]
+    [InlineData("stale")]
+    [InlineData("cancel")]
+    [InlineData("retained-partial")]
+    [InlineData("disconnected")]
+    public void ValidSignedReceiptStillBlockedAfterClaimBecomesIneligible(string disposition)
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var p=Fixture(key);var prepared=Prepare(db.Store,p,key);var b=prepared.Binding;
+        var job=b.Command.JobId;var revision=b.ClaimRevision;var now=Now;
+        switch(disposition)
+        {
+            case "revoked": db.Store.RevokeApproval(b.Approval.ApprovalId,Now);break;
+            case "expired": now=prepared.Payload.Challenge.ExpiresUtc;break;
+            case "stale": revision--;break;
+            case "cancel": revision=db.Store.Control(job,revision,"cancel",Now).State.Revision;break;
+            case "retained-partial":case "disconnected":
+                revision=db.Store.ReportReview(job,b.ClaimId,b.Capability.WorkerId,disposition,Now).State.Revision;break;
+            default:throw new Exception("Unknown test disposition.");
+        }
+        var signed=SignedJson(prepared.Payload,key);
+        Refuse(()=>db.Store.AcceptTerminalReceipt(signed,revision,now));
+        if(disposition=="stale")Refuse(()=>db.Store.AcceptTerminalReceipt(signed,b.ClaimRevision,Now));
+        var after=db.Open().Get(job);
+        Assert.NotEqual("candidate-completed",after.State.Status);
+        Assert.Null(after.CompletedCandidate);
+        // Unresolved slot remains occupied; never assume receipt delivery
+        // cancelled, deleted, or verified any real candidate.
+        var next=Fixture(key,2);var nb=next.Challenge.Binding;
+        db.Store.Admit(nb.Command,nb.Capability,nb.Grant,nb.Approval,Now);
+        Refuse(()=>db.Store.Claim(nb.Command.JobId,0,nb.Capability.WorkerId,Now));
+    }
+
+    [Fact]
+    public async Task ConcurrentExactReceiptAttemptsHaveOnlyOneDurableWinner()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        var signed=SignedJson(prepared.Payload,key);var a=db.Store;
+        bool Try(NativeCandidateQueueStore store)
+        {
+            try{return store.AcceptTerminalReceipt(signed,b.ClaimRevision,Now).State.Status=="candidate-completed";}
+            catch(Exception e) when(IsRefusal(e)){return false;}
+        }
+        var results=await Task.WhenAll(Task.Run(()=>Try(a)),Task.Run(()=>Try(a)));
+        Assert.Single(results,x=>x);
+        Assert.NotNull(db.Open().Get(b.Command.JobId).CompletedCandidate);
+    }
+
+    [Fact]
+    public async Task DistinctPendingJobsCompeteForOnlyOneSlotAfterTerminalRelease()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        db.Store.AcceptTerminalReceipt(SignedJson(prepared.Payload,key),b.ClaimRevision,Now);
+        var first=Fixture(key,2).Challenge.Binding;var second=Fixture(key,3).Challenge.Binding;
+        db.Store.Admit(first.Command,first.Capability,first.Grant,first.Approval,Now);
+        db.Store.Admit(second.Command,second.Capability,second.Grant,second.Approval,Now);
+        var one=db.Open();var two=db.Open();
+        var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> Try(NativeCandidateQueueStore store,NativeCandidateResultBinding pending)
+        {
+            await gate.Task;
+            try{store.Claim(pending.Command.JobId,0,pending.Capability.WorkerId,Now);return true;}
+            catch(Exception e) when(IsRefusal(e)){return false;}
+        }
+        var a=Task.Run(()=>Try(one,first));var c=Task.Run(()=>Try(two,second));gate.SetResult();
+        Assert.Single(await Task.WhenAll(a,c),x=>x);
+        var reopened=db.Open();
+        Assert.Equal("candidate-completed",reopened.Get(b.Command.JobId).State.Status);
+        var statuses=new[]{reopened.Get(first.Command.JobId).State.Status,reopened.Get(second.Command.JobId).State.Status};
+        Assert.Single(statuses,s=>s=="running");Assert.Single(statuses,s=>s=="queued");
+    }
+
+    [Fact]
+    public void SignedNormalizedDtsClaimsCannotReleaseSlotBeforeNativeFinalPathQualification()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key,dts:true),key);var b=prepared.Binding;
+        Refuse(()=>db.Store.AcceptTerminalReceipt(SignedJson(prepared.Payload,key),b.ClaimRevision,Now));
+        Assert.Null(db.Open().Get(b.Command.JobId).CompletedCandidate);
+        var next=Fixture(key,2).Challenge.Binding;
+        db.Store.Admit(next.Command,next.Capability,next.Grant,next.Approval,Now);
+        Refuse(()=>db.Store.Claim(next.Command.JobId,0,next.Capability.WorkerId,Now));
+    }
+
+    [Fact]
+    public void ReplacingDatabaseWithEarlierCopyWithoutAdminWitnessFailsClosed()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        File.Copy(db.Pathname,db.Rollback);
+        var result=db.Store.AcceptTerminalReceipt(SignedJson(prepared.Payload,key),b.ClaimRevision,Now);
+        Assert.NotNull(result.CompletedCandidate);
+        var witness=File.ReadAllBytes(db.Witness);
+        File.Copy(db.Rollback,db.Pathname,true);
+        Refuse(()=>db.Open());
+        Refuse(()=>db.Store.Get(b.Command.JobId));
+        Assert.Equal(witness,File.ReadAllBytes(db.Witness));
+    }
+
+    [Fact]
+    public void TamperedRawDatabaseAndMissingAdminWitnessCannotBeAdoptedOrRepaired()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        db.Store.AcceptTerminalReceipt(SignedJson(prepared.Payload,key),b.ClaimRevision,Now);
+        var witness=File.ReadAllBytes(db.Witness);
+        db.Corrupt("UPDATE jobs SET snapshot_json='{}';");
+        Refuse(()=>db.Open());
+        Refuse(()=>db.Store.Get(b.Command.JobId));
+        Assert.Equal(witness,File.ReadAllBytes(db.Witness));
+        File.Delete(db.Witness);
+        Refuse(()=>db.Open());
+        Assert.False(File.Exists(db.Witness));
+    }
+    [Fact]
+    public void MissingWitnessOnOtherwiseValidDatabaseIsNotRecreated()
+    {
+        using var db=new TempDb();
+        var saved=File.ReadAllBytes(db.Pathname);
+        File.Delete(db.Witness);
+        Refuse(()=>db.Open());
+        Assert.False(File.Exists(db.Witness));
+        Assert.Equal(saved,File.ReadAllBytes(db.Pathname));
+        Refuse(()=>NativeCandidateQueueStore.Open(db.Pathname,db.Store.InstanceId));
+    }
+
+}

@@ -46,7 +46,7 @@ exact source keys/owners and deterministic stage keys; a lost, extra, or altered
 reservation refuses all mutations without repair. Reused grants must match exact original
 bytes and not be revoked. State capacity is bounded to 256 admissions; this
 preview foundation never silently purges reservations, even for a cancelled job.
-The separate state schema is now v2 (see [result quarantine](native-candidate-result-quarantine.md)); v1 state is refused without automatic migration.
+The separate state schema advances to v3 for [isolated terminal qualification](native-candidate-terminal-qualification.md); old v1/v2 state is refused without automatic migration. Ordinary mode remains [quarantine-only](native-candidate-result-quarantine.md).
 The database is not a new catalog: no verified library copy or archive evidence
 is inserted.
 
