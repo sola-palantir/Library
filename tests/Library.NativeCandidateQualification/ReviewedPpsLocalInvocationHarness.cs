@@ -224,6 +224,28 @@ public static class ReviewedPpsLocalInvocationHarness
                 { Command=command with { DtsDurationPolicy="invented-unqualified-tolerance" } }));
             Refused(() => ReviewedPpsLocalInvocation.ShowDigest(invalidDtsPath),"unknown DTS policy refused","exact reviewed DTS DefaultDuration");
             Refused(() => ReviewedPpsLocalInvocation.Run(invalidDtsPath,approved.Invocation,approved.Command),"unknown DTS execution refused","exact reviewed DTS DefaultDuration");
+            Refused(()=>ReviewedPpsLocalInvocation.ShowCompletedDtsInspectionDigest(path),
+                "completed DTS digest preview refuses strict policy","reviewed normalized DTS policy");
+            string normalizedInspectionPath=Path.Combine(invocations,"normalized-final-inspection.json");
+            Write(normalizedInspectionPath,ExecutionContract.Serialize(invocation with
+                {Command=command with{DtsDurationPolicy=ReviewedPpsCandidateContract.DtsDurationPolicy}}));
+            var normalizedInspection=Display(normalizedInspectionPath);
+            using(var inspectionPreview=JsonDocument.Parse(ReviewedPpsLocalInvocation.ShowCompletedDtsInspectionDigest(normalizedInspectionPath)))
+            {
+                var inspectionEvidence=inspectionPreview.RootElement;
+                Require(inspectionEvidence.GetProperty("invocationSha256").GetString()==normalizedInspection.Invocation&&
+                    inspectionEvidence.GetProperty("commandSha256").GetString()==normalizedInspection.Command&&
+                    !inspectionEvidence.GetProperty("terminalReceiptEligible").GetBoolean()&&!inspectionEvidence.GetProperty("executable").GetBoolean()&&
+                    !inspectionEvidence.GetProperty("archiveEligible").GetBoolean(),"completed DTS read-only preview digest/disposition mismatch");
+            }
+            Empty();
+            Refused(()=>ReviewedPpsLocalInvocation.InspectCompletedDts(normalizedInspectionPath,approved.Invocation,normalizedInspection.Command),
+                "completed DTS inspection refuses stale invocation approval","exact independently supplied normalized completed invocation");
+            Refused(()=>ReviewedPpsLocalInvocation.InspectCompletedDts(normalizedInspectionPath,normalizedInspection.Invocation,approved.Command),
+                "completed DTS inspection refuses stale command approval","exact independently supplied normalized completed invocation");
+            Refused(()=>ReviewedPpsLocalInvocation.InspectCompletedDts(normalizedInspectionPath,normalizedInspection.Invocation,normalizedInspection.Command),
+                "completed DTS inspection refuses empty historical journal");
+
             Mutation("changed-stage-root", invocation with { Configuration = configuration with
                 { Roots = [new("source",source,"source"),new("stage",alternateStage,"staging")] } }, false);
 
@@ -339,6 +361,9 @@ public static class ReviewedPpsLocalInvocationHarness
             string retained=Hash(final);
             var retainedState=Directory.GetFiles(state).ToDictionary(p=>p,Hash,StringComparer.Ordinal);
             Refused(() => ReviewedPpsLocalInvocation.Run(path,approved.Invocation,approved.Command),"populated local invocation cannot automatically retry","fresh isolated empty",checkEmpty:false);
+            Refused(()=>ReviewedPpsLocalInvocation.InspectCompletedDts(normalizedInspectionPath,normalizedInspection.Invocation,normalizedInspection.Command),
+                "completed strict generated journal cannot be relabeled normalized","completed journal is not the exact validated immutable result and intent",checkEmpty:false);
+
             Require(Hash(final)==retained && SourceUnchanged() &&
                 Directory.GetFileSystemEntries(stage).SequenceEqual(new[]{final}) &&
                 Directory.GetFileSystemEntries(state).Length==retainedState.Count &&

@@ -235,7 +235,8 @@ internal static class HevcUnspecifiedOutputPolicy
     // that same file and the complete receipt/command has exact approval.
     internal static void MatchReviewedPpsOutput(AvcReviewedPpsSourceReview sourceReview,
         AvcReviewedPpsSourceProof freshSourceProof, string approvedSourceProofSha256,
-        WorkerSource candidate, HevcReviewedPpsOutputProof wrapper, string? dtsDurationPolicy = null)
+        WorkerSource candidate, HevcReviewedPpsOutputProof wrapper, string? dtsDurationPolicy = null,
+        ReviewedPpsCandidateCommand? finalDtsCommand = null)
     {
         ExecutionContract.Hash(approvedSourceProofSha256);
         if (sourceReview is null || freshSourceProof is null ||
@@ -261,6 +262,12 @@ internal static class HevcUnspecifiedOutputPolicy
         if (dtsDurationPolicy is not (null or DtsDefaultDurationNormalizationProof.Algorithm) ||
             (wrapper.DtsNormalization is null) != (wrapper.DtsNormalizationSha256 is null))
             throw new IOException("Unqualified or incomplete DTS duration normalization receipt.");
+        if(finalDtsCommand is not null)
+        {
+            if(dtsDurationPolicy!=DtsDefaultDurationNormalizationProof.Algorithm || wrapper.DtsNormalization is null)
+                throw new IOException("Final DTS evidence requires the exact immutable normalization policy and actual DTS discrepancy.");
+            ReviewedPpsDtsIntegrationPolicy.ValidateFinalDtsCommand(finalDtsCommand,sourceReview,approvedSourceProofSha256,candidate);
+        }
         if (wrapper.DtsNormalization is null)
             Match(freshSourceProof.Core, candidate, core.Container, core.Bitstream, core.VideoPackets, core.Frames, core.CopiedPackets);
         else
@@ -268,7 +275,7 @@ internal static class HevcUnspecifiedOutputPolicy
             if (dtsDurationPolicy != DtsDefaultDurationNormalizationProof.Algorithm)
                 throw new IOException("Exact immutable DTS duration normalization policy approval required.");
             ReviewedPpsDtsIntegrationPolicy.ValidateReceipt(sourceReview, freshSourceProof, approvedSourceProofSha256, core,
-                wrapper.DtsNormalization, wrapper.DtsNormalizationSha256!);
+                wrapper.DtsNormalization, wrapper.DtsNormalizationSha256!, finalDtsCommand);
         }
         ExecutionContract.Hash(core.ProbeSha256); ExecutionContract.Hash(core.ChapterSha256);
         foreach (var copied in core.CopiedPackets) ExecutionContract.Hash(copied.Sha256);
@@ -532,15 +539,27 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
     private async Task<HevcReviewedPpsOutputProof> VerifyReviewedPpsCoreAsync(HevcUnspecifiedOutputReview review,
         AvcReviewedPpsSourceReview sourceReview, AvcReviewedPpsSourceProof sourceProof, FileStream original,
         FileStream candidate, Scope tools, FileStream ffmpeg, FileStream ffprobe, string? dtsDurationPolicy,
-        CancellationToken ct, Action<string>? phase = null)
+        CancellationToken ct, Action<string>? phase = null, ReviewedPpsCandidateCommand? finalDtsCommand = null)
     {
         if (dtsDurationPolicy is not (null or DtsDefaultDurationNormalizationProof.Algorithm))
             throw new IOException("Unqualified DTS duration normalization policy.");
+        if(finalDtsCommand is not null)
+        {
+            // Final-path normalization is reachable only from the internal
+            // read-only completed-receipt inspector, never a writable worker
+            // reservation or a generic retained diagnostic.
+            if(dtsDurationPolicy!=DtsDefaultDurationNormalizationProof.Algorithm ||
+                !candidate.CanRead || !candidate.CanSeek || candidate.CanWrite)
+                throw new IOException("Final DTS evidence requires exact policy and a read-only candidate handle.");
+            ReviewedPpsDtsIntegrationPolicy.ValidateFinalDtsCommand(finalDtsCommand,sourceReview,review.SourceProofSha256,review.Candidate);
+        }
         var collected = await CollectPinnedEvidenceAsync(review, sourceProof.Core, original, candidate, tools, ffmpeg, ffprobe, ct, phase);
         var core = BuildCore(review, sourceProof.Core, HevcUnspecifiedOutputPolicy.ReviewedPpsAlgorithm, collected);
         DtsDurationDiagnostic? dts = null; string? dtsSha = null;
         var mismatches = HevcUnspecifiedOutputPolicy.Mismatches(sourceProof.Core, review.Candidate, core.Container, core.Bitstream,
             core.VideoPackets, core.Frames, core.CopiedPackets);
+        if(finalDtsCommand is not null && mismatches.Length==0)
+            throw new IOException("Final normalized DTS proof requires the actual copied DTS discrepancy.");
         if (mismatches.Length == 0 || dtsDurationPolicy is null)
             HevcUnspecifiedOutputPolicy.Match(sourceProof.Core, review.Candidate, core.Container, core.Bitstream,
                 core.VideoPackets, core.Frames, core.CopiedPackets);
@@ -549,9 +568,9 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
             // Only the exact independently validated DTS representation transition
             // may explain ONE strict copied digest mismatch. No generic tolerance.
             dts = await CollectDtsNormalizationAsync(sourceReview, sourceProof, review.SourceProofSha256, core, collected,
-                original, candidate, tools, ct, phase);
+                original, candidate, tools, ct, phase, finalDtsCommand);
             dtsSha = AvcUnspecifiedProofPolicy.Digest(dts);
-            ReviewedPpsDtsIntegrationPolicy.ValidateReceipt(sourceReview, sourceProof, review.SourceProofSha256, core, dts, dtsSha);
+            ReviewedPpsDtsIntegrationPolicy.ValidateReceipt(sourceReview, sourceProof, review.SourceProofSha256, core, dts, dtsSha, finalDtsCommand);
         }
         // The unchanged complete decode and final original/candidate/tool hash
         // checks remain mandatory even after normalized DTS evidence.

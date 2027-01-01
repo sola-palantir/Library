@@ -497,3 +497,41 @@ or permission to use actual library media. The external witness deliberately
 fails closed on interrupted/rollback state and is not a backup or recovery
 mechanism. Keep all generated evidence, controller state and separate witness;
 never retry by resetting a real queue or replacing witness state.
+
+### Completed normalized DTS final-path inspection (not terminal qualification)
+
+The read-only inspector accepts only an independently approved canonical
+reviewed-PPS invocation whose immutable command opts into
+`diagnostic-dts-hdma-matroska-default-duration-v1`. A genuine already-completed
+journal must exist: exact intent, identical validated/completed records and
+the deterministic final staging file, with no retained partial or torn journal.
+The existing pinned source, tool, lock, invocation, journal and final handles
+remain read-only throughout. A fresh native whole-title source/output proof,
+the exact sole DTS copied-digest discrepancy with independently established
+raw Matroska metadata and packet/sample/timestamp evidence, complete decoding,
+and final hash/identity rechecks are required. The narrow comparison recomputes
+both path-specific strict diagnostic and review hashes, then allows only those
+path-dependent fields to differ. Neither raw packet digest is replaced.
+
+From an exact verified package first run:
+
+```powershell
+.\run-reviewed-pps-completed-dts-inspection.ps1 -InvocationJson $invocation -ShowDigest
+```
+
+After explicit independent review of this exact invocation/command and
+provenance, pass the two lowercase SHA-256 digests as
+`-ApprovedInvocationSha256` and `-ApprovedCommandSha256`. This emits only
+non-executable, non-archive-eligible read-only evidence, never a signed worker
+receipt, result admission, retry, rename, promotion, or slot release.
+
+A previously retained `.mkv.partial` from an unsuccessful strict command
+is **not** an already-completed normalized final. Do not supply an invented
+completed journal, rewrite the historical command, move the retained file,
+or infer actual final-path readiness from structural equivalence tests.
+Existing retained forensic read-only requalification stays separate.
+The installed FFmpeg DCA encoder produces DTS core, not DTS-HD MA; generated
+packet/frame structural tests therefore do not establish native DTS-HD MA
+output qualification. Normalized signed receipt export and terminal admission
+remain explicitly refused pending an actual independently approved completed
+normalized final-path native qualification.
