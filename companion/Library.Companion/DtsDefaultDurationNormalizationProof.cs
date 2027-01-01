@@ -63,15 +63,24 @@ internal static class DtsDefaultDurationNormalizationProof
             !string.IsNullOrWhiteSpace(review.Source.Observation.Identity) && !string.IsNullOrWhiteSpace(review.Candidate.Observation.Identity) &&
             review.Source.RootId != review.Candidate.RootId && review.Source.Observation.Identity != review.Candidate.Observation.Identity &&
             review.Source.Sha256 != review.Candidate.Sha256, "source/candidate must be distinct pinned identities");
-        static bool Track(DtsTrackObservation x) => x.TrackNumber > 0 && x.TimestampScale == 1000000 &&
+        static bool Track(DtsTrackObservation x) => x.TrackNumber > 0 &&
             x.StreamIndex >= 0 && x.CodecId == "A_DTS" && x.CodecName == "dts" && x.Profile == "DTS-HD MA" &&
             x.SampleRate == 48000 && x.Channels == 6 && x.ChannelLayout == "5.1(side)" &&
             x.SampleFormat == "s32p" && x.TimeBase == "1/1000";
-        Require(Track(source) && Track(candidate) && source.SampleFormat == candidate.SampleFormat &&
-            source.TrackNumber == review.SourceTrackNumber && candidate.TrackNumber == review.CandidateTrackNumber &&
-            source.StreamIndex == review.SourceIndex && candidate.StreamIndex == review.CandidateIndex &&
-            !source.ExplicitTimestampScale && candidate.ExplicitTimestampScale && source.DefaultDuration == 10666667 && source.FlagLacing is null or 1 &&
-            candidate.DefaultDuration is null && candidate.FlagLacing == 0, "not the exact Matroska/DTS-HD MA duration/lacing transition");
+        Require(Track(source), "source DTS-HD MA codec/inventory profile differs");
+        Require(Track(candidate), "candidate DTS-HD MA codec/inventory profile differs");
+        Require(source.TrackNumber == review.SourceTrackNumber && candidate.TrackNumber == review.CandidateTrackNumber &&
+            source.StreamIndex == review.SourceIndex && candidate.StreamIndex == review.CandidateIndex,
+            "raw TrackNumber or mapped stream index differs");
+        // Both independently inspected raw Info elements explicitly encode
+        // 1ms TimestampScale; the previous source-omission assumption was
+        // wrong. Require this exact observed representation on BOTH sides.
+        Require(source.TimestampScale == 1000000 && source.ExplicitTimestampScale, "source explicit 1ms TimestampScale required");
+        Require(candidate.TimestampScale == 1000000 && candidate.ExplicitTimestampScale, "candidate explicit 1ms TimestampScale required");
+        Require(source.DefaultDuration == 10666667, "source DefaultDuration 10666667ns required");
+        Require(source.FlagLacing is null or 1, "source default/permitted lacing required");
+        Require(candidate.DefaultDuration is null, "candidate DefaultDuration omission required");
+        Require(candidate.FlagLacing == 0, "candidate explicit disabled lacing required");
         Require(originalSourcePackets.Index == review.SourceIndex && originalCandidatePackets.Index == review.SourceIndex &&
             originalSourcePackets.Count == originalCandidatePackets.Count && originalSourcePackets.Count is > 0 and <= 20_000_000 &&
             originalSourcePackets.Sha256 != originalCandidatePackets.Sha256, "not one mapped copied packet mismatch");

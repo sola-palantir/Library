@@ -12,7 +12,7 @@ public sealed class DtsDefaultDurationNormalizationProofTests
         new("candidate","invented.mkv",new(5000,2,"candidate-id"),H('2')),
         H('3'),H('4'),NativeMediaProcessor.FfmpegSha256,NativeMediaProcessor.FfprobeSha256,1,1,2,2);
     static DtsTrackObservation Track(bool output)=>new(2,1000000,"A_DTS",output?null:10666667UL,
-        output?0UL:null,48000,6,H(output?'6':'5'),output,1,"dts","DTS-HD MA","5.1(side)","s32p","1/1000");
+        output?0UL:null,48000,6,H(output?'6':'5'),true,1,"dts","DTS-HD MA","5.1(side)","s32p","1/1000");
     static DtsPacketRow[] Packets(bool output)=> new[]{"0.000000","0.011000","0.021000"}.Select((t,i)=>
         new DtsPacketRow(t,t,output||i==1?"0.010000":"0.011000","1024","SHA256:"+H((char)('7'+i)),"K__",[])).ToArray();
     static DtsFrameRow[] Frames()=>Packets(false).Select(x=>new DtsFrameRow(x.Pts,x.Dts,x.Pts,512,"s32p",6,"5.1(side)",["AVMatrixEncoding"])).ToArray();
@@ -40,10 +40,12 @@ public sealed class DtsDefaultDurationNormalizationProofTests
         Assert.Throws<IOException>(()=>Check(approved:false));
         Assert.Throws<IOException>(()=>Check(review:Review() with {Policy="other"}));
         Assert.Throws<IOException>(()=>Check(source:Track(false) with {DefaultDuration=10666666}));
-        Assert.Throws<IOException>(()=>Check(source:Track(false) with {ExplicitTimestampScale=true}));
+        Assert.Throws<IOException>(()=>Check(source:Track(false) with {ExplicitTimestampScale=false}));
         Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {DefaultDuration=10666667}));
         Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {FlagLacing=null}));
         Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {TimestampScale=1000}));
+        Assert.Throws<IOException>(()=>Check(source:Track(false) with {TimestampScale=1000}));
+        Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {ExplicitTimestampScale=false}));
         Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {Profile="DTS"}));
         Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {SampleRate=44100}));
         Assert.Throws<IOException>(()=>Check(candidate:Track(true) with {StreamIndex=2}));
@@ -71,9 +73,9 @@ public sealed class DtsDefaultDurationNormalizationProofTests
         return [..bytes,(byte)(128|body.Length),..body];
     }
     static byte[] Cat(params byte[][] parts)=>parts.SelectMany(x=>x).ToArray();
-    static MemoryStream Container(bool output,bool duplicate=false)
+    static MemoryStream Container(bool output,bool duplicate=false,bool omitScale=false)
     {
-        var scale=output?E(0x2ad7b1,0x0f,0x42,0x40):[];
+        var scale=omitScale?[]:E(0x2ad7b1,0x0f,0x42,0x40);
         var audio=E(0xe1,Cat(E(0xb5,0x47,0x3b,0x80,0),E(0x9f,6)));
         var track=E(0xae,Cat(E(0xd7,2),E(0x83,2),E(0x86,"A_DTS"u8.ToArray()),
             output?E(0x9c,0):E(0x23e383,0xa2,0xc2,0xab), duplicate?E(0xd7,2):[],audio));
@@ -85,7 +87,10 @@ public sealed class DtsDefaultDurationNormalizationProofTests
         using var a=Container(false);using var b=Container(true);
         var s=DtsRawMatroskaTrackReader.Read(a,1,2);var c=DtsRawMatroskaTrackReader.Read(b,1,2);
         Assert.Equal(1000000UL,s.TimestampScale);Assert.Equal(1000000UL,c.TimestampScale);
-        Assert.False(s.ExplicitTimestampScale);Assert.True(c.ExplicitTimestampScale);
+        Assert.True(s.ExplicitTimestampScale);Assert.True(c.ExplicitTimestampScale);
+        using var omitted=Container(false,omitScale:true);
+        var implicitScale=DtsRawMatroskaTrackReader.Read(omitted,1,2);
+        Assert.Equal(1000000UL,implicitScale.TimestampScale);Assert.False(implicitScale.ExplicitTimestampScale);
         Assert.Equal(10666667UL,s.DefaultDuration);Assert.Null(c.DefaultDuration);
         Assert.Null(s.FlagLacing);Assert.Equal(0UL,c.FlagLacing);
         Assert.Equal(48000,s.SampleRate);Assert.Equal(6,s.Channels);Assert.Equal("A_DTS",s.CodecId);

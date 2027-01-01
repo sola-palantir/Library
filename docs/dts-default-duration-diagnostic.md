@@ -44,8 +44,8 @@ duration tolerance, codec changes, resampling, timestamp drift, or frame loss.
    after the ordinary strict Matroska proof; derive both track observations
    from the independently verified FFprobe stream inventory. Validate exact
    A_DTS/codec dts/profile DTS-HD MA, 48 kHz, s32p six channels 5.1(side),
-   1/1000 timebase, source default TimestampScale omitted and explicit
-   candidate scale 1,000,000 ns, source DefaultDuration 10,666,667 ns and
+   1/1000 timebase, explicit 1,000,000 ns TimestampScale in both source and candidate (the
+   source-omission assumption was disproven by direct raw Info inspection), source DefaultDuration 10,666,667 ns and
    permitted/default FlagLacing versus absent candidate DefaultDuration
    and explicit FlagLacing=0. Reject duplicate/ambiguous metadata.
 5. Collect four complete ordered bounded compact histories from those handles:
