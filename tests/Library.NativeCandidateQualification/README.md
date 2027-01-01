@@ -186,5 +186,87 @@ idempotent completion, and changed retained output refusal. A successful test
 deliberately corrupts the generated candidate only *after* validating/reconciling
 it to prove no recovery overwrite. Source bytes remain unchanged; a corrupt
 candidate is retained for controlled test cleanup. Evidence and all source/output
-fixture files live in a unique isolated directory. No real-file harness,
-catalog/API/UI activation or archive publication is present.
+fixture files live in a unique isolated directory. No catalog/API/UI activation or archive publication is present. The separate local runner below is not used by this invented-only test.
+
+### Local qualification invocation (explicit dual digest approval)
+
+A separate **test-only local runner** invokes the public protected reviewed-PPS
+worker, never a service/API, arbitrary FFmpeg command, catalog, archive or
+Plex action. First qualify the exact native package with the invented test:
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-local-invocation-test.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools' -Profile GPU
+```
+
+For a separately authorized full-title candidate, prepare a bounded JSON file
+outside all source, stage, state and tool directories. The caller must supply
+the exact immutable `ReviewedPpsCandidateCommand`, matching previously
+qualified source proof and its hash; do not substitute a guessed review,
+source observation, algorithm flag, source/proof hash, command or profile.
+The JSON has these fields (placeholders, not an executable example):
+
+```text
+{
+  "configuration": {
+    "stateRoot": "<fresh dedicated absolute NTFS state directory>",
+    "roots": [
+      { "id": "<exact source root ID>", "path": "<existing absolute local source directory>", "role": "source" },
+      { "id": "<exact target root ID>", "path": "<fresh empty absolute NTFS staging directory>", "role": "staging" }
+    ]
+  },
+  "command": <exact locally reviewed ReviewedPpsCandidateCommand>,
+  "toolsRoot": "<existing separate absolute pinned FFmpeg/FFprobe directory>"
+}
+```
+
+A library source root may have role `library`; it remains read-only. The
+state/stage roots must be existing and empty, no archive or live catalog.
+Source, stage, state and tools may not overlap, including physical Windows
+path aliases. Verify package SHA-256 and manifest first. Digest preview reads
+only the invocation JSON and returns the exact review, command digest and
+invocation digest (raw JSON bytes, canonical invocation file path, package
+commit/tree and command digest). Unknown/duplicate JSON fields and unsafe
+paths are refused.
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-local-invocation.ps1 -InvocationJson 'C:\isolated\candidate.json' -ShowDigest
+pwsh -NoProfile -File .\run-reviewed-pps-local-invocation.ps1 -InvocationJson 'C:\isolated\candidate.json' -ApprovedInvocationSha256 '<reviewed invocation SHA-256>' -ApprovedCommandSha256 '<reviewed command SHA-256>'
+```
+
+Keep the immutable invocation and **both independently reviewed** SHA-256
+values. Never pipe freshly computed digest output automatically into Run.
+Revised JSON (even formatting), path, package provenance, workflow flags,
+source identity/review, proof, profile or configuration requires a new
+preview and approval. Digests are integrity binding, not authentication:
+this is a trusted local operator only. Approval mismatch refuses before any
+media, state, staging or tool access. The protected worker then revalidates
+the source, proof, pinned tools, resource limits, locks, output preservation
+and no-overwrite publication; there is no fallback or metadata stripping
+workaround. Rate-limited JSON progress is written to stderr and a complete
+candidate-only receipt to stdout (only final candidate-ready means 11/11).
+The caller may redirect to an isolated log and retain the native journal.
+Cancellation is best effort through console interrupt and a twelve-hour
+deadline. Failed or interrupted work is retained for review; this one-off
+runner refuses any nonempty state/stage and does not auto retry or reconcile.
+No live catalog, archive, originals, Plex or production changes.
+
+
+For the optional editorial-clock GPU case, independently qualify the fixed
+invented 48-frame clock fixture through the actual local invocation before
+authorizing user media:
+
+```powershell
+pwsh -NoProfile -File .\run-reviewed-pps-local-invocation-test.ps1 -TestParent 'C:\isolated-existing-NTFS-scratch' -ToolsRoot 'C:\pinned-separate-media-tools' -Profile GPU -OptionalEditorialClock
+```
+
+Only the separately reviewed `command.sourceReview.editorialClockPolicy`
+of exactly `discard-validated-progressive-avc-editorial-clock-v1` with the
+GPU profile authorizes this narrow optional-clock disposition. Default
+CPU/GPU invocations keep strict clock rejection; adding or removing this
+policy changes the command and invocation approvals. The final runner
+receipt identifies the approved disposition and contains the independently
+matching source clock proofs, source decoded count and output proof (no
+editorial clock frames). Original media preservation, exact timestamps,
+copied track evidence, HDR/unknown metadata and all other candidate gates
+remain unchanged. No CPU optional-clock candidate is qualified by this
+runner.

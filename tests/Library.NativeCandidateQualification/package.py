@@ -83,9 +83,9 @@ def main():
         for name in ('invented.mkv.gz', 'README.md'):
             shutil.copyfile(fixture_source / name, synthetic_clock / name)
 
-        for name in ('Rf20Harness.cs', 'AvcSourceProofHarness.cs', 'AvcSourceReadOnlyHarness.cs', 'HevcOutputProofHarness.cs', 'AvcReviewedPpsProofHarness.cs', 'ReviewedPpsCandidateHarness.cs', 'Rf20Harness.csproj'):
+        for name in ('Rf20Harness.cs', 'AvcSourceProofHarness.cs', 'AvcSourceReadOnlyHarness.cs', 'HevcOutputProofHarness.cs', 'AvcReviewedPpsProofHarness.cs', 'ReviewedPpsCandidateHarness.cs', 'ReviewedPpsLocalInvocation.cs', 'ReviewedPpsLocalInvocationHarness.cs', 'Rf20Harness.csproj'):
             shutil.copyfile(harness / name, source / name)
-        for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'README.md'):
+        for name in ('run.ps1', 'run-avc-proof.ps1', 'run-avc-readonly-proof.ps1', 'run-hevc-proof.ps1', 'run-avc-reviewed-pps-proof.ps1', 'run-avc-reviewed-pps-readonly-proof.ps1', 'run-reviewed-pps-candidate.ps1', 'run-reviewed-pps-local-invocation.ps1', 'run-reviewed-pps-local-invocation-test.ps1', 'README.md'):
             shutil.copyfile(harness / name, package / name)
         (source / 'QualificationProvenance.cs').write_text(
             f'// Generated from exact checked-out Git source tree.\ninternal static class QualificationProvenance {{\n'
@@ -99,10 +99,10 @@ def main():
         shutil.rmtree(source / 'bin')
         shutil.rmtree(source / 'obj')
         payload = sorted(p for p in package.rglob('*') if p.is_file())
-        manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof; never production',
+        manifest = {'scope': 'invented-only paired encodes and AVC proof; separate explicitly approved read-only AVC source proof and exact locally approved candidate-only invocation; never production',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'sdk_roll_forward': 'disabled in disposable archive only',
                     'target': 'Windows x64 PowerShell 7 on .NET >=10',
-                    'fixture': 'invented 4/20-second paired SDR and invented unspecified-color AVC, reviewed-PPS v2 and HEVC output proofs and separate invented candidate worker; includes only a fixed generated clock fixture, no user source media or native tools packaged',
+                    'fixture': 'invented 4/20-second paired SDR, unspecified-color AVC, reviewed-PPS v2 and HEVC proofs, fixed generated optional editorial-clock fixture and dual-digest local qualification runner; no user media or native tools packaged',
                     'files': [{'path': p.relative_to(package).as_posix(), 'sha256': digest(p), 'bytes': p.stat().st_size} for p in payload]}
         (package / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         # Fixed ZIP timestamp and ordering; contents are independently hashed.
