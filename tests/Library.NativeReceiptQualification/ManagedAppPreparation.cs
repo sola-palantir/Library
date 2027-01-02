@@ -94,6 +94,7 @@ internal static partial class NativeReceiptQualification
     // path can be provided to this test entry; both parents must be fresh.
     private static int PrepareManagedFullTitle(string[] args)
     {
+        bool catalog=args[0]=="--prepare-managed-catalog";
         if(args.Length!=7||args[6] is not ("CPU" or "GPU"))
         {
             Console.Error.WriteLine("Usage: NativeReceiptQualification --prepare-managed-full-title <fresh named full-title parent> <fresh named synthetic source parent> <tools root> <Manager exe> <Companion exe> CPU|GPU");
@@ -119,7 +120,7 @@ internal static partial class NativeReceiptQualification
                     "Generated source, app parent, tools and executable directories must be physically separate.");
         Require(Path.GetFileName(manager)=="Library.Manager.exe"&&Path.GetFileName(companion)=="Library.Companion.exe"&&
             !Directory.EnumerateFileSystemEntries(parent).Any()&&!Directory.EnumerateFileSystemEntries(inputParent).Any()&&
-            new DriveInfo(Path.GetPathRoot(parent)!).AvailableFreeSpace>=51L<<30,"Fresh bounded isolated NTFS qualification roots required.");
+            new DriveInfo(Path.GetPathRoot(parent)!).AvailableFreeSpace>=(catalog?1L<<30:51L<<30),"Fresh bounded isolated NTFS qualification roots required.");
         using var managerFile=managerScope.Read(Path.GetFileName(manager));using var companionFile=companionScope.Read(Path.GetFileName(companion));
         Require(managerFile.Length is >0 and <=512L<<20&&companionFile.Length is >0 and <=512L<<20,"Bounded exact executable files required.");
         string managerSha=Convert.ToHexStringLower(SHA256.HashData(managerFile)),companionSha=Convert.ToHexStringLower(SHA256.HashData(companionFile));
@@ -140,27 +141,67 @@ internal static partial class NativeReceiptQualification
         var configuration=new WindowsWorkerConfiguration(state,[new("source",source,"source"),new("stage",stage,"staging")]);
         var command=new ReviewedPpsCandidateCommand(review,Digest(proof),Id(),"stage",args[6]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu,true);
         string proofPath=Path.Combine(invocationDirectory,ManagedCandidateAppPlanContract.FullTitleProofName);
-        WriteNew(proofPath,ExecutionContract.Serialize(proof));
-        string invocationPath=Path.Combine(invocationDirectory,"receipt-invocation.json"),commandSha=ReviewedPpsCandidateContract.Digest(command);
-        WriteNew(invocationPath,ExecutionContract.Serialize(new NativeReceiptLocalInvocation(configuration,command,tools)));
-        string invocationBytesSha=Hash(invocationPath),proofSha=Hash(proofPath);
+        string invocationPath=Path.Combine(invocationDirectory,"receipt-invocation.json");string? selectionSha=null;
+        if(catalog)
+        {
+            // Invented catalog handoff carries the real generated native
+            // observation, but no prior content SHA or proof authority. Run
+            // the actual local Companion command (not a fabricated proof).
+            string rootId="review-"+DerivedMedia.Digest(source.ToUpperInvariant())[..24];
+            var selection=new CatalogCandidateSelection(1,1,1,1,1,0,rootId,"invented.mkv","source","observed",
+                CatalogCandidateObservation.From(proof.Core.Source.Observation),null,null,Id(),
+                CatalogCandidateSelectionContract.RootMappingIdentity(rootId,"source",source),command.Profile,["eng"],
+                [new(1,"eng","main"),new(2,"eng","subtitle")],true,CatalogCandidateSelectionContract.ProofRequired,[]);
+            string selectionPath=Path.Combine(inputParent,"catalog-selection.json");
+            WriteNew(selectionPath,ExecutionContract.Serialize(selection));selectionSha=Hash(selectionPath);
+            string Prove(string sha,bool expectedSuccess)
+            {
+                var psi=new System.Diagnostics.ProcessStartInfo(companion){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                foreach(string arg in new[]{"candidate-prove-catalog",selectionPath,sha,source,tools,parent,QualificationProvenance.Commit,QualificationProvenance.Tree})psi.ArgumentList.Add(arg);
+                using var process=System.Diagnostics.Process.Start(psi)??throw new IOException("Actual catalog source proof prep unavailable.");
+                var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();
+                if(!process.WaitForExit(180000)){process.Kill(entireProcessTree:true);throw new IOException("Generated catalog proof prep timed out.");}
+                Require((process.ExitCode==0)==expectedSuccess&&(!expectedSuccess||string.IsNullOrWhiteSpace(stderr.GetAwaiter().GetResult())),"Actual catalog source proof prep disposition differs.");
+                return stdout.GetAwaiter().GetResult().Trim();
+            }
+            _=Prove(new string('f',64),false);
+            Require(!File.Exists(proofPath)&&!File.Exists(invocationPath)&&!File.Exists(Path.Combine(invocationDirectory,ManagedCandidateAppPlanContract.CatalogSelectionName)),"Wrong catalog digest created proof artifacts.");
+            using var actual=JsonDocument.Parse(Prove(selectionSha,true));
+            Require(actual.RootElement.GetProperty("wholeTitleProofPerformed").GetBoolean()&&!actual.RootElement.GetProperty("planApproved").GetBoolean()&&
+                !actual.RootElement.GetProperty("executable").GetBoolean()&&!actual.RootElement.GetProperty("archiveEligible").GetBoolean()&&
+                actual.RootElement.GetProperty("selectionSha256").GetString()==selectionSha&&actual.RootElement.GetProperty("sourceSha256").GetString()==proof.Core.Source.Sha256,
+                "Catalog proof preparation may not authorize work and must obtain exact native SHA.");
+            var prepared=JsonSerializer.Deserialize<NativeReceiptLocalInvocation>(File.ReadAllBytes(invocationPath),ExecutionContract.Json)!;
+            command=prepared.Command;
+            Require(command.SourceProofSha256==Hash(proofPath)&&command.SourceProofSha256==Digest(proof)&&
+                ExecutionContract.Serialize(command.SourceReview)==ExecutionContract.Serialize(review),"Catalog source proof differs from independently proved invented source.");
+            _=ManagedCandidateAppPlanContract.ValidateCatalogSelection(File.ReadAllBytes(Path.Combine(invocationDirectory,ManagedCandidateAppPlanContract.CatalogSelectionName)),selectionSha,command,source);
+            Require(actual.RootElement.GetProperty("commandSha256").GetString()==ReviewedPpsCandidateContract.Digest(command)&&Same(sourceFiles,Files(source)),"Exact prepared command/source differs.");
+        }
+        else
+        {
+            WriteNew(proofPath,ExecutionContract.Serialize(proof));
+            WriteNew(invocationPath,ExecutionContract.Serialize(new NativeReceiptLocalInvocation(configuration,command,tools)));
+        }
+        string commandSha=ReviewedPpsCandidateContract.Digest(command),invocationBytesSha=Hash(invocationPath),proofSha=Hash(proofPath);
         string invocationSha=Digest(new{algorithm=InvocationAlgorithm,sourceCommit=QualificationProvenance.Commit,
             tree=QualificationProvenance.Tree,invocationPath,invocationBytesSha256=invocationBytesSha,commandSha256=commandSha});
         var from=DateTimeOffset.UtcNow;var until=from.AddHours(2);
         string planPath=Path.Combine(parent,ManagedCandidateAppPlanContract.PlanName);
         var start=new System.Diagnostics.ProcessStartInfo(companion){UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true};
-        foreach(string arg in new[]{"candidate-prepare-full-title",planPath,invocationBytesSha,invocationSha,commandSha,proofSha,
+        foreach(string arg in new[]{catalog?"candidate-prepare-catalog":"candidate-prepare-full-title",planPath,invocationBytesSha,invocationSha,commandSha,proofSha,
             QualificationProvenance.Commit,QualificationProvenance.Tree,manager,managerSha,companionSha,
             from.ToString("O",System.Globalization.CultureInfo.InvariantCulture),until.ToString("O",System.Globalization.CultureInfo.InvariantCulture)})
             start.ArgumentList.Add(arg);
+        if(catalog)start.ArgumentList.Add(selectionSha!);
         using var child=System.Diagnostics.Process.Start(start)??throw new IOException("Actual local preparation command unavailable.");
         var output=child.StandardOutput.ReadToEndAsync();var error=child.StandardError.ReadToEndAsync();
         if(!child.WaitForExit(60000)){child.Kill(entireProcessTree:true);throw new IOException("Actual local preparation timeout.");}
         Require(child.ExitCode==0&&string.IsNullOrWhiteSpace(error.GetAwaiter().GetResult()),"Actual local preparation command refused.");
         string planSha=output.GetAwaiter().GetResult().Trim();ExecutionContract.Hash(planSha);
         var plan=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
-        Require(ManagedCandidateAppPlanContract.IsFullTitle(plan)&&planSha==Hash(planPath)&&plan.CommandSha256==commandSha&&
+        Require(ManagedCandidateAppPlanContract.IsFullTitle(plan)&&planSha==Hash(planPath)&&plan.CommandSha256==commandSha&&plan.CatalogSelectionSha256==selectionSha&&
             plan.ApprovedUntilUtc==until&&plan.ApprovedFromUtc==from&&Same(sourceFiles,Files(source))&&
             !Directory.EnumerateFileSystemEntries(stage).Any()&&!Directory.EnumerateFileSystemEntries(state).Any(),"Full-title local prep changed source or authorized output.");
         Console.WriteLine("MANAGED_APP_PLAN="+planPath);
@@ -168,6 +209,7 @@ internal static partial class NativeReceiptQualification
         Console.WriteLine("MANAGED_APP_CATALOG="+Path.Combine(parent,"catalog"));
         Console.WriteLine("MANAGED_APP_JOB="+command.JobId);
         Console.WriteLine("MANAGED_APP_COMMAND_SHA256="+commandSha);
+        if(catalog)Console.WriteLine("MANAGED_APP_CATALOG_SELECTION_SHA256="+selectionSha);
         Console.WriteLine("Prepared actual strict full-title plan from newly generated external source only. No queue, output or installation modified.");
         return 0;
     }

@@ -10,7 +10,9 @@ public static class Program
             return ManagedCandidateWorkerEntry.RunAsync(args).GetAwaiter().GetResult();
         if(args.Length>0&&args[0]=="candidate-recovery-worker")
             return ManagedRecoveryWorkerEntry.RunAsync(args).GetAwaiter().GetResult();
-        if(args.Length>0&&args[0]=="candidate-prepare-full-title")
+        if(args.Length>0&&args[0]=="candidate-prove-catalog")
+            return CatalogCandidateProofPreparation.RunAsync(args).GetAwaiter().GetResult();
+        if(args.Length>0&&args[0] is "candidate-prepare-full-title" or "candidate-prepare-catalog")
             return ManagedFullTitlePlanPreparation.Run(args);
         if(args.Length>0&&args[0]=="candidate-prepare-recovery")
             return ManagedRecoveryPlanPreparation.Run(args);

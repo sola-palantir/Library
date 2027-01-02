@@ -518,3 +518,68 @@ isolated generated baseline→candidate install/backup/upgrade/restore and an
 actual installed foreground recovery refusal using nonmedia sentinels; it must
 not be aimed at an operator's normal installation. A genuine DTS staged
 completion remains independently reviewed per exact historical lineage.
+
+## Catalog selection handoff (P0, strict candidate preparation)
+
+The normal Media review page can export a **catalog-bound selection** after the
+operator selects an exact observed catalog copy, reviews original languages
+and track roles, marks the source complete, and selects CPU RF20 or GPU CQ24.
+It preserves the exact native scan observation (UTC write ticks as decimal text),
+copy/asset/title/edition IDs and title revision, scan ID, opaque root mapping
+identity, and any previously recorded SHA. The exported canonical JSON and its
+visible SHA-256 are **selection intent only**. Cached metadata is not native
+proof, synthetic/import-only probes are not a source selection, and a blocked
+selection cannot proceed. A missing prior content SHA remains missing until the
+native read-only proof freshly hashes the exact selected original.
+
+This staged delivery is deliberately separate from ordinary catalog authority.
+Current supported preparation accepts only an explicitly reviewed current
+selection with an active matching read-only scan root, strict 1080p AVC/MKV
+whole-title source proof, and immutable full-title plans. HDR10+, Dolby Vision,
+unknown/unsupported metadata or unsupported stream/profile combinations do not
+fall back to lossy execution. There is no automatic selection approval, source
+write, replacement, archive, Plex operation, or promotion.
+
+### Local read-only proof and independent plan review
+
+Use the exact manifest-verified Windows Companion (in the installed/package
+`recovery-workspace/companion/Library.Companion.exe` or matching disposable
+qualification package) and approved local native source root and pinned tools.
+Create a fresh, physically separate named local NTFS parent containing only
+`invocation/receipt-worker-stage/` and `invocation/receipt-worker-state/` (both
+empty). The selection export is outside this new parent. Review its canonical
+bytes and SHA, then explicitly approve the read-only proof operation:
+
+```powershell
+& $companion candidate-prove-catalog $selectionJson $reviewedSelectionSha `
+    $locallyReviewedSourceRoot $pinnedTools $newFullTitleParent `
+    $exactPackageCommit $exactPackageTree
+```
+
+`$newFullTitleParent` must be named `library-candidate-full-title-<lowercase
+32-hex UUID>`. The local root must map to the selection's opaque approved root
+identity; the native proof pins the actual original and tools, matches exact
+observation and any previously known SHA, and verifies the complete strict
+source proof. Only after successful proof it writes three new bounded files in
+`invocation`: `catalog-selection.json` (exact unchanged selection bytes),
+`source-proof.json`, and `receipt-invocation.json`. The console returns exact
+source, proof, invocation, command, job, and selection digests, with
+`planApproved=false`, `executable=false`, and `archiveEligible=false`. Failure
+leaves no executable authority; never repair or retry over an incomplete parent.
+
+Independently review the new source SHA, proof, exact command/profile and
+retained selection; then use the existing explicit preparation arguments with
+`candidate-prepare-catalog` instead of `candidate-prepare-full-title`, adding
+one final argument: `$reviewedSelectionSha`. The plan now contains
+`catalogSelectionSha256`; Manager/API/Companion reread the canonical bound
+selection and independently match the approved command/source mapping. Legacy
+strict standalone qualification plans omit this new optional field and are not
+silently treated as catalog-bound. The existing isolated native full-title
+qualification workspace remains the execution boundary until the installed
+catalog-connected foreground candidate launcher is separately qualified.
+
+The catalog's read-only `/api/media/candidate-selection/verify` checks canonical
+selection bytes against the current exact row, edition/title revision, observed
+scan and active matching root. This is a stale-selection check, not approval or
+native execution evidence. Neither the browser nor a cached probe acquires
+Windows filesystem permission or supplies a native path/command.

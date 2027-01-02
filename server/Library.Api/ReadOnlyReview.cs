@@ -138,8 +138,87 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
         var result = JobRunner.Decode<ReviewScanResult>(job.ProgressJson);
         var file = result.Files.Single(f => f.RelativePath == copy.RelativePath);
         if (file.Observation != new FileObservation(copy.Bytes, copy.ModifiedTicks, copy.FileIdentity ?? "")) throw new IOException("Catalog observation changed; scan again.");
-        return new { probe = file.Probe, evidence = new { origin = "native-read-only-scan", copyId = copy.Id, observedUtc = job.UpdatedUtc, toolVersion = result.ToolVersion, contentVerified = false, executable = false, cached = true } };
+        var mapping=CurrentCandidateRoot(copy);
+        return new { probe = file.Probe, evidence = new { origin = "native-read-only-scan", copyId = copy.Id, assetId=copy.AssetId,
+            scanId=job.Id, observation=CatalogCandidateObservation.From(file.Observation),
+            candidateSelectionAvailable=mapping is not null&&result.RootId==copy.RootId&&job.Id==result.Id&&!job.CancelRequested,
+            observedUtc = job.UpdatedUtc, toolVersion = result.ToolVersion, contentVerified = false, executable = false, cached = true } };
     }, ct);
+
+    // Only the already configured, explicitly authorized native read-only
+    // folder can supply an opaque catalog-to-native mapping. A cached probe
+    // remains visible after disconnect, but cannot create a new handoff.
+    string? CurrentCandidateRoot(PhysicalCopy copy)
+    {
+        var grant=CurrentGrant;
+        if(options.ExecutionBackend!=ExecutionMode.Windows||options.CandidateQueueFixture||
+            copy.Role!="source"||copy.State!="observed"||grant is null||!grant.Active(DateTimeOffset.UtcNow)||
+            grant.RootId!=copy.RootId)return null;
+        try{return CatalogCandidateSelectionContract.RootMappingIdentity(copy.RootId,copy.Role,grant.Folder);}
+        catch(InvalidDataException){return null;}
+    }
+
+    async Task<CatalogCandidateSelectionPreview> BuildCandidateSelection(Catalog db,CatalogCandidateSelectionRequest request,CancellationToken ct)
+    {
+        CatalogCandidateSelectionContract.ValidateRequest(request);
+        // Catalog-only read transaction. No worker command, queue state,
+        // catalog SHA, processing lease, file access or audit mutation.
+        await using var transaction=await db.Database.BeginTransactionAsync(ct);
+        var copy=await db.Copies.AsNoTracking().SingleOrDefaultAsync(c=>c.Id==request.CopyId,ct)
+            ??throw new ArgumentException("Unknown catalog copy.");
+        if(copy.AssetId!=request.AssetId||copy.ScanId!=request.ExpectedScanId||copy.Role!="source"||copy.State!="observed"||copy.DiscId is not null)
+            throw new IOException("Catalog copy or native scan changed; review the current source again.");
+        string mapping=CurrentCandidateRoot(copy)??throw new IOException("Current identical approved native review folder required.");
+        var linked=await (from asset in db.Assets.AsNoTracking()
+            join edition in db.Editions.AsNoTracking() on asset.EditionId equals edition.Id
+            join title in db.Titles.AsNoTracking() on edition.TitleId equals title.Id
+            where asset.Id==copy.AssetId
+            select new {asset,edition,title}).SingleOrDefaultAsync(ct)
+            ??throw new IOException("Catalog asset/title binding missing.");
+        if(linked.asset.Bytes!=copy.Bytes||await db.DerivedAssets.AsNoTracking().AnyAsync(x=>x.OutputAssetId==copy.AssetId,ct))
+            throw new IOException("Catalog asset observation differs or source is derived; review required.");
+        var job=await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j=>j.Id==copy.ScanId&&j.Type==JobType&&j.Status=="completed"&&!j.CancelRequested,ct)
+            ??throw new IOException("Current complete native scan required.");
+        var command=JobRunner.Decode<ReviewScanCommand>(job.Payload);
+        var scan=JobRunner.Decode<ReviewScanResult>(job.ProgressJson);
+        ReviewScan.Validate(scan);
+        if(command.Id!=job.Id||scan.Id!=job.Id||command.RootId!=copy.RootId||scan.RootId!=copy.RootId||
+            command.SessionId!=scan.SessionId)
+            throw new IOException("Completed native scan identity does not match its historical authenticated command.");
+        var file=scan.Files.SingleOrDefault(f=>f.RelativePath==copy.RelativePath)
+            ??throw new IOException("Exact catalog source absent from its completed native observation.");
+        if(file.Observation!=new FileObservation(copy.Bytes,copy.ModifiedTicks,copy.FileIdentity??""))
+            throw new IOException("Catalog observation changed; rescan and review.");
+        var blockers=CatalogCandidateSelectionPolicy.ProbeBlockers(file.Probe,request).ToList();
+        if(copy.Sha256 is not null&&linked.asset.Sha256 is not null&&copy.Sha256!=linked.asset.Sha256)
+            blockers.Add("Recorded catalog copy and asset hashes conflict.");
+        var selection=new CatalogCandidateSelection(CatalogCandidateSelectionContract.Version,copy.Id,copy.AssetId,
+            linked.title.Id,linked.edition.Id,linked.title.Revision,copy.RootId,copy.RelativePath,copy.Role,copy.State,
+            CatalogCandidateObservation.From(file.Observation),copy.Sha256,linked.asset.Sha256,job.Id,mapping,request.Profile,
+            request.OriginalLanguages,request.Tracks,request.ConfirmSourceComplete,
+            blockers.Count==0?CatalogCandidateSelectionContract.ProofRequired:CatalogCandidateSelectionContract.Blocked,blockers.ToArray());
+        var result=CatalogCandidateSelectionContract.Preview(selection);
+        // A grant can be revoked or switched concurrently with catalog read.
+        // Recheck the exact mapping before handing off informational bytes.
+        if(CurrentCandidateRoot(copy)!=mapping)throw new IOException("Native review folder approval is no longer current.");
+        await transaction.CommitAsync(ct);
+        return result;
+    }
+    public Task<CatalogCandidateSelectionPreview> SelectCandidate(CatalogCandidateSelectionRequest request,CancellationToken ct)=>
+        Locked(db=>BuildCandidateSelection(db,request,ct),ct);
+    public async Task<CatalogCandidateSelectionPreview> VerifyCandidateSelection(CatalogCandidateSelectionVerifyRequest request,CancellationToken ct)
+    {
+        if(request is null||request.SelectionJson is null||Encoding.UTF8.GetByteCount(request.SelectionJson)>CatalogCandidateSelectionContract.MaximumBytes)
+            throw new ArgumentException("Bounded canonical catalog selection JSON required.");
+        var approved=CatalogCandidateSelectionContract.ReadApproved(Encoding.UTF8.GetBytes(request.SelectionJson),request.SelectionSha256);
+        return await Locked(async db=>{
+            var current=await BuildCandidateSelection(db,new(approved.CopyId,approved.AssetId,approved.Profile,
+                approved.OriginalLanguages,approved.Tracks,approved.ConfirmSourceComplete,approved.ScanId!),ct);
+            if(current.SelectionJson!=request.SelectionJson||current.SelectionSha256!=request.SelectionSha256)
+                throw new IOException("Catalog source selection changed; review and approve new exact selection.");
+            return current;
+        },ct);
+    }
     async Task Sweep(Catalog db, bool restart, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
@@ -165,8 +244,39 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
 
 public static class ReadOnlyReviewEndpoints
 {
+    static readonly JsonSerializerOptions SelectionJson=new(ExecutionContract.Json)
+    {
+        PropertyNameCaseInsensitive=false,
+        UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties=false,MaxDepth=32
+    };
+    static async Task<T> ReadSelectionRequest<T>(HttpContext context,int maximum,CancellationToken ct) where T:class
+    {
+        if(!context.Request.HasJsonContentType()||context.Request.ContentLength>maximum)
+            throw new ArgumentException("Exact bounded JSON catalog selection required.");
+        var bytes=new byte[maximum+1];int used=0;
+        while(used<bytes.Length)
+        {
+            int read=await context.Request.Body.ReadAsync(bytes.AsMemory(used),ct);
+            if(read==0)break;used+=read;
+        }
+        if(used<1||used>maximum)throw new ArgumentException("Bounded catalog selection request required.");
+        return JsonSerializer.Deserialize<T>(bytes.AsSpan(0,used),SelectionJson)??throw new ArgumentException("Missing catalog selection.");
+    }
     public static void MapReadOnlyReview(this WebApplication app)
     {
+        // Exact bounded JSON; an arbitrary browser path, output destination,
+        // native proof or execution flag is never accepted by these routes.
+        app.MapPost("/api/media/candidate-selection", async (HttpContext context,ReadOnlyReview service,CancellationToken ct) =>
+        {
+            var request=await ReadSelectionRequest<CatalogCandidateSelectionRequest>(context,CatalogCandidateSelectionContract.MaximumBytes,ct);
+            return Results.Ok(await service.SelectCandidate(request,ct));
+        });
+        app.MapPost("/api/media/candidate-selection/verify", async (HttpContext context,ReadOnlyReview service,CancellationToken ct) =>
+        {
+            var request=await ReadSelectionRequest<CatalogCandidateSelectionVerifyRequest>(context,2*CatalogCandidateSelectionContract.MaximumBytes+4096,ct);
+            return Results.Ok(await service.VerifyCandidateSelection(request,ct));
+        });
         app.MapGet("/api/review-scan", (ReadOnlyReview service) => service.Capabilities());
         app.MapPost("/api/review-scan", (ReviewFolderRequest request, ReadOnlyReview service, CancellationToken ct) => service.Queue(request.Folder, ct));
         app.MapGet("/api/review-scan/jobs", (ReadOnlyReview service, CancellationToken ct) => service.State(null, ct));
