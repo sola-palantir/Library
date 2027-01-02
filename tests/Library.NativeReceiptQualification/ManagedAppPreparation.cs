@@ -127,7 +127,7 @@ internal static partial class NativeReceiptQualification
         using var managerFile=managerScope.Read(Path.GetFileName(manager));using var companionFile=companionScope.Read(Path.GetFileName(companion));
         Require(managerFile.Length is >0 and <=512L<<20&&companionFile.Length is >0 and <=512L<<20,"Bounded exact executable files required.");
         string managerSha=Convert.ToHexStringLower(SHA256.HashData(managerFile)),companionSha=Convert.ToHexStringLower(SHA256.HashData(companionFile));
-        string generatedEvidence=AvcReviewedPpsProofHarness.Run(inputParent,tools);
+        string generatedEvidence=installedCatalog?AvcReviewedPpsProofHarness.RunCatalogFixture(inputParent,tools):AvcReviewedPpsProofHarness.Run(inputParent,tools);
         using var document=JsonDocument.Parse(File.ReadAllBytes(generatedEvidence),new JsonDocumentOptions{MaxDepth=64});
         Require(document.RootElement.GetProperty("passed").GetBoolean()&&document.RootElement.GetProperty("syntheticOnly").GetBoolean(),"Invented-source proof failed.");
         var proof=document.RootElement.GetProperty("proof").Deserialize<AvcReviewedPpsSourceProof>(ExecutionContract.Json)!;
@@ -209,13 +209,15 @@ internal static partial class NativeReceiptQualification
         Require(ManagedCandidateAppPlanContract.IsFullTitle(plan)&&planSha==Hash(planPath)&&plan.CommandSha256==commandSha&&plan.CatalogSelectionSha256==selectionSha&&
             plan.ApprovedUntilUtc==until&&plan.ApprovedFromUtc==from&&Same(sourceFiles,Files(source))&&
             !Directory.EnumerateFileSystemEntries(stage).Any()&&!Directory.EnumerateFileSystemEntries(state).Any(),"Full-title local prep changed source or authorized output.");
+        string? authoritySha=currency?.Provision(manager,planSha,plan,generatedEvidence,catalogPort);
         Console.WriteLine("MANAGED_APP_PLAN="+planPath);
         Console.WriteLine("MANAGED_APP_PLAN_SHA256="+planSha);
         Console.WriteLine("MANAGED_APP_CATALOG="+Path.Combine(parent,"catalog"));
         Console.WriteLine("MANAGED_APP_JOB="+command.JobId);
         Console.WriteLine("MANAGED_APP_COMMAND_SHA256="+commandSha);
         if(catalog)Console.WriteLine("MANAGED_APP_CATALOG_SELECTION_SHA256="+selectionSha);
-        Console.WriteLine("Prepared actual strict full-title plan from newly generated external source only. No queue, output or installation modified.");
+        if(authoritySha is not null)Console.WriteLine("MANAGED_APP_CATALOG_AUTHORITY_SHA256="+authoritySha);
+        Console.WriteLine("Prepared actual strict full-title plan from newly generated external source only. No queue, media output or production installation modified.");
         if(currency is not null)
         {
             Console.WriteLine("MANAGED_APP_CATALOG_CURRENCY_READY="+catalogPort);

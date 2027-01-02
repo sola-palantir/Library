@@ -20,6 +20,7 @@ internal sealed class ManagedCandidateAppSession
     readonly NativeCandidateGrant grant;
     readonly NativeCandidateApproval approval;
     readonly int? supervisedCatalogPort;
+    readonly InstalledCandidateSupervisor? candidateSupervisor;
     readonly CancellationTokenSource stopping=new();
     readonly object gate=new();
     Task? operation;
@@ -32,9 +33,9 @@ internal sealed class ManagedCandidateAppSession
     static string D<T>(T v)=>NativeReceiptRoundtrip.Digest(v);
     static void Require(bool value,string detail){if(!value)throw new InvalidOperationException(detail);}
     ManagedCandidateAppSession(NativeCandidateQueueStore store,ManagedCandidateAppPlan plan,string path,string sha,
-        NativeCandidateCapability capability,NativeCandidateGrant grant,NativeCandidateApproval approval,int? catalogPort) =>
-        (Store,this.plan,planPath,planSha,this.capability,this.grant,this.approval,supervisedCatalogPort)=(store,plan,path,sha,capability,grant,approval,catalogPort);
-    internal static ManagedCandidateAppSession Create(LibraryOptions options,string parent,int? supervisorCatalogPort=null)
+        NativeCandidateCapability capability,NativeCandidateGrant grant,NativeCandidateApproval approval,int? catalogPort,InstalledCandidateSupervisor? supervisor) =>
+        (Store,this.plan,planPath,planSha,this.capability,this.grant,this.approval,supervisedCatalogPort,candidateSupervisor)=(store,plan,path,sha,capability,grant,approval,catalogPort,supervisor);
+    internal static ManagedCandidateAppSession Create(LibraryOptions options,string parent,int? supervisorCatalogPort=null,InstalledCandidateSupervisor? candidateSupervisor=null)
     {
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Native managed candidate qualification requires Windows x64.");
         string path=options.CandidateManagedPlanPath??throw new InvalidOperationException("Approved managed plan missing.");
@@ -48,10 +49,20 @@ internal sealed class ManagedCandidateAppSession
         if(fullTitle)_=ManagedCandidateAppPlanContract.Remaining(plan,now);
         Require((plan.CatalogSelectionSha256 is not null)==(supervisorCatalogPort is not null),
             "Catalog-bound plans require the installed supervised catalog verification port; legacy unbound plans cannot use it.");
-        if(supervisorCatalogPort is {} catalogPort)CatalogCandidateCurrency.VerifyApproved(plan,catalogPort);
+        Require((supervisorCatalogPort is null)==(candidateSupervisor is null),"Actual installed supervisor required.");
+        if(supervisorCatalogPort is {} catalogPort)
+        {
+            candidateSupervisor!.AssertLive();
+            Require(candidateSupervisor.Startup.PlanSha256==sha&&candidateSupervisor.Startup.PlanPath==path&&
+                candidateSupervisor.Startup.CatalogPort==catalogPort,"Actual supervisor scope differs from plan.");
+            InstalledCatalogCurrency.VerifyApproved(plan,sha,catalogPort,candidateSupervisor.Authority,
+                candidateSupervisor.Startup.CatalogAuthoritySha256);
+            candidateSupervisor.AssertLive();
+        }
         now=DateTimeOffset.UtcNow;
         if(fullTitle)_=ManagedCandidateAppPlanContract.Remaining(plan,now);
         var expiry=fullTitle ? plan.ApprovedUntilUtc!.Value : now.AddHours(1);
+        if(candidateSupervisor is not null&&candidateSupervisor.Authority.ExpiresUtc<expiry)expiry=candidateSupervisor.Authority.ExpiresUtc;
         Require(expiry>now,"Managed approved plan lifetime expired.");
         var fixture=Path.GetDirectoryName(plan.InvocationPath)!;
         Require(Directory.EnumerateFileSystemEntries(parent).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{path,fixture}),
@@ -66,7 +77,7 @@ internal sealed class ManagedCandidateAppSession
         var approval=new NativeCandidateApproval(1,Id(),grant.GrantId,plan.CommandSha256,plan.Command.SourceProofSha256,
             NativeCandidateSupervision.HdrAbsent,NativeCandidateSupervision.NativeEvidence,now,grant.ExpiresUtc,D(grant));
         store.Admit(plan.Command,cap,grant,approval,now);
-        return new(store,plan,path,sha,cap,grant,approval,supervisorCatalogPort);
+        return new(store,plan,path,sha,cap,grant,approval,supervisorCatalogPort,candidateSupervisor);
     }
     internal object View(string token)
     {
@@ -74,9 +85,12 @@ internal sealed class ManagedCandidateAppSession
         {
             var rows=Store.ListReviews();
             bool fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
-            return new {mode="managed-native",label=fullTitle?"Administrator-reviewed strict full-title candidate (isolated staging only)":"Actual generated managed native qualification (staging only)",controlToken=token,
+            return new {mode="managed-native",label=candidateSupervisor is not null?"Generated installed catalog candidate qualification only (staging only)":fullTitle?"Administrator-reviewed strict full-title candidate (isolated staging only)":"Actual generated managed native qualification (staging only)",controlToken=token,
                 scope=plan.Scope,approvedFromUtc=plan.ApprovedFromUtc,approvedUntilUtc=plan.ApprovedUntilUtc,
                 approvedPlanSha256=fullTitle?planSha:null,catalogSelectionSha256=plan.CatalogSelectionSha256,
+                installedQualificationOnly=candidateSupervisor is not null?(bool?)true:null,
+                catalogAuthoritySha256=candidateSupervisor?.Startup.CatalogAuthoritySha256,
+                catalogAuthorityExpiresUtc=candidateSupervisor?.Authority.ExpiresUtc,
                 launchPending=pending,failureCategory,childDiagnostics,
                 jobs=rows.Select(j=>new {
                     jobId=j.Command.JobId,sourceLabel=(fullTitle?"Administrator-reviewed full title ":"Generated native approved ")+(plan.Command.Profile==ReviewedPpsCandidateContract.Cpu?"CPU":"GPU"),
@@ -102,7 +116,10 @@ internal sealed class ManagedCandidateAppSession
                 {
                     var reviewed=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
                     Require(D(reviewed)==D(plan),"Exact catalog-bound plan changed before claim.");
-                    CatalogCandidateCurrency.VerifyApproved(reviewed,port,stopping.Token);
+                    candidateSupervisor!.AssertLive();
+                    InstalledCatalogCurrency.VerifyApproved(reviewed,planSha,port,candidateSupervisor.Authority,
+                        candidateSupervisor.Startup.CatalogAuthoritySha256,stopping.Token);
+                    candidateSupervisor.AssertLive();
                 }
                 Require(!stopping.IsCancellationRequested,"Managed candidate stopped before claim.");
             },()=>DateTimeOffset.UtcNow);
@@ -132,7 +149,9 @@ internal sealed class ManagedCandidateAppSession
         {
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
             bool fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
-            var remaining=ManagedCandidateAppPlanContract.Remaining(plan,DateTimeOffset.UtcNow);
+            var nowStart=DateTimeOffset.UtcNow;
+            var remaining=ManagedCandidateAppPlanContract.Remaining(plan,nowStart);
+            if(candidateSupervisor is not null&&grant.ExpiresUtc-nowStart<remaining)remaining=grant.ExpiresUtc-nowStart;
             Require(remaining>TimeSpan.Zero,"Managed approved plan lifetime expired.");
             deadline.CancelAfter(remaining);var ct=deadline.Token;
             var reviewed=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);

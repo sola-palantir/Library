@@ -874,7 +874,29 @@ test("installed candidate workspace requires the exact catalog selection digest;
     isInstalledCandidateView(parseCandidateQueue(standalone)),
     false,
   );
-  const installed = { ...standalone, catalogSelectionSha256: "c".repeat(64) };
+  const installed = {
+    ...standalone,
+    catalogSelectionSha256: "c".repeat(64),
+    installedQualificationOnly: true,
+    catalogAuthoritySha256: "d".repeat(64),
+    catalogAuthorityExpiresUtc: "2027-01-01T00:10:00Z",
+  };
+  assert.throws(() =>
+    parseCandidateQueue({ ...standalone, catalogSelectionSha256: hash }),
+  );
+  assert.throws(() =>
+    parseCandidateQueue({
+      ...installed,
+      catalogAuthoritySha256: hash.slice(1),
+    }),
+  );
+  assert.equal(
+    fullTitleApprovalActive(
+      parseCandidateQueue(installed),
+      Date.parse("2027-01-01T00:11:00Z"),
+    ),
+    false,
+  );
   assert.equal(isInstalledCandidateView(parseCandidateQueue(installed)), true);
   for (const selection of ["", "invalid", "0".repeat(64), 12])
     assert.throws(() =>
@@ -882,7 +904,13 @@ test("installed candidate workspace requires the exact catalog selection digest;
     );
   assert.equal(
     isInstalledCandidateView(
-      parseCandidateQueue({ ...installed, catalogSelectionSha256: null }),
+      parseCandidateQueue({
+        ...installed,
+        catalogSelectionSha256: null,
+        installedQualificationOnly: null,
+        catalogAuthoritySha256: null,
+        catalogAuthorityExpiresUtc: null,
+      }),
     ),
     false,
   );

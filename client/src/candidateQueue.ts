@@ -153,6 +153,9 @@ export type CandidateQueueView = {
   approvedUntilUtc?: string | null;
   approvedPlanSha256?: string | null;
   catalogSelectionSha256?: string | null;
+  installedQualificationOnly?: boolean | null;
+  catalogAuthoritySha256?: string | null;
+  catalogAuthorityExpiresUtc?: string | null;
   recovery?: CandidateRecovery;
 };
 
@@ -502,6 +505,9 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       value.scope != null ||
       value.approvedPlanSha256 != null ||
       value.catalogSelectionSha256 != null ||
+      value.installedQualificationOnly != null ||
+      value.catalogAuthoritySha256 != null ||
+      value.catalogAuthorityExpiresUtc != null ||
       value.approvedFromUtc != null ||
       value.approvedUntilUtc != null ||
       !recoveryShape(value.recovery)
@@ -537,6 +543,26 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
   ) {
     throw new Error("Unexpected candidate approval scope.");
   }
+  const authorityUntil = utcMilliseconds(value.catalogAuthorityExpiresUtc);
+  if (value.catalogSelectionSha256 != null) {
+    if (
+      value.installedQualificationOnly !== true ||
+      !digestShape(value.catalogAuthoritySha256) ||
+      authorityUntil === null ||
+      from === null ||
+      until === null ||
+      authorityUntil <= from ||
+      authorityUntil > until
+    )
+      throw new Error(
+        "Exact generated installed catalog authority unavailable.",
+      );
+  } else if (
+    value.installedQualificationOnly != null ||
+    value.catalogAuthoritySha256 != null ||
+    value.catalogAuthorityExpiresUtc != null
+  )
+    throw new Error("Unexpected installed catalog authority.");
   const ids = new Set<string>();
   for (const row of value.jobs) {
     if (
@@ -629,7 +655,10 @@ export function isInstalledCandidateView(view: CandidateQueueView): boolean {
     view.scope === fullTitleScope &&
     view.jobs.length === 1 &&
     digestShape(view.approvedPlanSha256) &&
-    digestShape(view.catalogSelectionSha256)
+    digestShape(view.catalogSelectionSha256) &&
+    view.installedQualificationOnly === true &&
+    digestShape(view.catalogAuthoritySha256) &&
+    utcMilliseconds(view.catalogAuthorityExpiresUtc) !== null
   );
 }
 
@@ -702,7 +731,17 @@ export function fullTitleApprovalActive(
   if (view.scope !== fullTitleScope) return true;
   const from = utcMilliseconds(view.approvedFromUtc),
     until = utcMilliseconds(view.approvedUntilUtc);
-  return from !== null && until !== null && from <= now && now < until;
+  const authorityUntil = utcMilliseconds(view.catalogAuthorityExpiresUtc);
+  return (
+    from !== null &&
+    until !== null &&
+    from <= now &&
+    now < until &&
+    (view.catalogSelectionSha256 == null ||
+      (view.installedQualificationOnly === true &&
+        authorityUntil !== null &&
+        now < authorityUntil))
+  );
 }
 export function candidateModePresentation(
   mode: CandidateMode | undefined,

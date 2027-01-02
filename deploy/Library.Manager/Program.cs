@@ -13,9 +13,9 @@ public static class Program
         {
             try
             {
-                if(args.Length!=5||!int.TryParse(args[4],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var port))
-                    throw new ArgumentException("Exact candidate-open arguments required.");
-                return InstalledCandidateLauncher.Run(args[1],args[2],args[3],port);
+                if(args.Length!=6||!int.TryParse(args[4],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var port))
+                    throw new ArgumentException("Exact candidate-open arguments and separately approved generated catalog authority digest required.");
+                return InstalledCandidateLauncher.Run(args[1],args[2],args[3],port,args[5]);
             }
             catch(RecoveryLaunchNativeException error)
             {Console.Error.WriteLine($"Installed candidate workspace native stage {error.Operation}, code {error.NativeCode}; no automatic retry.");return 2;}

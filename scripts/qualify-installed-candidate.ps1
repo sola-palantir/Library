@@ -12,6 +12,7 @@
  [Parameter(Mandatory)][string]$PlanPath,
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovedPlanSha256,
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovedReleaseManifestSha256,
+ [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovedCurrencyAuthoritySha256,
  [Parameter(Mandatory)][string]$EvidenceRoot,
  [ValidateRange(1024,65535)][int]$CandidatePort=5111
 )
@@ -96,6 +97,12 @@ Require ($manifest.recoveryWorkspace -ceq 'installed-staging-recovery-v1' -and $
  $manifest.sourceTree -ceq $plan.installationTree -and $plan.managerExecutable -ceq $manager -and
  $plan.companionExecutable -ceq $companion -and (Sha $manager) -ceq $plan.managerSha256 -and
  (Sha $companion) -ceq $plan.companionSha256) 'Exact installed native workspace identity required'
+$authorityPath=Join-Path $SyntheticHome 'configuration/candidate-currency-authority.json'
+Require ((Sha $authorityPath) -ceq $ApprovedCurrencyAuthoritySha256) 'Exact separately provisioned generated catalog authority digest required'
+$authority=Get-Content -LiteralPath $authorityPath -Raw|ConvertFrom-Json -Depth 16
+Require ($authority.scope -ceq 'generated-installed-catalog-currency-v1' -and $authority.installationId -ceq $installation.id -and
+ $authority.manifestSha256 -ceq $ApprovedReleaseManifestSha256 -and $authority.planSha256 -ceq $ApprovedPlanSha256 -and
+ $authority.selectionSha256 -ceq $plan.catalogSelectionSha256 -and [DateTimeOffset]$authority.expiresUtc -gt [DateTimeOffset]::UtcNow) 'Exact generated catalog responder policy required'
 $base="http://127.0.0.1:$CandidatePort";$catalog="http://127.0.0.1:$($installation.port)"
 Require ((Invoke-RestMethod "$catalog/api/deployment/readiness" -NoProxy).ready -and
  (Invoke-WebRequest "$catalog/api/native-candidates" -NoProxy -SkipHttpErrorCheck).StatusCode -eq 404) 'Ordinary synthetic catalog must remain catalog-only'
@@ -103,16 +110,45 @@ $settings=Invoke-RestMethod "$catalog/api/settings" -NoProxy
 New-Item -ItemType Directory -Path $EvidenceRoot|Out-Null
 $checks=[Collections.Generic.List[string]]::new()
 function Check([bool]$condition,[string]$label){Require $condition $label;$checks.Add($label)}
-foreach($refusalArgs in @(@('candidate-open',$SyntheticHome,$PlanPath,('e'*64),"$CandidatePort"),
- @('candidate-open',$SyntheticHome,$PlanPath,$ApprovedPlanSha256,"$($installation.port)"))){
+foreach($refusalArgs in @(@('candidate-open',$SyntheticHome,$PlanPath,('e'*64),"$CandidatePort",$ApprovedCurrencyAuthoritySha256),
+ @('candidate-open',$SyntheticHome,$PlanPath,$ApprovedPlanSha256,"$($installation.port)",$ApprovedCurrencyAuthoritySha256),
+ @('candidate-open',$SyntheticHome,$PlanPath,$ApprovedPlanSha256,"$CandidatePort",('e'*64)))){
  & $manager @refusalArgs|Out-Null
- Check ($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $parent 'controller-state'))) 'Wrong digest or live catalog port refused before admission'
+ Check ($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $parent 'controller-state'))) 'Wrong plan/authority digest or live catalog port refused before admission'
 }
+# The exact retained API executable and apparently correct local environment
+# must still refuse direct redirection without the actual retained Manager
+# pipe peer, bounded startup frame and inherited exclusive lease.
+$directRuntime=Join-Path $EvidenceRoot 'direct-refusal-runtime'
+New-Item -ItemType Directory -Path $directRuntime|Out-Null
+$direct=[Diagnostics.ProcessStartInfo]::new((Join-Path $release 'recovery-workspace/api/Library.Api.exe'))
+$direct.UseShellExecute=$false;$direct.CreateNoWindow=$true
+$direct.RedirectStandardInput=$true;$direct.RedirectStandardOutput=$true;$direct.RedirectStandardError=$true
+$direct.Environment.Clear()
+$directEnvironment=@{
+ SystemRoot=$env:SystemRoot;WINDIR=$env:WINDIR;PATH=(Join-Path $env:SystemRoot 'System32');USERPROFILE=$env:USERPROFILE
+ TEMP=$directRuntime;TMP=$directRuntime;DOTNET_BUNDLE_EXTRACT_BASE_DIR=$directRuntime
+ ASPNETCORE_ENVIRONMENT='CandidateFullTitle';Library__CandidateQueueFixture='true';Library__CandidateFullTitleScope='true'
+ Library__ExecutionBackend='windows-worker';Library__DataPath=(Join-Path $parent 'catalog')
+ Library__CandidateManagedPlanPath=$PlanPath;Library__CandidateManagedPlanSha256=$ApprovedPlanSha256
+ Library__CandidateCatalogPort=[string]$installation.port
+}
+foreach($pair in $directEnvironment.GetEnumerator()){$direct.Environment[$pair.Key]=[string]$pair.Value}
+foreach($arg in @('--supervised-candidate','--urls',$base)){[void]$direct.ArgumentList.Add($arg)}
+$untrusted=[Diagnostics.Process]::Start($direct)
+try{
+ $directOut=$untrusted.StandardOutput.ReadToEndAsync();$directErr=$untrusted.StandardError.ReadToEndAsync()
+ $untrusted.StandardInput.Close()
+ Check ($untrusted.WaitForExit(30000) -and $untrusted.ExitCode -ne 0 -and
+  !(Test-Path -LiteralPath (Join-Path $parent 'controller-state')) -and
+  !(Test-Path -LiteralPath (Join-Path $parent 'admin-witness'))) 'Actual direct retained API env-only launch refused before admission'
+ [void]$directOut.GetAwaiter().GetResult();[void]$directErr.GetAwaiter().GetResult()
+}finally{if(!$untrusted.HasExited){$untrusted.Kill($true);[void]$untrusted.WaitForExit(10000)};$untrusted.Dispose()}
 $process=$null;$stdout=$null;$stderr=$null;$terminal=$false;$result=$null
 try{
  $start=[Diagnostics.ProcessStartInfo]::new($manager);$start.UseShellExecute=$false;$start.CreateNoWindow=$true
  $start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
- foreach($arg in @('candidate-open',$SyntheticHome,$PlanPath,$ApprovedPlanSha256,"$CandidatePort")){[void]$start.ArgumentList.Add($arg)}
+ foreach($arg in @('candidate-open',$SyntheticHome,$PlanPath,$ApprovedPlanSha256,"$CandidatePort",$ApprovedCurrencyAuthoritySha256)){[void]$start.ArgumentList.Add($arg)}
  $process=[Diagnostics.Process]::Start($start);$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
  $view=$null
  for($i=0;$i -lt 240;$i++){
@@ -170,7 +206,7 @@ try{
   !(Test-Path -LiteralPath (Join-Path $parent 'catalog')) -and
   (Invoke-RestMethod "$catalog/api/settings" -NoProxy|ConvertTo-Json -Depth 8 -Compress) -ceq ($settings|ConvertTo-Json -Depth 8 -Compress)) 'Ordinary synthetic installation/catalog state unchanged'
  $result=@{passed=$true;inventedOnly=$true;archiveEligible=$false;profile=$plan.command.profile;planSha256=$ApprovedPlanSha256;
-  manifestSha256=$ApprovedReleaseManifestSha256;sourceSha256=$sourceSha;candidateSha256=$candidate.sha256;terminalReceiptSha256=$completed.signedReceiptSha256;checks=$checks}
+  manifestSha256=$ApprovedReleaseManifestSha256;catalogAuthoritySha256=$ApprovedCurrencyAuthoritySha256;sourceSha256=$sourceSha;candidateSha256=$candidate.sha256;terminalReceiptSha256=$completed.signedReceiptSha256;checks=$checks}
  $result|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'installed-candidate-result.json') -Encoding utf8NoBOM
 }finally{
  if($null -ne $process){

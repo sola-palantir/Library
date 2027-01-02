@@ -914,7 +914,8 @@ export function CandidateJobs({
         (candidateOnly &&
           (!isInstalledCandidateView(latest) ||
             latest.approvedPlanSha256 !== view?.approvedPlanSha256 ||
-            latest.catalogSelectionSha256 !== view?.catalogSelectionSha256)) ||
+            latest.catalogSelectionSha256 !== view?.catalogSelectionSha256 ||
+            latest.catalogAuthoritySha256 !== view?.catalogAuthoritySha256)) ||
         (action === "start"
           ? !fullTitleApprovalActive(latest) ||
             !canStartCandidate(
@@ -1166,7 +1167,11 @@ export function CandidateJobs({
       <div className={"candidate-notice " + (native ? "native" : "")}>
         <ShieldCheck size={20} aria-hidden="true" />
         <div>
-          <strong>{modeView.title}</strong>
+          <strong>
+            {view?.installedQualificationOnly
+              ? "Generated installed candidate qualification only"
+              : modeView.title}
+          </strong>
           <p>
             {view?.label ? view.label + ". " : ""}
             {modeView.notice}
@@ -1191,6 +1196,15 @@ export function CandidateJobs({
                       "Catalog selection SHA-256",
                       view.catalogSelectionSha256,
                       true,
+                    ] as Fact,
+                    [
+                      "Catalog authority SHA-256",
+                      view.catalogAuthoritySha256 ?? "Unavailable",
+                      true,
+                    ] as Fact,
+                    [
+                      "Catalog authority expires (UTC)",
+                      utc(view.catalogAuthorityExpiresUtc),
                     ] as Fact,
                   ]
                 : []),

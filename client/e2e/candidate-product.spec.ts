@@ -849,6 +849,11 @@ test("installed candidate workspace accepts only catalog-bound strict authority 
     approvedUntilUtc: new Date(now + 3600000).toISOString(),
     approvedPlanSha256: planSha,
     catalogSelectionSha256: missingSelection ? null : selectionSha,
+    installedQualificationOnly: missingSelection ? null : true,
+    catalogAuthoritySha256: missingSelection ? null : "e".repeat(64),
+    catalogAuthorityExpiresUtc: missingSelection
+      ? null
+      : new Date(now + 600000).toISOString(),
     jobs: [
       {
         jobId: id,

@@ -70,6 +70,11 @@ public static class AvcReviewedPpsProofHarness
         [(byte)(sps.Length >> 8), (byte)sps.Length, .. sps, 1, (byte)(pps.Length >> 8), (byte)pps.Length, .. pps];
 
     public static string Run(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot, false).GetAwaiter().GetResult();
+    // The actual catalog scan must observe exactly one generated media leaf.
+    // Keep the separate invented remux reference outside the authorized
+    // source directory; retain it and its hash, never delete the reference.
+    public static string RunCatalogFixture(string testParent,string toolsRoot) =>
+        RunAsync(testParent,toolsRoot,false,true).GetAwaiter().GetResult();
     public static string RunInitialVariant(string testParent, string toolsRoot) => RunAsync(testParent, toolsRoot, true).GetAwaiter().GetResult();
     // Explicit invented-only path. The exact build package contains one
     // immutable generated clock fixture, never a user-selected media path.
@@ -173,7 +178,7 @@ public static class AvcReviewedPpsProofHarness
         }
     }
 
-    static async Task<string> RunAsync(string testParent, string toolsRoot, bool initialVariant)
+    static async Task<string> RunAsync(string testParent, string toolsRoot, bool initialVariant,bool catalogFixture=false)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) throw new PlatformNotSupportedException();
         testParent = Path.GetFullPath(testParent); toolsRoot = Path.GetFullPath(toolsRoot);
@@ -222,7 +227,7 @@ public static class AvcReviewedPpsProofHarness
             hashes.Add(elementary, Hash(elementary));
             var srt = Path.Combine(source, "invented.srt");
             Write(srt, "1\n00:00:00,100 --> 00:00:01,900\nInvented subtitle.\n"); hashes.Add(srt, Hash(srt));
-            var remux = Path.Combine(source, "invented-remux.mkv");
+            var remux = Path.Combine(catalogFixture?home:source, "invented-remux.mkv");
             var fixture = Path.Combine(source, "invented.mkv");
             await Tool(tools.Resolve("bin/ffmpeg.exe"), source, [..prefix,
                 "-f", "h264", "-r", "24", "-i", elementary, "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000:duration=2",

@@ -85,12 +85,10 @@ public sealed class CandidateWorkspaceHostTests
         =>Assert.Equal(expected,RecoveryWorkspaceHost.Allows(method,path,fullTitle:true));
 
     [Fact]
-    public async Task WindowsActualAdmittedStrictCandidateHostRefusesSentinelWorkerAndNeverCreatesCatalog()
+    public async Task WindowsCatalogBoundPlanAndLoopbackResponderCannotAdmitWithoutInstalledPeer()
     {
         if(!OperatingSystem.IsWindows())return;
         using var fixture=new ManagedCandidateAppPlanTests.FullTitleScratch(catalogLeaf:true);
-        // The fixture is invented structural proof + nonexecutable text
-        // apphosts, not a successful native result or source-media fixture.
         var now=DateTimeOffset.UtcNow;
         var selection=CatalogCurrencyTests.SelectionFor(fixture.Plan.Command,fixture.SourceRoot);
         var approved=CatalogCandidateSelectionContract.Preview(selection);
@@ -101,82 +99,11 @@ public sealed class CandidateWorkspaceHostTests
         int port=FreePort();string url=$"http://127.0.0.1:{port}";
         var env=Env(fixture.Parent,fixture.Pathname,sha,catalog.Port);
         var builder=RecoveryWorkspaceHost.CreateSupervisedBuilder(url,key=>env.GetValueOrDefault(key),true);
-        builder.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,port));
         var options=builder.Configuration.GetSection("Library").Get<LibraryOptions>()!;
-        var accepted=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName,catalog.Port)!;
-        Assert.True(accepted.IsManagedFullTitle);Assert.False(accepted.IsRecovery);
-        var input=new Pipe();
-        Task run=RecoveryWorkspaceHost.RunAsync(builder,accepted,true,()=>input.Reader.AsStream(),fullTitle:true);
-        try
-        {
-            using var http=new HttpClient(new HttpClientHandler{UseProxy=false}){BaseAddress=new Uri(url),Timeout=TimeSpan.FromSeconds(5)};
-            JsonDocument? view=null;
-            for(int i=0;i<80;i++)
-            {
-                if(run.IsFaulted)await run;
-                try{view=JsonDocument.Parse(await http.GetStringAsync("/api/native-candidates"));break;}catch(HttpRequestException){await Task.Delay(100);}
-            }
-            Assert.NotNull(view);
-            using(view)
-            {
-                var root=view.RootElement;
-                Assert.Equal("managed-native",root.GetProperty("mode").GetString());
-                Assert.Equal(sha,root.GetProperty("approvedPlanSha256").GetString());
-                Assert.Equal(approved.SelectionSha256,root.GetProperty("catalogSelectionSha256").GetString());
-                var row=root.GetProperty("jobs")[0];var state=row.GetProperty("snapshot").GetProperty("state");
-                Assert.Equal("queued",state.GetProperty("status").GetString());
-                string job=plan.Command.JobId,start=$"/api/native-candidates/{job}/start";
-                using var execution=JsonDocument.Parse(await http.GetStringAsync("/api/execution"));
-                Assert.Equal("candidate",execution.RootElement.GetProperty("workspaceMode").GetString());
-                foreach(var path in new[]{"/api/catalog","/api/settings","/api/jobs","/api/updates","/api/deployment/readiness"})
-                    Assert.Equal(HttpStatusCode.NotFound,(await http.GetAsync(path)).StatusCode);
-                Assert.Equal(HttpStatusCode.NotFound,(await http.PostAsync($"/api/native-candidates/{job}/recover",new StringContent("{}",Encoding.UTF8,"application/json"))).StatusCode);
-                var revision=state.GetProperty("revision").GetInt64();
-                StringContent Body(string commandSha)=>new(ExecutionContract.Serialize(new{expectedRevision=revision,commandSha256=commandSha}),Encoding.UTF8,"application/json");
-                // The endpoint intentionally requires exactly application/json,
-                // including no charset suffix in the transport media type.
-                StringContent ExactBody(string commandSha)
-                {
-                    var content=Body(commandSha);content.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");return content;
-                }
-                Assert.Equal(HttpStatusCode.Forbidden,(await http.PostAsync(start,ExactBody(plan.CommandSha256))).StatusCode);
-                http.DefaultRequestHeaders.Add("X-Qualification-Control",root.GetProperty("controlToken").GetString());
-                Assert.Equal(HttpStatusCode.Conflict,(await http.PostAsync(start,ExactBody(new string('e',64)))).StatusCode);
-                catalog.Mode="stale";
-                Assert.Equal(HttpStatusCode.Conflict,(await http.PostAsync(start,ExactBody(plan.CommandSha256))).StatusCode);
-                using(var unchanged=JsonDocument.Parse(await http.GetStringAsync("/api/native-candidates")))
-                {
-                    var rowAfter=unchanged.RootElement.GetProperty("jobs")[0].GetProperty("snapshot");
-                    Assert.Equal("queued",rowAfter.GetProperty("state").GetProperty("status").GetString());
-                    Assert.Equal(revision,rowAfter.GetProperty("state").GetProperty("revision").GetInt64());
-                    Assert.Equal(JsonValueKind.Null,rowAfter.GetProperty("claim").ValueKind);
-                }
-                catalog.Mode="correct";
-                Assert.Equal(HttpStatusCode.Accepted,(await http.PostAsync(start,ExactBody(plan.CommandSha256))).StatusCode);
-                bool refused=false;
-                for(int i=0;i<80;i++)
-                {
-                    using var observed=JsonDocument.Parse(await http.GetStringAsync("/api/native-candidates"));
-                    var candidate=observed.RootElement.GetProperty("jobs")[0];
-                    var snapshot=candidate.GetProperty("snapshot");
-                    if(snapshot.GetProperty("state").GetProperty("status").GetString()=="review-required")
-                    {
-                        Assert.False(candidate.GetProperty("launchAllowed").GetBoolean());
-                        Assert.Equal(JsonValueKind.Null,snapshot.GetProperty("completedCandidate").ValueKind);
-                        refused=true;break;
-                    }
-                    await Task.Delay(125);
-                }
-                Assert.True(refused,"Sentinel worker must fail closed; never candidate-completed.");
-                Assert.Equal(HttpStatusCode.Conflict,(await http.PostAsync(start,ExactBody(plan.CommandSha256))).StatusCode);
-            }
-        }
-        finally
-        {
-            try{if(!run.IsCompleted)await input.Writer.WriteAsync("stop\n"u8.ToArray());}
-            finally{await input.Writer.CompleteAsync();try{await run.WaitAsync(TimeSpan.FromSeconds(45));}finally{accepted.Stop();}}
-        }
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName,catalog.Port));
         Assert.False(Directory.Exists(Path.Combine(fixture.Parent,"catalog")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Parent,"controller-state")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Parent,"admin-witness")));
         Assert.Empty(Directory.GetFileSystemEntries(fixture.WorkerState));
         Assert.Empty(Directory.GetFileSystemEntries(fixture.Stage));
     }

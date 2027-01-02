@@ -271,9 +271,10 @@ internal static class InstalledRecoveryLauncher
     internal static int RunContainedWorkspace(RecoveryPinnedNamespace pinned,RecoveryPinnedNamespace.DirectoryPin homePin,
         RecoveryPinnedNamespace.DirectoryPin parentPin,StateStore store,RecoveryPinnedNamespace.Identity leaseIdentity,
         string releaseRoot,string workspace,Artifact[] artifacts,string[] historical,string parent,string planPath,
-        string planSha,int port,DateTimeOffset approvalExpiry,Action assertFresh,ManagedCandidateAppPlan? candidatePlan=null)
+        string planSha,int port,DateTimeOffset approvalExpiry,Action assertFresh,ManagedCandidateAppPlan? candidatePlan=null,CandidateSupervisorStartup? candidateStartup=null)
     {
         bool fullTitle=candidatePlan is not null;
+        Require(fullTitle==(candidateStartup is not null),"exact installed candidate supervisor context required");
         string label=fullTitle?"candidate":"recovery";
         // Use a unique private runtime extraction directory, never a shared
         // .NET bundle cache or the historical/controller/installation roots.
@@ -311,7 +312,8 @@ internal static class InstalledRecoveryLauncher
             var image=pinned.VerifiedLaunchImage(executable);
             using var child=RecoveryContainedProcess.Start(image.Lexical,working,
                 [fullTitle?"--supervised-candidate":"--supervised-recovery","--urls",url],EnvironmentFor(parent,planPath,planSha,runtime,fullTitle,fullTitle?store.Installation.Port:null),image.Native,
-                ()=>Require(pinned.VerifiedLaunchImage(executable)==image,"exact launch alias changed while child suspended"));
+                ()=>Require(pinned.VerifiedLaunchImage(executable)==image,"exact launch alias changed while child suspended"),
+                candidateStartup,candidateStartup is null?null:store.HeldLease.SafeFileHandle);
             bool ready=Ready(child,port,planSha,stop.Task,approvalExpiry,candidatePlan).GetAwaiter().GetResult();
             if(ready)
             {
@@ -319,11 +321,13 @@ internal static class InstalledRecoveryLauncher
                 {
                     // The admitted full-title controller has its own SQLite
                     // queue and independently witnessed state. Hold their
-                    // exact directory identities (not database files, which
-                    // must remain writable) from readiness until shutdown.
+                    // exact directory identities (not database files) from
+                    // readiness until shutdown. Only these two direct leaf
+                    // directories share write access, never delete sharing;
+                    // SQLite journals and witness replacement remain legal.
                     // Native worker stage/state are intentionally NOT pinned.
-                    var controller=pinned.PinDirectory(Path.Combine(parent,"controller-state"));
-                    var witness=pinned.PinDirectory(Path.Combine(parent,"admin-witness"));
+                    var controller=pinned.PinMutableControllerLeaf(parentPin,"controller-state");
+                    var witness=pinned.PinMutableControllerLeaf(parentPin,"admin-witness");
                     Require(controller.Physical==parentPin.Physical.TrimEnd('\\')+"\\controller-state"&&
                         witness.Physical==parentPin.Physical.TrimEnd('\\')+"\\admin-witness"&&controller.Id!=witness.Id,
                         "exact isolated queue and witness physical directories required");

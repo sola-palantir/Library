@@ -36,7 +36,9 @@ if(supervisedCandidate&&(!options.CandidateFullTitleScope||options.CandidateReco
     throw new InvalidOperationException("Supervised candidate mode requires exact isolated strict full-title scope.");
 int? supervisedCatalogPort=supervisedCandidate?Library.Execution.CatalogCandidateCurrency.ParsePort(
     builder.Configuration[Library.Execution.CatalogCandidateCurrency.PortConfiguration],candidateFixturePort!.Value):null;
-var candidateQueue=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName,supervisedCatalogPort);
+using var candidateSupervisor=supervisedCandidate?InstalledCandidateSupervisor.Authenticate(
+    options.CandidateManagedPlanPath!,options.CandidateManagedPlanSha256!,supervisedCatalogPort!.Value,candidateFixturePort!.Value):null;
+var candidateQueue=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName,supervisedCatalogPort,candidateSupervisor);
 if(candidateQueue?.IsRecovery==true)
 {
     await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervisedRecovery);
@@ -44,7 +46,7 @@ if(candidateQueue?.IsRecovery==true)
 }
 if(supervisedCandidate&&candidateQueue?.IsManagedFullTitle==true)
 {
-    await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervised:true,fullTitle:true);
+    await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervised:true,testSupervisorInput:()=>candidateSupervisor!.Input,fullTitle:true);
     return;
 }
 if(supervisedWorkspace)throw new InvalidOperationException("Supervised workspace admission refused.");

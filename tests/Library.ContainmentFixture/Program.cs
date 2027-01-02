@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 
 // Test-only fixed process fixture. No media, shell, network or reusable dispatch.
+if(args is ["peer"])return PeerFixture.Run();
 if(args is ["hold"])
 {
     Thread.Sleep(TimeSpan.FromMinutes(2));
