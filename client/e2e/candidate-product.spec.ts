@@ -125,6 +125,17 @@ test("actual product navigation hides disabled candidate queue", async ({
     page.getByRole("button", { name: "Candidate jobs", exact: true }),
   ).toHaveCount(0);
   await expect(page.getByTestId("qualification-job")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Recovery workspace", exact: true })
+    .click();
+  const info = page.getByTestId("recovery-workspace-info");
+  await expect(info).toContainText("Library.Manager.exe recovery-open");
+  await expect(
+    info.getByRole("link", { name: "Read the recovery operator guide" }),
+  ).toHaveAttribute("href", /github\.com\/sola-palantir\/Library/);
+  await expect(
+    page.getByRole("button", { name: "Resume verification", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("actual product API qualification enforces exact revisions and refuses unauthorized controls", async ({
@@ -654,17 +665,34 @@ test("invented recovery projection separates verification, cancellation and reco
     }
     return route.abort();
   });
+  const apiRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/")) apiRequests.push(path);
+  });
   await page.route("**/api/execution", async (route) => {
     const actual = await route.fetch();
     await route.fulfill({
       response: actual,
-      json: { ...(await actual.json()), candidateQueueEnabled: true },
+      json: {
+        ...(await actual.json()),
+        workspaceMode: "recovery",
+        candidateQueueEnabled: true,
+        backend: "windows-worker",
+        localExecution: false,
+        mediaTransfer: false,
+        workerConnected: false,
+      },
     });
   });
   await navigate(page);
-  await page
-    .getByRole("button", { name: "Candidate jobs", exact: true })
-    .click();
+  await expect(page.getByTestId("recovery-workspace-shell")).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Main navigation" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Settings", exact: true }),
+  ).toHaveCount(0);
   const card = page.getByTestId("recovery-card");
   const refresh = page.getByRole("button", { name: "Refresh candidate queue" });
   const resume = page.getByRole("button", {
@@ -742,9 +770,13 @@ test("invented recovery projection separates verification, cancellation and reco
   complete = true;
   revision = 20;
   await navigate(page);
-  await page
-    .getByRole("button", { name: "Candidate jobs", exact: true })
-    .click();
+  await expect(page.getByTestId("recovery-workspace-shell")).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Main navigation" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Settings", exact: true }),
+  ).toHaveCount(0);
   const evidence = card.getByTestId("recovery-completed-evidence");
   await expect(evidence).toContainText("no ordinary terminal receipt");
   await expect(evidence).toContainText("Historical encoder metrics");
@@ -756,4 +788,13 @@ test("invented recovery projection separates verification, cancellation and reco
     fullPage: true,
   });
   expect(requests).toHaveLength(2);
+  expect(
+    apiRequests.every(
+      (path) =>
+        path === "/api/execution" ||
+        path === "/api/native-candidates" ||
+        path === "/api/native-candidates/" + id + "/recover" ||
+        path === "/api/native-candidates/" + id + "/control",
+    ),
+  ).toBe(true);
 });

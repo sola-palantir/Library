@@ -775,7 +775,11 @@ function RecoveryCard({
   );
 }
 
-export function CandidateJobs() {
+export function CandidateJobs({
+  recoveryOnly = false,
+}: {
+  recoveryOnly?: boolean;
+}) {
   const [view, setView] = useState<CandidateQueueView | null>(null);
   const [online, setOnline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -800,56 +804,61 @@ export function CandidateJobs() {
     promise: Promise<boolean>;
   } | null>(null);
 
-  const refresh = useCallback((manual = false): Promise<boolean> => {
-    if (inFlight.current) return inFlight.current.promise;
-    const controller = new AbortController();
-    const epoch = generation.current;
-    setRefreshing(true);
-    const promise = (async () => {
-      try {
-        const response = await fetch("/api/native-candidates", {
-          headers: { Accept: "application/json" },
-          cache: "no-store",
-          credentials: "same-origin",
-          signal: AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(15000),
-          ]),
-        });
-        if (!response.ok) throw new Error("Candidate queue unavailable");
-        const next = parseCandidateQueue(await response.json());
-        if (!alive.current || generation.current !== epoch) return false;
-        current.current = next;
-        connected.current = true;
-        setView(next);
-        setOnline(true);
-        if (manual)
-          setMessage({ text: "Queue state refreshed.", error: false });
-        else
-          setMessage((old) =>
-            old?.text.startsWith("Candidate queue unavailable") ? null : old,
-          );
-        return true;
-      } catch {
-        if (!alive.current || generation.current !== epoch) return false;
-        connected.current = false;
-        setOnline(false);
-        setMessage({
-          text: "Candidate queue unavailable. Showing last received evidence only; controls disabled until refresh succeeds.",
-          error: true,
-        });
-        return false;
-      } finally {
-        if (inFlight.current?.controller === controller) {
-          inFlight.current = null;
-          if (alive.current && generation.current === epoch)
-            setRefreshing(false);
+  const refresh = useCallback(
+    (manual = false): Promise<boolean> => {
+      if (inFlight.current) return inFlight.current.promise;
+      const controller = new AbortController();
+      const epoch = generation.current;
+      setRefreshing(true);
+      const promise = (async () => {
+        try {
+          const response = await fetch("/api/native-candidates", {
+            headers: { Accept: "application/json" },
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(15000),
+            ]),
+          });
+          if (!response.ok) throw new Error("Candidate queue unavailable");
+          const next = parseCandidateQueue(await response.json());
+          if (recoveryOnly && next.mode !== "managed-recovery")
+            throw new Error("Recovery workspace response refused");
+          if (!alive.current || generation.current !== epoch) return false;
+          current.current = next;
+          connected.current = true;
+          setView(next);
+          setOnline(true);
+          if (manual)
+            setMessage({ text: "Queue state refreshed.", error: false });
+          else
+            setMessage((old) =>
+              old?.text.startsWith("Candidate queue unavailable") ? null : old,
+            );
+          return true;
+        } catch {
+          if (!alive.current || generation.current !== epoch) return false;
+          connected.current = false;
+          setOnline(false);
+          setMessage({
+            text: "Candidate queue unavailable. Showing last received evidence only; controls disabled until refresh succeeds.",
+            error: true,
+          });
+          return false;
+        } finally {
+          if (inFlight.current?.controller === controller) {
+            inFlight.current = null;
+            if (alive.current && generation.current === epoch)
+              setRefreshing(false);
+          }
         }
-      }
-    })();
-    inFlight.current = { controller, promise };
-    return promise;
-  }, []);
+      })();
+      inFlight.current = { controller, promise };
+      return promise;
+    },
+    [recoveryOnly],
+  );
 
   useEffect(() => {
     alive.current = true;

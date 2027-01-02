@@ -38,6 +38,50 @@ def safe_path(name):
     return PurePosixPath(name)
 
 
+RECOVERY_PREFIX = "recovery-workspace/"
+RECOVERY_CAPABILITY = "installed-staging-recovery-v1"
+RECOVERY_APPHOSTS = {"api/Library.Api.exe", "manager/Library.Manager.exe", "companion/Library.Companion.exe"}
+RECOVERY_FIXED_FILES = RECOVERY_APPHOSTS | {
+    "api/appsettings.json", "api/wwwroot/index.html",
+    "api/ASPNET-LICENSE.TXT", "api/ASPNET-THIRD-PARTY-NOTICES.TXT",
+    *(f"{app}/{notice}" for app in ("api", "manager", "companion")
+      for notice in ("LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT")),
+}
+RECOVERY_ASSET = re.compile(r"api/wwwroot/assets/[A-Za-z0-9_.-]+\.(?:js|css|svg|png|jpg|jpeg|webp|ico|woff|woff2)")
+
+
+def validate_recovery_workspace(manifest, artifacts):
+    """Mirror the installed Manager manifest capability gate.
+    Older catalog-only bundles without the capability remain valid.
+    """
+    subtree = {name: item for name, item in artifacts.items()
+               if name.casefold() == RECOVERY_PREFIX[:-1] or name.casefold().startswith(RECOVERY_PREFIX)}
+    capability = manifest.get("recoveryWorkspace")
+    if capability is None:
+        if subtree:
+            raise ValueError("Unadvertised recovery workspace artifacts refused")
+        return
+
+    def git_hash(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[a-f0-9]{40}", value)) and value != "0" * 40
+
+    if (capability != RECOVERY_CAPABILITY or not git_hash(manifest.get("sourceCommit"))
+            or not git_hash(manifest.get("sourceTree"))):
+        raise ValueError("Unsupported recovery workspace capability or missing exact source provenance")
+    if any(not name.startswith(RECOVERY_PREFIX) for name in subtree):
+        raise ValueError("Recovery workspace path casing differs")
+    relative = {name[len(RECOVERY_PREFIX):]: item for name, item in subtree.items()}
+    if not RECOVERY_FIXED_FILES <= set(relative) or not any(
+            name.startswith("api/wwwroot/assets/") and name.endswith(".js") for name in relative):
+        raise ValueError("Incomplete recovery workspace package")
+    for name in RECOVERY_APPHOSTS:
+        if not 10000000 <= relative[name]["bytes"] <= 512 * 1024**2:
+            raise ValueError("Recovery apphost must be a bounded private single-file executable")
+    if any(name not in RECOVERY_FIXED_FILES and not RECOVERY_ASSET.fullmatch(name) for name in relative):
+        raise ValueError("Unexpected recovery workspace artifact")
+
+
+
 def qualify_archive(archive, destination):
     expected = sidecar(archive.with_suffix(".zip.sha256"), archive.name)
     expected_manifest = sidecar(archive.with_suffix(".manifest.sha256"), "release.json")
@@ -80,6 +124,7 @@ def qualify_archive(archive, destination):
         for name in ("manager/Library.Manager.exe", "companion/Library.Companion.exe", manifest["imageFile"]):
             if name not in artifacts:
                 raise ValueError(f"Required release component missing: {name}")
+        validate_recovery_workspace(manifest, artifacts)
         # Check prefixes before extracting to prevent collisions even when the ZIP
         # omits a directory entry or has case-varying names below directories.
         prefixes = {}

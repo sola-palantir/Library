@@ -66,6 +66,7 @@ type Area =
   | "Discs"
   | "Jobs"
   | "Candidate jobs"
+  | "Recovery workspace"
   | "Settings";
 const areas = [
   { name: "Library", icon: ListVideo },
@@ -75,6 +76,7 @@ const areas = [
   { name: "Discs", icon: Disc3 },
   { name: "Jobs", icon: Layers3 },
   { name: "Candidate jobs", icon: ShieldCheck },
+  { name: "Recovery workspace", icon: ShieldCheck },
   { name: "Settings", icon: Settings2 },
 ] as const;
 const fields = ["name", "year", "genre", "plot"];
@@ -580,7 +582,9 @@ function App() {
                             ? "Work in progress"
                             : area === "Candidate jobs"
                               ? "Candidate jobs"
-                              : "Workspace settings"}
+                              : area === "Recovery workspace"
+                                ? "Recovery workspace"
+                                : "Workspace settings"}
               </h1>
               <p>
                 {area === "Library"
@@ -597,7 +601,9 @@ function App() {
                             ? "Durable operations, with a history you can trust."
                             : area === "Candidate jobs"
                               ? "Protected qualification queue and separate candidate-only receipt evidence."
-                              : "Explicit roots, sensible defaults and a portable catalog."}
+                              : area === "Recovery workspace"
+                                ? "Separately approved staging verification. No catalog processing is enabled."
+                                : "Explicit roots, sensible defaults and a portable catalog."}
               </p>
             </div>
             {["Library", "Inbox"].includes(area) &&
@@ -1331,6 +1337,7 @@ function App() {
           {area === "Candidate jobs" && candidateQueueEnabled && (
             <CandidateJobs />
           )}
+          {area === "Recovery workspace" && <RecoveryWorkspaceInfo />}
           {area === "Settings" && settings && (
             <SettingsPanel
               updates={updates}
@@ -1830,8 +1837,157 @@ function SettingsPanel({
     </div>
   );
 }
+function RecoveryWorkspaceInfo() {
+  return (
+    <section className="settings-card" data-testid="recovery-workspace-info">
+      <h2>
+        <ShieldCheck size={19} /> Open separately, with exact local approval
+      </h2>
+      <p>
+        The normal catalog cannot open or control recovery. A current Ready
+        Windows installation with the installed-staging-recovery-v1 capability
+        may open a separate foreground Recovery workspace using the single-file
+        Manager in the current retained release's recovery-workspace/manager
+        directory.
+      </p>
+      <p>
+        Prepare and independently approve the exact historical recovery plan
+        first. The command requires the installed home, approved plan path,
+        trusted SHA-256 and a separate loopback port. No paths, credentials or
+        commands are sent by this page.
+      </p>
+      <pre className="recovery-command">
+        <code>
+          {
+            "Library.Manager.exe recovery-open <home> <approved-plan-path> <approved-plan-sha256> <port>"
+          }
+        </code>
+      </pre>
+      <p>
+        Use the local address reported by the Manager, not this catalog. Keep
+        the foreground Manager running; Ctrl+C requests shutdown. Only
+        previously opted-in, independently proven retained DTS recovery lineage
+        is eligible. No rerun encode, source change, ordinary terminal receipt,
+        archive or Plex action.
+      </p>
+      <a
+        className="button"
+        href="https://github.com/sola-palantir/Library/blob/main/docs/native-candidate-managed-app.md#installed-recovery-workspace-foreground-staging-only"
+        target="_blank"
+        rel="noreferrer"
+      >
+        Read the recovery operator guide <ArrowRight size={14} />
+      </a>
+    </section>
+  );
+}
+function RecoveryWorkspace() {
+  return (
+    <div
+      className="recovery-workspace-shell"
+      data-testid="recovery-workspace-shell"
+    >
+      <header className="recovery-workspace-header">
+        <span className="brand">
+          <span className="brand-icon">
+            <Layers3 size={22} />
+          </span>
+          Library<span className="brand-dot">.</span>
+        </span>
+        <span className="candidate-mode native">
+          <ShieldCheck size={14} /> Isolated recovery workspace
+        </span>
+      </header>
+      <main className="page recovery-workspace-page">
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">EXACT APPROVED STAGING VERIFICATION</div>
+            <h1>Recovery workspace</h1>
+            <p>
+              One separately approved recovery plan. No ordinary catalog,
+              integrations, encoding or publication to source media.
+            </p>
+          </div>
+        </div>
+        <CandidateJobs recoveryOnly />
+      </main>
+    </div>
+  );
+}
+
+function WorkspaceEntry() {
+  const [mode, setMode] = useState<
+    "loading" | "catalog" | "recovery" | "refused"
+  >("loading");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        // Determine the server-confirmed scope BEFORE mounting the ordinary
+        // catalog (whose initial effects fetch settings, updates and media).
+        const response = await fetch("/api/execution", {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(15000),
+          ]),
+        });
+        if (!response.ok) throw new Error("Workspace unavailable");
+        const scope = await response.json();
+        if (!alive) return;
+        if (
+          scope.workspaceMode === "recovery" &&
+          scope.candidateQueueEnabled === true &&
+          scope.backend === "windows-worker" &&
+          scope.localExecution === false &&
+          scope.mediaTransfer === false
+        )
+          setMode("recovery");
+        else if (scope.workspaceMode === "catalog") setMode("catalog");
+        else setMode("refused");
+      } catch {
+        if (alive) setMode("refused");
+      }
+    })();
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, [attempt]);
+  if (mode === "catalog") return <App />;
+  if (mode === "recovery") return <RecoveryWorkspace />;
+  return (
+    <div className="recovery-workspace-shell">
+      <main className="page recovery-workspace-page">
+        <h1>
+          {mode === "loading"
+            ? "Connecting to Library…"
+            : "Workspace unavailable"}
+        </h1>
+        <p>
+          {mode === "loading"
+            ? "Checking the server-confirmed workspace scope."
+            : "Unable to establish the current workspace scope. No catalog or recovery controls have been opened."}
+        </p>
+        {mode === "refused" && (
+          <button
+            onClick={() => {
+              setMode("loading");
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Check again
+          </button>
+        )}
+      </main>
+    </div>
+  );
+}
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <WorkspaceEntry />
   </StrictMode>,
 );

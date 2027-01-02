@@ -31,7 +31,13 @@ for (const mode of ["stream-copy", "x265-sdr-sample"]) {
     await page.route("**/api/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
       let value: unknown = {};
-      if (path === "/api/catalog")
+      if (path === "/api/execution")
+        value = {
+          workspaceMode: "catalog",
+          backend: "linux-local",
+          candidateQueueEnabled: false,
+        };
+      else if (path === "/api/catalog")
         value = {
           total: 1,
           items: [

@@ -28,12 +28,20 @@ jobs:
       version: ${{ steps.policy.outputs.version }}
       baseline_version: ${{ steps.policy.outputs.baseline_version }}
     steps:
+      # Both operator and disposable qualification packages must identify
+      # the same exact tracked head (not a synthetic pull-request merge ref).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
       - name: Use the classic Docker image store on the disposable hosted runner
         env:
           LIBRARY_RUNNER_ENVIRONMENT: ${{ runner.environment }}

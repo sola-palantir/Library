@@ -4,14 +4,36 @@ using Library.Api;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (args.SequenceEqual(new[]{"--version"}))
+{
+    Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return;
+}
+bool supervisedRecovery=args.Contains("--supervised-recovery",StringComparer.Ordinal);
+if(supervisedRecovery)
+{
+    if(args.Length!=3||args[0]!="--supervised-recovery"||args[1]!="--urls"||!Console.IsInputRedirected)
+        throw new InvalidOperationException("Supervised recovery requires exact loopback arguments and a private redirected input pipe.");
+    args=args[1..];
+}
 if (args.FirstOrDefault() == "--deployment") { Environment.ExitCode = await Deployment.Command(args); return; }
-var builder = WebApplication.CreateBuilder(args);
-if (Environment.GetEnvironmentVariable("LIBRARY_CONFIG") is { } configPath) builder.Configuration.AddJsonFile(configPath, optional: false);
+var builder = supervisedRecovery
+    ? RecoveryWorkspaceHost.CreateSupervisedBuilder(args[1],Environment.GetEnvironmentVariable)
+    : WebApplication.CreateBuilder(args);
+if (!supervisedRecovery && Environment.GetEnvironmentVariable("LIBRARY_CONFIG") is { } configPath)
+    builder.Configuration.AddJsonFile(configPath, optional: false);
 var options = builder.Configuration.GetSection("Library").Get<LibraryOptions>() ?? new();
 ExecutionMode.Validate(options);
 var candidateFixturePort=CandidateQueueFixture.ExplicitLoopbackPort(options,builder.Configuration);
 if(candidateFixturePort is { } port)builder.WebHost.ConfigureKestrel(k=>k.Listen(System.Net.IPAddress.Loopback,port));
+if(supervisedRecovery&&(!options.CandidateRecoveryScope||!options.CandidateQueueFixture||builder.Environment.EnvironmentName!="CandidateRecovery"))
+    throw new InvalidOperationException("Supervised mode requires explicit isolated recovery scope.");
 var candidateQueue=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName);
+if(candidateQueue?.IsRecovery==true)
+{
+    await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervisedRecovery);
+    return;
+}
+if(supervisedRecovery)throw new InvalidOperationException("Supervised recovery admission refused.");
 RestoreReview.Validate(options.DataPath, Environment.GetEnvironmentVariable("LIBRARY_RESTORE_REVIEWED_SHA256"));
 Directory.CreateDirectory(options.DataPath);
 if (Environment.GetEnvironmentVariable("LIBRARY_MANAGED_START_PAUSED") == "1")
@@ -81,7 +103,7 @@ app.MapDeployment();
 app.MapGet("/api/updates", (string? channel, UpdateDiscovery discovery) => discovery.Check(channel ?? "preview"));
 app.MapReadOnlyReview();
 app.MapCandidateQueueFixture(candidateQueue);
-app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, candidateQueueEnabled = candidateQueue is not null, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
+app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, workspaceMode = "catalog", candidateQueueEnabled = candidateQueue is not null, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
 app.MapGet("/api/settings", async (Catalog db) => new { preferences = await db.Settings.SingleAsync(), roots = storage.Roots.Select(r => new { r.Id, r.Label, r.ContainerPath, r.WindowsPath, r.Role, online = ExecutionMode.IsLocal(options) && Directory.Exists(r.ContainerPath) }) });
 app.MapPut("/api/settings", async (Setting value, Catalog db) =>
 {

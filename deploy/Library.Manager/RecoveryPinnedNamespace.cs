@@ -1,0 +1,255 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Library.Manager;
+
+// Private installed-workspace namespace. Every actual directory is held from
+// its NTFS volume root, denying write/delete sharing; files are opened
+// OPEN_REPARSE_POINT via the expected physical path, checked for a single link
+// and exact path/identity, and held read-only while the child is alive.
+internal sealed class RecoveryPinnedNamespace : IDisposable
+{
+    internal sealed record DirectoryPin(string Lexical,string Physical,SafeFileHandle Handle,Identity Id);
+    internal readonly record struct Identity(uint Volume,uint IndexHigh,uint IndexLow);
+    sealed record FilePin(string Physical,FileStream Stream,Identity Id,long Bytes,string Sha);
+    readonly Dictionary<string,DirectoryPin> dirs=new(StringComparer.Ordinal);
+    readonly Dictionary<string,FilePin> files=new(StringComparer.Ordinal);
+    static void Require([DoesNotReturnIf(false)] bool ok,string detail)
+    {if(!ok)throw new IOException("Installed recovery namespace refused: "+detail+".");}
+    static IOException Error()=>new("Installed recovery namespace refused: native handle open failed.");
+    static string Child(string path,string name)=>path.TrimEnd('\\')+"\\"+name;
+    internal static bool Under(string path,string parent)=>path.Equals(parent,StringComparison.OrdinalIgnoreCase)||
+        path.StartsWith(parent.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase);
+    static bool Same(string a,string b)=>a.Equals(b,StringComparison.Ordinal);
+    static Identity Id(FileInfoNative x)=>new(x.Volume,x.IndexHigh,x.IndexLow);
+    static FileInfoNative Info(SafeFileHandle handle)
+    {Require(GetFileInformationByHandle(handle,out var info),"file identity unavailable");return info;}
+    static string PathOf(SafeFileHandle handle)
+    {
+        var name=new StringBuilder(32768);uint count=GetFinalPathNameByHandleW(handle,name,(uint)name.Capacity,1);
+        Require(count>0&&count<name.Capacity&&name.ToString().StartsWith(@"\\?\Volume{",StringComparison.OrdinalIgnoreCase),"canonical physical path unavailable");
+        return name.ToString();
+    }
+    static SafeFileHandle Open(string path,uint access,uint flags)
+    {
+        var h=CreateFileW(path,access,1,IntPtr.Zero,3,flags,IntPtr.Zero);
+        if(h.IsInvalid){h.Dispose();throw Error();}return h;
+    }
+    static void Component(string part)
+    {
+        Library.Companion.Scope.Relative(part);
+        Require(!part.Contains('/')&&part.Length<=255,"exact single path component required");
+    }
+    DirectoryPin Add(string lexical,string physical,Identity? expected=null)
+    {
+        var h=Open(physical,0x81,0x02200000);
+        try
+        {
+            var info=Info(h);var id=Id(info);
+            Require((info.Attributes&0x410)==0x10&&Same(PathOf(h),physical)&&(expected is null||expected==id),"directory identity/path mismatch");
+            var pin=new DirectoryPin(lexical,physical,h,id);dirs.Add(lexical,pin);return pin;
+        }
+        catch{h.Dispose();throw;}
+    }
+    public DirectoryPin PinDirectory(string lexical)
+    {
+        lexical=Library.Execution.ManagedCandidateAppPlanContract.Absolute(lexical);
+        string root=Path.GetPathRoot(lexical)!;
+        Require(root.Length==3&&root[1]==':'&&root[2]=='\\',"local drive required");
+        if(!dirs.TryGetValue(root,out var current))
+        {
+            using var dos=Open(root,0x81,0x02200000);
+            var info=Info(dos);string physical=PathOf(dos);
+            var fs=new StringBuilder(64);
+            Require((info.Attributes&0x410)==0x10&&physical.EndsWith("}\\",StringComparison.Ordinal)&&
+                GetVolumeInformationByHandleW(dos,null,0,out _,out _,out _,fs,(uint)fs.Capacity)&&fs.ToString()=="NTFS",
+                "local NTFS volume root required");
+            current=Add(root,physical,Id(info));
+        }
+        string path=root;
+        foreach(string component in lexical[root.Length..].Split('\\'))
+        {
+            Component(component);path=Child(path,component);
+            if(!dirs.TryGetValue(path,out var next))
+                next=Add(path,Child(current.Physical,component));
+            current=next;
+        }
+        // Exact lexical mapping independently checked while all ancestor
+        // directory objects are held.
+        AssertDirectory(current);
+        return current;
+    }
+    void AssertDirectory(DirectoryPin pin)
+    {
+        var info=Info(pin.Handle);
+        Require((info.Attributes&0x410)==0x10&&Id(info)==pin.Id&&Same(PathOf(pin.Handle),pin.Physical),"pinned directory changed");
+        using var lexical=Open(pin.Lexical,0x81,0x02200000);
+        var check=Info(lexical);
+        Require((check.Attributes&0x410)==0x10&&Id(check)==pin.Id&&Same(PathOf(lexical),pin.Physical),"lexical mapping changed");
+    }
+    internal FileStream PinFile(string path,string sha,long? exactBytes=null)
+    {
+        Require(Bundle.Digest(sha),"exact file digest required");
+        path=Library.Execution.ManagedCandidateAppPlanContract.Absolute(path);
+        var owner=PinDirectory(Path.GetDirectoryName(path)!);string name=Path.GetFileName(path);Component(name);
+        if(files.TryGetValue(path,out var already))
+        {
+            Require(already.Sha==sha&&(exactBytes is null||already.Bytes==exactBytes),"conflicting pinned artifact");
+            already.Stream.Position=0;return already.Stream;
+        }
+        string physical=Child(owner.Physical,name);
+        var h=Open(physical,0x80000000,0x00200000);FileStream? stream=null;
+        try
+        {
+            var info=Info(h);var identity=Id(info);
+            Require((info.Attributes&0x410)==0&&info.Links==1&&Same(PathOf(h),physical)&&identity.Volume==owner.Id.Volume,"exact singly-linked artifact required");
+            stream=new FileStream(h,FileAccess.Read);
+            long bytes=stream.Length;
+            Require(bytes is >0 and <=(512L<<20)&&(exactBytes is null||bytes==exactBytes)&&Bundle.Hash(stream)==sha,"pinned artifact bytes differ");
+            stream.Position=0;
+            files.Add(path,new(physical,stream,identity,bytes,sha));return stream;
+        }
+        catch{if(stream is not null)stream.Dispose();else h.Dispose();throw;}
+    }
+    internal Identity AssertLease(DirectoryPin owner,FileStream lease)
+    {
+        AssertDirectory(owner);
+        Require(lease.CanRead&&lease.CanWrite,"exact live installation lease required");
+        var handle=lease.SafeFileHandle;var info=Info(handle);var identity=Id(info);
+        Require((info.Attributes&0x410)==0&&info.Links==1&&identity.Volume==owner.Id.Volume&&
+            Same(PathOf(handle),Child(owner.Physical,"manager.lock")),"installation lease is not the exact pinned existing file");
+        return identity;
+    }
+    internal sealed record LaunchImage(string Lexical,string Native);
+    static string NativePathOf(SafeFileHandle handle)
+    {
+        // QueryFullProcessImageNameW(PROCESS_NAME_NATIVE) reports this same
+        // NT device namespace for the actual suspended image, not its DOS alias.
+        var name=new StringBuilder(32768);uint count=GetFinalPathNameByHandleW(handle,name,(uint)name.Capacity,2);
+        Require(count>0&&count<name.Capacity&&name.ToString().StartsWith(@"\Device\",StringComparison.Ordinal),"native image path unavailable");
+        return name.ToString();
+    }
+    internal LaunchImage VerifiedLaunchImage(string lexical)
+    {
+        // CreateProcessW refuses a Volume-GUID application name (87). The
+        // only allowed DOS launch spelling is the canonical alias of the
+        // already-held exact file, independently reopened under pinned
+        // ancestors. Never accept a fallback path or caller-supplied alias.
+        Require(files.TryGetValue(lexical,out var pin),"launch artifact not pinned");
+        var owner=PinDirectory(Path.GetDirectoryName(lexical)!);AssertDirectory(owner);
+        var info=Info(pin.Stream.SafeFileHandle);
+        Require((info.Attributes&0x410)==0&&info.Links==1&&Id(info)==pin.Id&&Same(PathOf(pin.Stream.SafeFileHandle),pin.Physical),"launch artifact identity changed");
+        using var dos=Open(lexical,0x80000000,0x00200000);
+        var check=Info(dos);string native=NativePathOf(pin.Stream.SafeFileHandle);
+        Require((check.Attributes&0x410)==0&&check.Links==1&&Id(check)==pin.Id&&Same(PathOf(dos),pin.Physical)&&
+            Same(NativePathOf(dos),native),"launch alias does not resolve to held artifact");
+        return new(lexical,native);
+    }
+    internal string[] Names(DirectoryPin dir)
+    {
+        AssertDirectory(dir);
+        var names=new List<string>();
+        var search=FindFirstFileW(Child(dir.Physical,"*"),out var data);
+        if(search.IsInvalid)
+        {
+            int error=Marshal.GetLastWin32Error();search.Dispose();
+            if(error==2)return [];
+            throw new IOException("Installed recovery namespace refused: directory enumeration failed.");
+        }
+        using(search)
+        {
+            do
+            {
+                if(data.Name is not ("." or ".."))
+                {Require(names.Count<4000,"bounded package directory listing");names.Add(data.Name);}
+            }while(FindNextFileW(search,out data));
+            Require(Marshal.GetLastWin32Error()==18,"directory enumeration incomplete");
+        }
+        AssertDirectory(dir);return names.ToArray();
+    }
+    internal void CreateFreshDirectory(DirectoryPin parent,string name)
+    {
+        Component(name);
+        Require(name.StartsWith("library-recovery-runtime-",StringComparison.Ordinal)&&
+            Guid.TryParseExact(name["library-recovery-runtime-".Length..],"N",out var id)&&id!=Guid.Empty,
+            "fixed fresh recovery runtime directory");
+        AssertDirectory(parent);
+        // Exact physical namespace, create only; collision never adopted.
+        Require(CreateDirectoryW(Child(parent.Physical,name),IntPtr.Zero),"fresh runtime directory creation failed");
+        AssertDirectory(parent);
+    }
+    // Compare actual inventory (including directory entries) with every
+    // exactly listed fixed-subtree artifact; unlisted DLL/config/static
+    // assets, links, case aliases or empty directories fail closed.
+    internal void PinInventory(string root,IReadOnlyList<Artifact> artifacts)
+    {
+        var expected=artifacts.ToDictionary(x=>x.Path,StringComparer.Ordinal);
+        void Visit(DirectoryPin dir,string relative)
+        {
+            var discovered=Names(dir);
+            Require(discovered.Distinct(StringComparer.OrdinalIgnoreCase).Count()==discovered.Length,"case-colliding package names");
+            foreach(string name in discovered)
+            {
+                Component(name);string child=Child(dir.Lexical,name);
+                string rel=relative.Length==0?name:relative+"/"+name;
+                if(expected.Remove(rel,out var a))PinFile(child,a.Sha256,a.Bytes);
+                else
+                {
+                    Require(expected.Keys.Any(x=>x.StartsWith(rel+"/",StringComparison.Ordinal)),"unlisted package entry");
+                    Visit(PinDirectory(child),rel);
+                }
+            }
+        }
+        Visit(PinDirectory(root),"");
+        Require(expected.Count==0,"missing package artifact");
+    }
+    public void AssertAll(bool rehash=false)
+    {
+        foreach(var dir in dirs.Values)AssertDirectory(dir);
+        foreach(var file in files.Values)
+        {
+            var info=Info(file.Stream.SafeFileHandle);
+            Require((info.Attributes&0x410)==0&&info.Links==1&&Id(info)==file.Id&&Same(PathOf(file.Stream.SafeFileHandle),file.Physical)&&
+                file.Stream.Length==file.Bytes,"pinned file identity changed");
+            if(rehash){file.Stream.Position=0;Require(Bundle.Hash(file.Stream)==file.Sha,"pinned file hash changed");file.Stream.Position=0;}
+        }
+    }
+    public void Dispose()
+    {
+        foreach(var f in files.Values)f.Stream.Dispose();files.Clear();
+        foreach(var d in dirs.Values.Reverse())d.Handle.Dispose();dirs.Clear();
+    }
+    [StructLayout(LayoutKind.Sequential)] struct FileInfoNative
+    {public uint Attributes;public System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;}
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct FindData
+    {
+        public uint Attributes;public System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;
+        public uint SizeHigh,SizeLow,Reserved0,Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=14)] public string AlternateName;
+    }
+    sealed class FindHandle : SafeHandleZeroOrMinusOneIsInvalid
+    {
+        public FindHandle():base(true){}
+        protected override bool ReleaseHandle()=>FindClose(handle);
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateDirectoryW(string path,IntPtr security);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    static extern FindHandle FindFirstFileW(string path,out FindData data);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool FindNextFileW(FindHandle handle,out FindData data);
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool FindClose(IntPtr handle);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle,out FileInfoNative info);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle,StringBuilder name,uint size,uint flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetVolumeInformationByHandleW(SafeFileHandle handle,StringBuilder? name,uint nameLength,out uint serial,out uint componentLength,out uint flags,StringBuilder fs,uint fsLength);
+}

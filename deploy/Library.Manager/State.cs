@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Library.Companion;
 
 namespace Library.Manager;
@@ -17,9 +19,11 @@ public sealed class StateStore : IDisposable
     readonly FileStream lease = null!;
     public string Home { get; }
     public Installation Installation { get; }
-    public StateStore(string home, bool create = false, int port = 5080)
+    internal FileStream HeldLease=>lease;
+    public StateStore(string home, bool create = false, int port = 5080, bool requireExistingLease = false)
     {
         Home = Path.GetFullPath(home);
+        if(create&&requireExistingLease)throw new ArgumentException("Existing installation lease cannot be requested during creation.");
         if (create)
         {
             if (Directory.Exists(Home) || File.Exists(Home)) throw new IOException("Choose a new installation directory; existing data is never adopted or overwritten.");
@@ -30,7 +34,8 @@ public sealed class StateStore : IDisposable
         scope = new Scope(Home);
         try
         {
-            lease = new FileStream(scope.Resolve("manager.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            lease = requireExistingLease&&OperatingSystem.IsWindows()?OpenExistingNativeLease(scope):
+                new FileStream(scope.Resolve("manager.lock"), requireExistingLease?FileMode.Open:FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             if (OperatingSystem.IsWindows()) WindowsPublication.Observe(lease, true);
             if (create)
             {
@@ -45,6 +50,22 @@ public sealed class StateStore : IDisposable
         }
         catch { lease?.Dispose(); scope.Dispose(); throw; }
     }
+    // Recovery-only existing lock. OPEN_REPARSE_POINT and read/write
+    // exclusive access, no DELETE permission and no create disposition.
+    static FileStream OpenExistingNativeLease(Scope scope)
+    {
+        using var probe=CreateFileW(scope.Resolve("manager.lock"),0xc0000000,0,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+        if(probe.IsInvalid)throw new IOException("Exact existing installation maintenance lease unavailable.");
+        // Transfer ownership of the exact handle to the stream. Do not reopen
+        // by path; the caller confirms physical parent/file identity.
+        var handle=new SafeFileHandle(probe.DangerousGetHandle(),true);
+        probe.SetHandleAsInvalid();
+        try{return new FileStream(handle,FileAccess.ReadWrite);}
+        catch{handle.Dispose();throw;}
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+
     public void WriteNew(string relative, object value)
     {
         if (OperatingSystem.IsWindows())
