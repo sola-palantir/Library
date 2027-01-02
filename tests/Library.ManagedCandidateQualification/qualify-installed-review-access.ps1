@@ -72,7 +72,7 @@ $receipt=Join-Path $scratch 'installed-review-access-evidence.json'
 $proof=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
 Require ($proof.passed -and $proof.syntheticOnly -and $proof.sourceCommit -ceq $ExpectedCommit -and $proof.tree -ceq $ExpectedTree -and
  $proof.manifestSha256 -ceq $ApprovedReleaseManifestSha256 -and $proof.actualNativeWizard -and $proof.actualOrdinaryDockerAdmin -and
- $proof.actualDpapiWorker -and $proof.actualReadOnlyScan -and $proof.actualOrdinaryCandidate -and $proof.nativeCandidateEvidence.cleanContainedStop -and $proof.nativeCandidateEvidence.sourceUnchanged -and !$proof.nativeCandidateEvidence.archiveEligible -and !$proof.nativeCandidateEvidence.executable -and $proof.wrongApprovalRefused -and $proof.wrongBindingRefused -and
+ $proof.actualDpapiWorker -and $proof.actualReadOnlyScan -and $proof.actualOrdinaryCandidate -and $proof.nativeCandidateEvidence.longPathRefusedBeforeProof -and ($proof.nativeCandidateEvidence.projectedLongPathCharacters -gt 259) -and ($proof.nativeCandidateEvidence.projectedSupportedPathCharacters -le 259) -and $proof.nativeCandidateEvidence.cleanContainedStop -and $proof.nativeCandidateEvidence.sourceUnchanged -and !$proof.nativeCandidateEvidence.archiveEligible -and !$proof.nativeCandidateEvidence.executable -and $proof.wrongApprovalRefused -and $proof.wrongBindingRefused -and
  $proof.expiredProvisionRefused -and $proof.replayRefused -and $proof.disconnectReconnect -and $proof.revocationRefusedReconnect -and
  $proof.originalSourceUnchanged -and !$proof.production -and !$proof.archiveEligible -and !$proof.executable) 'Exact generated review access evidence differs'
 $result=[ordered]@{commit=$ExpectedCommit;tree=$ExpectedTree;qualificationSha256=(Sha $receipt);qualificationScratch=$scratch;actualGeneratedInstalledReview=$true;
@@ -89,7 +89,7 @@ if($Renew){
   $renewed.newSelectionSha256 -cne $renewed.oldSelectionSha256 -and $renewed.freshAuthoritySha256 -cne $renewed.oldAuthoritySha256 -and
   $renewed.oldChallengeSha256 -cmatch '^[a-f0-9]{64}$' -and $renewed.freshChallengeSha256 -cmatch '^[a-f0-9]{64}$' -and
   $renewed.freshSignedProofSha256 -cmatch '^[a-f0-9]{64}$' -and $renewed.actualFreshAuthoritySignatureVerified -and
-  $renewed.noSecondEncode -and $renewed.renewedRevoked -and $renewed.originalCandidateUnchanged -and !$renewed.production -and
+  ($renewed.renewedProjectedPathCharacters -gt 0) -and ($renewed.renewedProjectedPathCharacters -le 259) -and $renewed.noSecondEncode -and $renewed.renewedRevoked -and $renewed.originalCandidateUnchanged -and !$renewed.production -and
   !$renewed.archiveEligible -and !$renewed.executable) 'Exact actual generated renewal/generation isolation evidence differs'
  Require ((Sha (Join-Path $scratch 'renewed-candidate-signed-challenge.json')) -ceq $renewed.freshChallengeSha256 -and
   (Sha (Join-Path $scratch 'renewed-candidate-signed-proof.json')) -ceq $renewed.freshSignedProofSha256) 'Exact retained renewed challenge and signed proof differ'

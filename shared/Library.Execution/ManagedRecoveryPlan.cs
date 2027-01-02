@@ -103,6 +103,12 @@ public static class ManagedRecoveryPlanContract
         string stage=ManagedCandidateAppPlanContract.Absolute(S(roots.Single(r=>S(r,"id")==partial.RootId&&S(r,"role")=="staging"),"path"));
         string tools=ManagedCandidateAppPlanContract.Absolute(S(body,"toolsRoot"));
         string historic=ManagedCandidateAppPlanContract.Absolute(S(h,"historicalInvocationPath"));
+        if(OperatingSystem.IsWindows())
+        {
+            NativeCandidatePathBudget.ValidateWorkerPaths(state,stage);
+            NativeCandidatePathBudget.ValidateInputs(source,src.RelativePath,tools);
+            NativeCandidatePathBudget.ValidateExistingPath(historic,"historical invocation");
+        }
         string historicBytes=S(h,"historicalInvocationBytesSha256"),historicCommit=S(h,"historicalInstallationCommit"),historicTree=S(h,"historicalInstallationTree");
         Require(Hex(historicCommit,40)&&Hex(historicTree,40)&&Hex(historicBytes,64)&&
             D(new {algorithm="reviewed-pps-local-full-title-invocation-v1",sourceCommit=historicCommit,tree=historicTree,

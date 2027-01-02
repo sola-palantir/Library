@@ -198,6 +198,16 @@ Provide an independently approved qualification package manifest/commit/tree,
 pinned Gyan tool archive, exact
 disposable generated Ready installation and release manifest SHA, a fresh
 named evidence root, and explicit `-Profile CPU` or `-Profile GPU`.
+The ordinary wizard requires a local NTFS staging parent of at most 78 UTF-16
+characters, keeping the longest temporary candidate/recovery journal and both
+CPU/GPU staging paths within the current native Windows limit of 259
+characters. Choose an existing shorter staging folder with sufficient free
+space, such as a folder directly under your user profile. Do not move or
+rename retained evidence, or change Windows long-path policy. Each generated
+ordinary test first selects an over-budget staging folder and proves refusal
+before source proof/plan/claim, then uses the same wizard to choose a separate
+fresh supported folder and verifies the entire ordinary flow.
+
 The generated installation must have an empty ordinary catalog and no
 prior read-only profile. Use a separate generated installation per profile:
 the run **consumes and revokes** the one create-only authorization.
