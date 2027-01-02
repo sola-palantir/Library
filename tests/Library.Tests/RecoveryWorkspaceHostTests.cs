@@ -154,6 +154,33 @@ public sealed class RecoveryWorkspaceHostTests
                 Assert.Equal(HttpStatusCode.Forbidden,(await http.PostAsync(recover,Body(fixture.PlanSha))).StatusCode);
                 http.DefaultRequestHeaders.Add("X-Qualification-Control",json.GetProperty("controlToken").GetString());
                 Assert.Equal(HttpStatusCode.Conflict,(await http.PostAsync(recover,Body(new string('f',64)))).StatusCode);
+                // The refusal must not consume the attempt or create a claim.
+                Assert.Single(Directory.GetFiles(Path.Combine(fixture.Parent,ManagedRecoveryAppSession.StateDirectory),"*.json"));
+                using(var unchanged=JsonDocument.Parse(await http.GetStringAsync("/api/native-candidates")))
+                {
+                    Assert.Equal("queued",unchanged.RootElement.GetProperty("recovery").GetProperty("status").GetString());
+                    Assert.Equal(0,unchanged.RootElement.GetProperty("recovery").GetProperty("revision").GetInt64());
+                }
+                // Exact valid control now consumes a real durable attempt.
+                // The pinned manager is intentionally non-executable, so the
+                // launch must fail closed rather than create a candidate.
+                Assert.Equal(HttpStatusCode.Accepted,(await http.PostAsync(recover,Body(fixture.PlanSha))).StatusCode);
+                bool refused=false;
+                for(int i=0;i<80;i++)
+                {
+                    using var result=JsonDocument.Parse(await http.GetStringAsync("/api/native-candidates"));
+                    var recovery=result.RootElement.GetProperty("recovery");
+                    if(recovery.GetProperty("status").GetString()=="review-required")
+                    {
+                        Assert.False(recovery.GetProperty("launchAllowed").GetBoolean());
+                        Assert.False(recovery.GetProperty("archiveEligible").GetBoolean());
+                        Assert.Equal(JsonValueKind.Null,recovery.GetProperty("completedCandidate").ValueKind);
+                        refused=true;break;
+                    }
+                    await Task.Delay(125);
+                }
+                Assert.True(refused,"Exact invented attempt must fail closed.");
+                Assert.Equal(HttpStatusCode.Conflict,(await http.PostAsync(recover,Body(fixture.PlanSha))).StatusCode);
             }
         }
         finally
@@ -166,7 +193,11 @@ public sealed class RecoveryWorkspaceHostTests
             }
         }
         Assert.False(Directory.Exists(Path.Combine(fixture.Parent,"catalog")));
-        Assert.Single(Directory.GetFiles(Path.Combine(fixture.Parent,ManagedRecoveryAppSession.StateDirectory),"*.json"));
+        var rows=Directory.GetFiles(Path.Combine(fixture.Parent,ManagedRecoveryAppSession.StateDirectory),"*.json").Order(StringComparer.Ordinal);
+        var kinds=rows.Select(path=>{using var row=JsonDocument.Parse(File.ReadAllText(path));return row.RootElement.GetProperty("kind").GetString();}).ToArray();
+        Assert.Equal(new[]{"admitted","claimed","review-required"},kinds);
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(fixture.Root,"state")));
+        Assert.Single(Directory.GetFileSystemEntries(Path.Combine(fixture.Root,"stage")));
     }
 
     [Theory]

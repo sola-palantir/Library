@@ -98,7 +98,7 @@ internal static class RecoveryWorkspaceHost
             if(context.Request.Method=="POST"&&!context.Request.HasJsonContentType())
             {context.Response.StatusCode=415;return;}
             try{await next();}
-            catch(Exception e) when(e is IOException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
+            catch(Exception e) when(e is IOException or InvalidDataException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
             {
                 if(context.Response.HasStarted)throw;
                 context.Response.StatusCode=409;
