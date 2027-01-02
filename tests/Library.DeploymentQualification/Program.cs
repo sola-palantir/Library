@@ -221,6 +221,15 @@ sealed class QualificationRuntime(Installation installation) : IRuntime
     public void Start(Release release) => actual.Start(release);
     public void Stop(Release release) => actual.Stop(release);
     public SnapshotReceipt Snapshot(Release source, Release target, string? expectedHash = null, string? sourceOwner = null) => actual.Snapshot(source, target, expectedHash, sourceOwner);
+    // Forward the real owned-volume preflight. The default IRuntime
+    // implementation calls live Status(), which cannot observe the
+    // intentionally stopped baseline before a legitimate managed Start.
+    public void VerifyMaintenancePreflight(Release release, bool allowStopped = false)
+    {
+        actual.VerifyMaintenancePreflight(release, allowStopped);
+        if (release.Version == BadHealthVersion)
+            throw new InvalidDataException("Injected invalid readiness identity.");
+    }
     public Ready ActualStatus() => actual.Status();
     public Ready Status()
     {
