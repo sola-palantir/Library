@@ -19,6 +19,11 @@ import "./mediaReview.css";
 import { SampleRemuxReview } from "./SampleRemuxReview";
 import { SampleFolder } from "./SampleFolder";
 import { EncodingReview } from "./EncodingReview";
+import { CandidateSelectionReview } from "./CandidateSelectionReview";
+import {
+  nativeSelectionEvidence,
+  type NativeSelectionEvidence,
+} from "./candidateSelection";
 
 export function MediaReview({
   rows,
@@ -30,6 +35,8 @@ export function MediaReview({
   const [inspection, setInspection] = useState<Inspection | null>(null);
   const [origin, setOrigin] = useState("");
   const [liveCopyId, setLiveCopyId] = useState<number | null>(null);
+  const [candidateEvidence, setCandidateEvidence] =
+    useState<NativeSelectionEvidence | null>(null);
   const [presets, setPresets] = useState<PresetPreview[]>([]);
   const [originals, setOriginals] = useState("");
   const [overrides, setOverrides] = useState<Record<number, TrackOverride>>({});
@@ -61,11 +68,13 @@ export function MediaReview({
     value: unknown,
     label: string,
     catalogCopy: number | null = null,
+    evidence: NativeSelectionEvidence | null = null,
   ) {
     const parsed = inspectProbe(value);
     setInspection(parsed);
     setOrigin(label);
     setLiveCopyId(catalogCopy);
+    setCandidateEvidence(evidence);
     setOverrides({});
     setOriginals("");
     setError("");
@@ -90,6 +99,7 @@ export function MediaReview({
   async function inspect() {
     if (!eligible.some((r) => String(r.copy.id) === copyId)) return;
     setBusy(true);
+    setCandidateEvidence(null);
     setError("");
     try {
       const native = eligible
@@ -102,6 +112,13 @@ export function MediaReview({
           observedUtc: string;
           copyId: number;
           cached?: boolean;
+          origin?: string;
+          assetId?: number;
+          scanId?: string;
+          observation?: unknown;
+          candidateSelectionAvailable?: boolean;
+          contentVerified?: boolean;
+          executable?: boolean;
         };
       }>(
         native ? `/review-scan/copies/${copyId}` : `/media/inspect/${copyId}`,
@@ -111,6 +128,10 @@ export function MediaReview({
         result.probe,
         `${result.evidence.cached ? "Saved native scan" : "Read-only"} observation of copy ${result.evidence.copyId} at ${localTime(result.evidence.observedUtc)}. ${result.evidence.toolVersion}. Not a content-integrity check. Rescan to refresh.`,
         result.evidence.cached ? null : result.evidence.copyId,
+        nativeSelectionEvidence(
+          result.evidence,
+          eligible.find((r) => String(r.copy.id) === copyId),
+        ),
       );
     } catch (e) {
       setError((e as Error).message);
@@ -118,6 +139,15 @@ export function MediaReview({
       setBusy(false);
     }
   }
+  const candidateRow =
+    candidateEvidence &&
+    eligible.find(
+      (r) =>
+        r.copy.id === candidateEvidence.copyId && String(r.copy.id) === copyId,
+    );
+  const exactEvidence = candidateRow
+    ? nativeSelectionEvidence(candidateEvidence, candidateRow)
+    : null;
   function override(index: number, field: "language" | "role", value: string) {
     setOverrides((old) => ({
       ...old,
@@ -139,7 +169,10 @@ export function MediaReview({
             Catalog file (current page)
             <select
               value={copyId}
-              onChange={(e) => setCopyId(e.target.value)}
+              onChange={(e) => {
+                setCopyId(e.target.value);
+                setCandidateEvidence(null);
+              }}
               disabled={busy}
             >
               <option value="">Choose a file</option>
@@ -443,6 +476,20 @@ export function MediaReview({
             <pre>{JSON.stringify(inspection.raw, null, 2)}</pre>
           </details>
         </section>
+      )}
+      {inspection && candidateRow && exactEvidence && (
+        <CandidateSelectionReview
+          key={JSON.stringify([
+            candidateRow,
+            exactEvidence,
+            originals,
+            overrides,
+          ])}
+          row={candidateRow}
+          evidence={exactEvidence}
+          review={result?.review ?? null}
+          originals={originals}
+        />
       )}
       {inspection && (
         <SampleRemuxReview

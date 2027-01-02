@@ -69,6 +69,9 @@ internal static class ManagedCandidateWorkerEntry
             // Fixed generated evidence is separately bound by the exact
             // approved plan; pin it for the complete worker/receipt lifetime.
             using var evidenceFile=invocationScope.Read(fullTitle?ManagedCandidateAppPlanContract.FullTitleProofName:ManagedGeneratedEvidencePolicy.EvidenceName);
+            using var catalogSelectionFile=plan.CatalogSelectionSha256 is null?null:invocationScope.Read(ManagedCandidateAppPlanContract.CatalogSelectionName);
+            var catalogObservation=catalogSelectionFile is null?null:WindowsPublication.Observe(catalogSelectionFile,true);
+            var catalogBytes=catalogSelectionFile is null?null:Read(catalogSelectionFile);
             var evidenceObservation=WindowsPublication.Observe(evidenceFile,true);
             byte[] evidenceBytes=Read(evidenceFile);
             var expectedProof=fullTitle?ManagedFullTitleEvidencePolicy.Read(evidenceBytes,plan):ManagedGeneratedEvidencePolicy.Read(evidenceBytes,plan);
@@ -76,6 +79,7 @@ internal static class ManagedCandidateWorkerEntry
             // shape checks. Hold exact read-only source/tool handles, never
             // accept a path or proof from a protocol frame.
             var sourceRoot=invocation.Configuration.Roots.Single(r=>r.Id==plan.Command.SourceReview.Review.Source.RootId&&r.Role=="source");
+            if(catalogBytes is not null)_=ManagedCandidateAppPlanContract.ValidateCatalogSelection(catalogBytes,plan.CatalogSelectionSha256!,plan.Command,sourceRoot.Path);
             using var sourceScope=new Scope(sourceRoot.Path);
             using var sourceFile=sourceScope.Read(plan.Command.SourceReview.Review.Source.RelativePath);
             using var toolsScope=new Scope(invocation.ToolsRoot);
@@ -104,6 +108,8 @@ internal static class ManagedCandidateWorkerEntry
                         invocationBytes.AsSpan().SequenceEqual(Read(invocationFile))&&
                         WindowsPublication.Observe(evidenceFile,true)==evidenceObservation&&
                         Hash(evidenceFile)==plan.GeneratedEvidenceSha256&&evidenceBytes.AsSpan().SequenceEqual(Read(evidenceFile))&&
+                        (catalogSelectionFile is null||WindowsPublication.Observe(catalogSelectionFile,true)==catalogObservation&&
+                            Hash(catalogSelectionFile)==plan.CatalogSelectionSha256&&catalogBytes!.AsSpan().SequenceEqual(Read(catalogSelectionFile)))&&
                         WindowsPublication.Observe(sourceFile,true)==expectedSource.Observation&&(fullTitle||Hash(sourceFile)==expectedSource.Sha256)&&
                         WindowsPublication.Observe(sourceFile,true)==expectedSource.Observation);
                 }

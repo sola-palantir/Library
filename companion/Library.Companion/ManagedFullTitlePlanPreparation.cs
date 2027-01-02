@@ -35,7 +35,8 @@ internal static class ManagedFullTitlePlanPreparation
     }
     internal static int Run(string[] args)
     {
-        if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess||args.Length!=13)
+        bool catalog=args.Length>0&&args[0]=="candidate-prepare-catalog";
+        if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess||args.Length!=(catalog?14:13))
         {Console.Error.WriteLine("candidate-prepare-full-title refused");return 2;}
         try
         {
@@ -48,6 +49,10 @@ internal static class ManagedFullTitlePlanPreparation
             using var invocationScope=new Scope(Path.GetDirectoryName(invocationPath)!);
             using var invocationFile=invocationScope.Read("receipt-invocation.json");
             using var proofFile=invocationScope.Read(ManagedCandidateAppPlanContract.FullTitleProofName);
+            string selectionPath=Path.Combine(invocationScope.Root,ManagedCandidateAppPlanContract.CatalogSelectionName);
+            Require(File.Exists(selectionPath)==catalog);
+            using var selectionFile=catalog?invocationScope.Read(ManagedCandidateAppPlanContract.CatalogSelectionName):null;
+            byte[]? selectionBytes=catalog?Read(selectionFile!,args[13]):null;
             byte[] invocationBytes=Read(invocationFile,args[2]);
             byte[] proofBytes=Read(proofFile,args[5]);
             var invocation=JsonSerializer.Deserialize<NativeReceiptLocalInvocation>(invocationBytes,Strict)
@@ -56,12 +61,13 @@ internal static class ManagedFullTitlePlanPreparation
             string companion=Environment.ProcessPath??throw new IOException("Companion installation unavailable.");
             var plan=new ManagedCandidateAppPlan(1,args[6],args[7],invocationPath,args[2],args[3],args[4],invocation.Command,
                 args[8],args[9],companion,args[10],args[5],Scope:"admin-reviewed-strict-full-title-v1",
-                ApprovedUntilUtc:Utc(args[12]),ApprovedFromUtc:Utc(args[11]));
+                ApprovedUntilUtc:Utc(args[12]),ApprovedFromUtc:Utc(args[11]),CatalogSelectionSha256:catalog?args[13]:null);
             ManagedCandidateAppPlanContract.ValidateApprovedPlan(path,plan);
             _=ManagedFullTitleEvidencePolicy.Read(proofBytes,plan);
             var source=plan.Command.SourceReview.Review.Source;
             var sourceRoot=invocation.Configuration.Roots.Single(r=>r.Id==source.RootId&&r.Role=="source");
             var stageRoot=invocation.Configuration.Roots.Single(r=>r.Id==plan.Command.TargetRootId&&r.Role=="staging");
+            if(catalog)_=ManagedCandidateAppPlanContract.ValidateCatalogSelection(selectionBytes!,args[13],plan.Command,sourceRoot.Path);
             WindowsMediaWorker.ValidateRoots(invocation.Configuration);
             using var sourceScope=new Scope(sourceRoot.Path);
             using var stageScope=new Scope(stageRoot.Path);

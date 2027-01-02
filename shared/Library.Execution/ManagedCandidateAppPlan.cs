@@ -15,7 +15,8 @@ public sealed record ManagedCandidateAppPlan(int Version,string InstallationComm
     string CompanionExecutable,string CompanionSha256,string GeneratedEvidenceSha256,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Scope=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ApprovedUntilUtc=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ApprovedFromUtc=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ApprovedFromUtc=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? CatalogSelectionSha256=null);
 
 public static class ManagedCandidateAppPlanContract
 {
@@ -25,6 +26,7 @@ public static class ManagedCandidateAppPlanContract
     public const string FullTitleScope="admin-reviewed-strict-full-title-v1";
     public const string FullTitleParentPrefix="library-candidate-full-title-";
     public const string FullTitleProofName="source-proof.json";
+    public const string CatalogSelectionName="catalog-selection.json";
     const string InvocationAlgorithm="reviewed-pps-local-full-title-invocation-v1";
     static readonly JsonSerializerOptions Strict=new(ExecutionContract.Json)
     {
@@ -146,7 +148,7 @@ public static class ManagedCandidateAppPlanContract
                 review.Tracks.Select(t=>t.Index).Distinct().Count()==review.Tracks.Length,
                 "only exact strict reviewed full-title source and distinct staging candidate allowed");
         else
-            Require(Digest(command)==plan.CommandSha256&&review.Source.RootId=="source"&&
+            Require(plan.CatalogSelectionSha256 is null&&Digest(command)==plan.CommandSha256&&review.Source.RootId=="source"&&
             review.Source.RelativePath=="invented.mkv"&&review.SourceAssetId==1&&review.SourceCopyId==1&&
             review.Source.Observation.Bytes<=64L<<20&&command.TargetRootId=="stage"&&
             command.SourceReview.EditorialClockPolicy is null&&command.DtsDurationPolicy is null&&
@@ -188,6 +190,12 @@ public static class ManagedCandidateAppPlanContract
             CheckParents(sourceRoot);CheckParents(workerState);CheckParents(workerStage);
             using var proofFile=OpenVerifiedFile(Path.Combine(fixture,FullTitleProofName),plan.GeneratedEvidenceSha256);
             ValidateFullTitleProof(ReadBounded(proofFile,131072),plan);
+            if(plan.CatalogSelectionSha256 is {} selectionSha)
+            {
+                using var selectionFile=OpenVerifiedFile(Path.Combine(fixture,CatalogSelectionName),selectionSha);
+                ValidateCatalogSelection(ReadBounded(selectionFile,131072),selectionSha,command,sourceRoot);
+            }
+            else Require(!File.Exists(Path.Combine(fixture,CatalogSelectionName)),"catalog-bound selection requires explicit approved digest in plan");
         }
         else
         {
@@ -222,6 +230,20 @@ public static class ManagedCandidateAppPlanContract
             ObserveFullTitleSource(sourcePath,review.Source.Observation);
             _=Remaining(plan,now??DateTimeOffset.UtcNow);
         }
+    }
+
+    // The catalog request carries only selection/review intent, never source
+    // authority. The native inspector and candidate separately prove exact
+    // source identity, SHA, metadata, packets and frames. A canonical file is
+    // bound to the independently approved plan, not accepted from a browser.
+    public static CatalogCandidateSelection ReadCatalogSelection(byte[] bytes,string approvedSha)=>
+        CatalogCandidateSelectionContract.ReadApproved(bytes,approvedSha);
+    public static CatalogCandidateSelection ValidateCatalogSelection(byte[] bytes,string approvedSha,ReviewedPpsCandidateCommand command,string sourceRoot)
+    {
+        var selection=ReadCatalogSelection(bytes,approvedSha);
+        CatalogCandidateSelectionContract.Match(selection,approvedSha,command,
+            CatalogCandidateSelectionContract.RootMappingIdentity(selection.CopyRootId,selection.CopyRole,sourceRoot));
+        return selection;
     }
 
     static bool Overlaps(string a,string b)=>SameOrUnder(a,b)||SameOrUnder(b,a);

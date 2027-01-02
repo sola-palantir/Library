@@ -241,6 +241,34 @@ public sealed class ManagedCandidateAppPlanTests
     }
 
     [Fact]
+    public void CatalogSelectionRequiresExactAdditionalPlanDigestWithoutChangingHistoricalShape()
+    {
+        using var s=new FullTitleScratch();
+        Assert.DoesNotContain("catalogSelectionSha256",ExecutionContract.Serialize(s.Plan));
+        Assert.Throws<InvalidDataException>(()=>ManagedCandidateAppPlanContract.ValidateApprovedPlan(s.Pathname,s.Plan with{CatalogSelectionSha256=H('e')},FullNow));
+        File.WriteAllText(Path.Combine(s.Invocation,ManagedCandidateAppPlanContract.CatalogSelectionName),"invented unapproved catalog binding");
+        Assert.Throws<InvalidDataException>(()=>ManagedCandidateAppPlanContract.ValidateApprovedPlan(s.Pathname,s.Plan,FullNow));
+    }
+    [Fact]
+    public void CanonicalCatalogSelectionBindsExactReviewedCommandAndNativeRootWithoutProofAuthority()
+    {
+        using var s=new FullTitleScratch();const string root=@"C:\Invented\CatalogSource";
+        string rootId="review-"+DerivedMedia.Digest(root.ToUpperInvariant())[..24];
+        var review=s.Plan.Command.SourceReview.Review;
+        var source=review.Source with{RelativePath="approved.mkv"};
+        var command=s.Plan.Command with{SourceReview=s.Plan.Command.SourceReview with{Review=review with{Source=source}}};
+        var selection=new CatalogCandidateSelection(1,review.SourceCopyId,review.SourceAssetId,11,12,3,rootId,"approved.mkv","source","observed",
+            CatalogCandidateObservation.From(source.Observation),null,null,Guid.NewGuid().ToString("N"),CatalogCandidateSelectionContract.RootMappingIdentity(rootId,"source",root),
+            command.Profile,review.OriginalLanguages,review.Tracks,true,CatalogCandidateSelectionContract.ProofRequired,[]);
+        byte[] bytes=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(selection));string sha=Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Assert.Equal(sha,CatalogCandidateSelectionContract.Digest(ManagedCandidateAppPlanContract.ValidateCatalogSelection(bytes,sha,command,root)));
+        Assert.Throws<InvalidDataException>(()=>ManagedCandidateAppPlanContract.ValidateCatalogSelection(bytes,H('e'),command,root));
+        Assert.Throws<InvalidDataException>(()=>ManagedCandidateAppPlanContract.ValidateCatalogSelection(bytes,sha,command,@"C:\Invented\OtherSource"));
+        Assert.Throws<InvalidDataException>(()=>ManagedCandidateAppPlanContract.ValidateCatalogSelection(bytes,sha,command with{Profile=ReviewedPpsCandidateContract.Gpu==command.Profile?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu},root));
+        var bound=s.Plan with{CatalogSelectionSha256=sha};Assert.Contains(sha,ExecutionContract.Serialize(bound));Assert.NotEqual(D(s.Plan),D(bound));
+    }
+
+    [Fact]
     public void WrongScopeOrAbsoluteApprovalWindowCannotBeRenewedByReadingPlan()
     {
         using var s=new FullTitleScratch();

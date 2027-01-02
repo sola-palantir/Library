@@ -67,7 +67,7 @@ jobs:
           $tokens = $null; $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/qualify-installed-recovery.ps1), [ref]$tokens, [ref]$errors)
           if ($errors.Count -ne 0) { $errors | Format-List; throw 'Recovery rehearsal syntax invalid' }
-      - run: dotnet test companion/Library.Companion.Tests -c Release --filter "FullyQualifiedName~ReviewAccessTests|FullyQualifiedName~Rf20CandidateTests"
+      - run: dotnet test companion/Library.Companion.Tests -c Release --filter "FullyQualifiedName~ReviewAccessTests|FullyQualifiedName~Rf20CandidateTests|FullyQualifiedName~CatalogProofMetadataScopeTests"
       # DPAPI tests use public synthetic bytes in memory; no credentials are persisted.
       - run: dotnet publish deploy/Library.Manager -c Release -r win-x64 --self-contained true
       # Synthetic NTFS lifecycle tests only. No Docker Desktop or live installation.
