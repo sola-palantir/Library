@@ -188,4 +188,47 @@ public sealed class DeploymentTests
         Deployment.Pause(new LibraryOptions { DataPath = source });
         Assert.Throws<InvalidDataException>(() => Deployment.Snapshot(source, NewDirectory()));
     }
+
+    static Manifest RecoveryManifest(Manifest legacy)
+    {
+        string prefix=Bundle.RecoveryWorkspacePrefix;
+        string[] apphosts=["api/Library.Api.exe","manager/Library.Manager.exe","companion/Library.Companion.exe"];
+        string[] fixedFiles=[..apphosts,"api/appsettings.json","api/wwwroot/index.html","api/wwwroot/assets/index-abcdef.js",
+            "api/ASPNET-LICENSE.TXT","api/ASPNET-THIRD-PARTY-NOTICES.TXT","api/LICENSE.TXT","api/THIRD-PARTY-NOTICES.TXT",
+            "manager/LICENSE.TXT","manager/THIRD-PARTY-NOTICES.TXT","companion/LICENSE.TXT","companion/THIRD-PARTY-NOTICES.TXT"];
+        return legacy with{SourceCommit=new string('a',40),SourceTree=new string('b',40),
+            RecoveryWorkspace=Bundle.RecoveryWorkspaceCapability,
+            Files=[..legacy.Files,..fixedFiles.Select(name=>new Artifact(prefix+name,apphosts.Contains(name)?10000000:1,new string('c',64)))]};
+    }
+    [Fact] public void ExactRecoveryCapabilityDoesNotChangeCatalogOnlyModeOrLegacyManifestCompatibility()
+    {
+        var a=BundleFixture();var legacy=Bundle.Read(a.Path,a.Hash);
+        Assert.False(Bundle.HasRecoveryWorkspace(legacy));
+        Bundle.Validate(legacy with{SourceCommit=new string('a',40)});
+        var recovery=RecoveryManifest(legacy);
+        Bundle.Validate(recovery);Assert.True(Bundle.HasRecoveryWorkspace(recovery));
+        var serialized=JsonSerializer.Deserialize<Manifest>(JsonSerializer.Serialize(recovery,Bundle.Json),Bundle.Json)!;
+        Assert.Equal(recovery.SourceCommit,serialized.SourceCommit);Assert.Equal(recovery.SourceTree,serialized.SourceTree);
+        Assert.Equal(Bundle.RecoveryWorkspaceCapability,serialized.RecoveryWorkspace);
+        Assert.Equal("catalog-only",serialized.Mode);
+    }
+    [Fact] public void RecoveryManifestRefusesUnsupportedIncompleteOrUnboundComponents()
+    {
+        var a=BundleFixture();var legacy=Bundle.Read(a.Path,a.Hash);var recovery=RecoveryManifest(legacy);
+        Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{RecoveryWorkspace=null}));
+        Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{RecoveryWorkspace="unsupported"}));
+        Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{SourceCommit=new string('0',40)}));
+        Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{SourceTree=null}));
+        foreach(string name in new[]{"api/Library.Api.exe","api/wwwroot/index.html","api/wwwroot/assets/index-abcdef.js",
+            "api/ASPNET-LICENSE.TXT","manager/THIRD-PARTY-NOTICES.TXT"})
+            Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{Files=recovery.Files
+                .Where(f=>f.Path!=Bundle.RecoveryWorkspacePrefix+name).ToArray()}));
+        foreach(string name in new[]{"api/Library.Api.dll","manager/hostfxr.dll","companion/another.exe","api/wwwroot/assets/extra.exe"})
+            Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{Files=[..recovery.Files,
+                new Artifact(Bundle.RecoveryWorkspacePrefix+name,1,new string('c',64))]}));
+        Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{Files=recovery.Files.Select(f=>
+            f.Path==Bundle.RecoveryWorkspacePrefix+"api/Library.Api.exe"?f with{Bytes=1}:f).ToArray()}));
+        Assert.Throws<InvalidDataException>(()=>Bundle.Validate(recovery with{Files=[..recovery.Files,
+            new Artifact("Recovery-Workspace/unexpected",1,new string('c',64))]}));
+    }
 }

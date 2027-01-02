@@ -1902,3 +1902,33 @@ dialog::backdrop {
 .updates-status {
   margin-top: 10px;
 }
+
+.recovery-workspace-shell {
+  min-height: 100vh;
+}
+.recovery-workspace-header {
+  min-height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px clamp(16px, 4vw, 56px);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.recovery-workspace-header .brand {
+  cursor: default;
+}
+.recovery-workspace-page {
+  width: 100%;
+  max-width: 1260px;
+  margin: 0 auto;
+}
+.recovery-command {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 14px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

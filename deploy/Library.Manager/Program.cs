@@ -9,6 +9,16 @@ public static class Program
     {
         if(args.Length>0&&args[0] is "candidate-session" or "candidate-recovery-session")
             return ManagedCandidateSession.RunAsync(args).GetAwaiter().GetResult();
+        if(args.Length>0&&args[0]=="recovery-open")
+        {
+            try
+            {
+                if(args.Length!=5||!int.TryParse(args[4],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var port))
+                    throw new ArgumentException("Exact recovery-open arguments required.");
+                return InstalledRecoveryLauncher.Run(args[1],args[2],args[3],port);
+            }
+            catch(Exception){Console.Error.WriteLine("Installed recovery workspace refused; no automatic retry.");return 2;}
+        }
         try
         {
             if (args.SequenceEqual(new[] { "--version" })) { Console.WriteLine(JsonSerializer.Serialize(ReleaseInfo.Describe())); return 0; }

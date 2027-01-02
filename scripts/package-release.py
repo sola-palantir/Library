@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from portable_image import require_portable_identity
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,90 @@ def sha(path):
             digest.update(block)
     return digest.hexdigest()
 
+def build_recovery_workspace(output, version, dotnet):
+    """Standalone Windows recovery components; never launch the apps.
+    Keep the regular Docker image and multi-file manager/companion intact.
+    """
+    client = ROOT / 'client'
+    node = subprocess.check_output(['node', '--version'], cwd=client, text=True).strip()
+    if not re.fullmatch(r'v24\.\d+\.\d+', node):
+        raise ValueError('Recovery Workspace requires the locked React build on Node 24.')
+    subprocess.run(['npm', 'ci'], cwd=client, check=True)
+    subprocess.run(['npm', 'run', 'build'], cwd=client, check=True)
+    frontend = client / 'dist'
+    if not (frontend / 'index.html').is_file() or not any((frontend / 'assets').glob('*.js')):
+        raise ValueError('Actual Recovery Workspace React assets missing.')
+    recovery = output / 'recovery-workspace'
+    runtime = '10.0.13'
+    cache = Path(os.environ.get('NUGET_PACKAGES', str(Path.home() / '.nuget/packages')))
+    normal_runtime = cache / 'microsoft.netcore.app.runtime.win-x64' / runtime
+    asp_runtime = cache / 'microsoft.aspnetcore.app.runtime.win-x64' / runtime
+
+    def copy_notices(package, destination, prefix=''):
+        for notice in ('LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT'):
+            # NuGet extraction may preserve package-supplied casing.
+            matches = [p for p in package.iterdir() if p.name.lower() == notice.lower() and p.is_file()]
+            if len(matches) != 1:
+                raise ValueError('Exact private runtime notice missing: ' + notice)
+            shutil.copy2(matches[0], destination / (prefix + notice))
+
+    with tempfile.TemporaryDirectory(prefix='library-recovery-workspace-publish-') as directory:
+        scratch = Path(directory)
+        projects = [
+            ('api', 'server/Library.Api', 'Library.Api'),
+            ('manager', 'deploy/Library.Manager', 'Library.Manager'),
+            ('companion', 'companion/Library.Companion', 'Library.Companion'),
+        ]
+        for target, project, app in projects:
+            published = scratch / target
+            run(dotnet, 'publish', project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+                '-p:Version=' + version, '-p:RuntimeFrameworkVersion=' + runtime,
+                '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true',
+                '-p:EnableCompressionInSingleFile=false', '-p:DebugType=None', '-p:DebugSymbols=false',
+                '-p:PublishReadyToRun=false', '-p:UseSharedCompilation=false', '-m:1', '-nr:false',
+                '-o', str(published))
+            # All managed and native code must be bound by the single apphost
+            # SHA in the approved plan; a loose DLL/deps/runtime sidecar is
+            # not an acceptable alternative.
+            exe = published / (app + '.exe')
+            # ProjectReference to the Companion executable leaves this one
+            # redundant build metadata file in Manager's publish scratch.
+            # It is not Manager's runtimeconfig and is never delivered.
+            referenced_runtimeconfig = published / 'Library.Companion.runtimeconfig.json' if target == 'manager' else None
+            if (not exe.is_file() or not (10000000 <= exe.stat().st_size <= 512 * 1024**2)
+                    or any(p.suffix.lower() in ('.dll', '.so', '.dylib') for p in published.rglob('*') if p.is_file())
+                    or any(p.name.endswith(('.deps.json', '.runtimeconfig.json')) and p != referenced_runtimeconfig
+                           for p in published.rglob('*') if p.is_file())
+                    or any(p.is_symlink() for p in published.rglob('*'))
+                    or any(p.suffix.lower() == '.exe' and p != exe for p in published.rglob('*') if p.is_file())):
+                raise ValueError('Recovery Workspace app must be a private single-file apphost: ' + app)
+            with exe.open('rb') as stream:
+                if stream.read(2) != b'MZ':
+                    raise ValueError('Recovery Workspace apphost is not a Windows executable: ' + app)
+            # The pre-bundle runtime configuration verifies the runtime packed
+            # into the apphost (single-file intentionally has no loose config).
+            config = ROOT / project / 'bin/Release/net10.0/win-x64' / (app + '.runtimeconfig.json')
+            options = json.loads(config.read_text())['runtimeOptions']
+            frameworks = {f['name']: f['version'] for f in options.get('includedFrameworks', [])}
+            expected = {'Microsoft.NETCore.App': runtime}
+            if target == 'api':
+                expected['Microsoft.AspNetCore.App'] = runtime
+            if frameworks != expected:
+                raise ValueError('Recovery Workspace private runtime version differs: ' + app)
+            if referenced_runtimeconfig is not None and referenced_runtimeconfig.exists():
+                referenced = json.loads(referenced_runtimeconfig.read_text())['runtimeOptions']
+                if referenced != options:
+                    raise ValueError('Unexpected referenced Companion build runtime configuration.')
+            destination = recovery / target
+            destination.mkdir(parents=True, exist_ok=False)
+            shutil.copy2(exe, destination / exe.name)
+            copy_notices(normal_runtime, destination)
+            if target == 'api':
+                copy_notices(asp_runtime, destination, 'ASPNET-')
+                shutil.copy2(ROOT / project / 'appsettings.json', destination / 'appsettings.json')
+                shutil.copytree(frontend, destination / 'wwwroot')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
@@ -33,6 +118,10 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'\d+\.\d+\.\d+-preview\.\d+', args.version):
         parser.error('Only explicitly unsigned preview versions may be packaged by this workflow.')
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, text=True).strip()
+    if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=ROOT, text=True).strip():
+        raise ValueError('Release packaging requires a clean tracked source checkout.')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     image = 'library-local-preview:' + args.version
@@ -49,7 +138,11 @@ def main():
         package = Path(os.environ.get('NUGET_PACKAGES', str(Path.home() / '.nuget/packages'))) / 'microsoft.netcore.app.runtime.win-x64/10.0.13'
         for notice in ['LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT']:
             shutil.copy2(package / notice, output / target / notice)
-    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    build_recovery_workspace(output, args.version, args.dotnet)
+    if (subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != commit
+            or subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, text=True).strip() != tree
+            or subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=ROOT, text=True).strip()):
+        raise ValueError('Release source provenance changed during packaging.')
     source_url = 'https://github.com/sola-palantir/Library/blob/' + commit + '/'
     docs_url = source_url + 'docs/'
     readme = (ROOT / 'README.md').read_text(encoding='utf-8-sig').replace('](docs/deployment.md)', '](deployment.md)').replace('](docs/', '](' + docs_url)
@@ -66,11 +159,13 @@ def main():
         'The companion/manager include .NET 10.0.13; retain their LICENSE.TXT and THIRD-PARTY-NOTICES.TXT.\n'
         'The Linux API image includes distro FFmpeg and system package licensing metadata.\n'
         'Windows FFmpeg is not bundled or needed for catalog mode; production processing stays off.\n'
+        'Recovery Workspace carries a separate local Windows API and private single-file apphosts; no automatic activation, catalog access or archive authority.\n'
         'Library-owned software is source-available under PolyForm Strict 1.0.0 (see LICENSE), to the extent of rights held by Micah Swarb.\n'
         'Third-party code, runtimes and tools retain their separate licenses. Public release publication remains gated.\n', encoding='utf-8')
     files = [{'path': p.relative_to(output).as_posix(), 'bytes': p.stat().st_size, 'sha256': sha(p)}
              for p in sorted(output.rglob('*')) if p.is_file()]
-    manifest = dict(format=1, version=args.version, sourceCommit=commit, protocol=1, deploymentProtocol=1, catalogSchema=6,
+    manifest = dict(format=1, version=args.version, sourceCommit=commit, sourceTree=tree,
+                    recoveryWorkspace="installed-staging-recovery-v1", protocol=1, deploymentProtocol=1, catalogSchema=6,
                     mode='catalog-only', windowsRuntimeVersion='10.0.13', imageId=image_id, imageFile='api-image.tar', signed=False, files=files)
     (output / 'release.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     manifest_hash = sha(output / 'release.json')

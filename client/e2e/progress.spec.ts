@@ -203,7 +203,8 @@ test("queue holds are reversible and measured encoding progress is not overall c
     if (path === "/api/catalog") result = { items: [], total: 0 };
     else if (path === "/api/settings") result = { roots: [], preferences: {} };
     else if (path === "/api/discs") result = [];
-    else if (path === "/api/execution") result = { backend: "linux-local" };
+    else if (path === "/api/execution")
+      result = { backend: "linux-local", workspaceMode: "catalog" };
     else if (path === "/api/summary")
       result = {
         titles: 0,

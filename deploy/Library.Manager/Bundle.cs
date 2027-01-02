@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Library.Companion;
 using Library.Execution;
@@ -7,10 +8,53 @@ using Library.Execution;
 namespace Library.Manager;
 
 public record Artifact(string Path, long Bytes, string Sha256);
-public record Manifest(int Format, string Version, int Protocol, int DeploymentProtocol, int CatalogSchema, string Mode, string ImageId, string ImageFile, bool Signed, Artifact[] Files);
+public record Manifest(int Format, string Version, int Protocol, int DeploymentProtocol, int CatalogSchema, string Mode, string ImageId, string ImageFile, bool Signed, Artifact[] Files,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? SourceCommit=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? SourceTree=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? RecoveryWorkspace=null);
 
 public static class Bundle
 {
+    public const string RecoveryWorkspaceCapability="installed-staging-recovery-v1";
+    public const string RecoveryWorkspacePrefix="recovery-workspace/";
+    static readonly string[] RecoveryApphosts=["api/Library.Api.exe","manager/Library.Manager.exe","companion/Library.Companion.exe"];
+    static readonly string[] RecoveryFixedFiles=[
+        ..RecoveryApphosts,
+        "api/appsettings.json","api/wwwroot/index.html","api/ASPNET-LICENSE.TXT","api/ASPNET-THIRD-PARTY-NOTICES.TXT",
+        "api/LICENSE.TXT","api/THIRD-PARTY-NOTICES.TXT",
+        "manager/LICENSE.TXT","manager/THIRD-PARTY-NOTICES.TXT",
+        "companion/LICENSE.TXT","companion/THIRD-PARTY-NOTICES.TXT"];
+    static bool GitHash(string? value)=>value is {Length:40}&&Regex.IsMatch(value,"^[a-f0-9]{40}$")&&value.Any(c=>c!='0');
+
+    // Legacy catalog-only bundles remain unchanged. Recovery is a separate
+    // capability with exact source provenance and a complete native subtree,
+    // never implied by an arbitrary executable or a version number.
+    public static bool HasRecoveryWorkspace(Manifest m)=>m.RecoveryWorkspace==RecoveryWorkspaceCapability;
+    static void ValidateRecoveryWorkspace(Manifest m)
+    {
+        var subtree=m.Files.Where(f=>f.Path.Equals(RecoveryWorkspacePrefix.TrimEnd('/'),StringComparison.OrdinalIgnoreCase)||
+            f.Path.StartsWith(RecoveryWorkspacePrefix,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(m.RecoveryWorkspace is null)
+        {
+            if(subtree.Length!=0)throw new InvalidDataException("Unadvertised recovery workspace artifacts refused.");
+            return;
+        }
+        if(!HasRecoveryWorkspace(m)||!GitHash(m.SourceCommit)||!GitHash(m.SourceTree))
+            throw new InvalidDataException("Unsupported recovery workspace capability or missing exact source provenance.");
+        if(subtree.Any(f=>!f.Path.StartsWith(RecoveryWorkspacePrefix,StringComparison.Ordinal)))
+            throw new InvalidDataException("Recovery workspace path casing differs.");
+        var relatives=subtree.ToDictionary(f=>f.Path[RecoveryWorkspacePrefix.Length..],StringComparer.Ordinal);
+        if(!RecoveryFixedFiles.All(relatives.ContainsKey)||!relatives.Keys.Any(p=>p.StartsWith("api/wwwroot/assets/",StringComparison.Ordinal)&&p.EndsWith(".js",StringComparison.Ordinal)))
+            throw new InvalidDataException("Incomplete recovery workspace package.");
+        foreach(var app in RecoveryApphosts)
+            if(relatives[app].Bytes is <10000000 or >(512L<<20))
+                throw new InvalidDataException("Recovery apphost must be a bounded private single-file executable.");
+        foreach(var relative in relatives.Keys)
+            if(!RecoveryFixedFiles.Contains(relative,StringComparer.Ordinal)&&
+                !(relative.StartsWith("api/wwwroot/assets/",StringComparison.Ordinal)&&
+                  Regex.IsMatch(relative["api/wwwroot/assets/".Length..],@"^[A-Za-z0-9_.-]+\.(?:js|css|svg|png|jpg|jpeg|webp|ico|woff|woff2)$")))
+                throw new InvalidDataException("Unexpected recovery workspace artifact; external application DLLs and extra launchables are refused.");
+    }
     public static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, WriteIndented = true };
     public static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     public static string HashFile(string file) { using var stream = File.OpenRead(file); return Hash(stream); }
@@ -34,6 +78,7 @@ public static class Bundle
         foreach (var f in m.Files) { Scope.Relative(f.Path); if (!Digest(f.Sha256) || f.Bytes < 1 || f.Path == "release.json") throw new InvalidDataException("Invalid artifact."); }
         if (!m.Files.Any(f => f.Path == m.ImageFile) || !m.Files.Any(f => f.Path == "companion/Library.Companion.exe") || !m.Files.Any(f => f.Path == "manager/Library.Manager.exe")) throw new InvalidDataException("Incomplete delivery bundle.");
         if (m.Files.Any(a => m.Files.Any(b => b.Path.StartsWith(a.Path + "/", StringComparison.OrdinalIgnoreCase)))) throw new InvalidDataException("File/directory collision in bundle.");
+        ValidateRecoveryWorkspace(m);
     }
     // Copy into a fresh retained release directory. Each Windows source handle denies
     // write/delete while hashed/copied. Failed copies remain unaccepted, never executed.

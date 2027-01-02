@@ -424,3 +424,97 @@ and unchanged source/partial. A successful native result would fail this test.
 Browser tests separately exercise explicitly invented projection and user
 controls. Real native positive qualification requires separately approved actual
 DTS-HD MA recovery lineage and exact manifest, not fabricated PCM-as-DTS media.
+
+## Installed Recovery Workspace (foreground, staging-only)
+
+A newer preview bundle that explicitly advertises
+`installed-staging-recovery-v1` in its trusted `release.json` includes a
+separately inventoried **local Windows Recovery Workspace**. The ordinary
+Docker catalog, schema, pairing and media execution restrictions stay unchanged.
+The normal Catalog UI's Recovery workspace entry is informational only; it
+cannot start a process, accept paths, send commands or issue grants. This is
+not routine managed queue recovery: only the exact previously opted-in and
+independently verified abandoned DTS recovery lineage described above is
+eligible. No fresh encode, generic retry, archive, replacement, Plex, or
+production native worker capability is added.
+
+### Open the installed workspace
+
+1. Use the ordinary installed Manager's `status <home>` command to verify
+   the installation is **Ready** and identify its current retained
+   `releases/<uuid>` directory, version and trusted manifest SHA-256. Verify
+   the exact manifest contains `recoveryWorkspace:
+   installed-staging-recovery-v1`, `sourceCommit`, `sourceTree`, and the fixed
+   recovery workspace apphost hashes. A legacy bundle without this optional
+   capability remains catalog-only. Do not use an old release or a downloaded
+   Manager from a different version for the recovery launch.
+2. Prepare a **new external** `library-candidate-recovery-<uuid>` directory
+   as in the exact recovery plan steps above. Use the current installed
+   single-file recovery Companion, not the ordinary multi-file Companion or
+   any test preparer. Reuse only genuine previously reviewed canonical
+   completion invocation bytes and existing historical proof/digests. The
+   explicit `fresh` versus separately authorized `reconcile` choice, approved
+   UTC interval (maximum 12 hours), and exact current release provenance are
+   part of the immutable plan. Example placeholders below must be supplied
+   from independently reviewed evidence:
+
+```powershell
+$home = '<Ready installation home>'
+$release = Join-Path $home '<exact current releases/uuid directory from status>'
+$recovery = Join-Path $release 'recovery-workspace'
+$companion = Join-Path $recovery 'companion/Library.Companion.exe'
+$recoveryManager = Join-Path $recovery 'manager/Library.Manager.exe'
+$plan = '<new external approved recovery parent>/managed-recovery-plan.json'
+& $companion candidate-prepare-recovery $plan `
+    '<exact recovery-invocation.json SHA-256>' '<approved review SHA-256>' `
+    '<approved prior recovery evidence SHA-256>' '<installed sourceCommit>' `
+    '<installed sourceTree>' $recoveryManager '<manifest recovery Manager SHA-256>' `
+    '<manifest recovery Companion SHA-256>' '<approved-from UTC O incl +00:00>' `
+    '<approved-until UTC O incl +00:00>' reconcile
+```
+
+The preparation action creates only the canonical new plan and prints its
+SHA-256; it never starts a worker. Independently approve those exact bytes.
+The `reconcile` example is for an already verified historical recovery
+lineage; use `fresh` only for the separately approved new staging transition
+with no existing recovery markers.
+
+3. Foreground-launch the **current retained recovery Manager** from this
+   same installation, supplying its exact approved plan and a free local port
+   distinct from the catalog port:
+
+```powershell
+& $recoveryManager recovery-open $home $plan '<approved plan SHA-256>' 5110
+```
+
+Use the localhost address reported ready by the Manager, then select
+**Resume verification** or **Reconcile final candidate** as appropriate.
+The dedicated Recovery page provides genuine verification phases, cancellation
+request, and a distinct signed staging-only completion result. It does not
+show ordinary catalog, Jobs, integration, update, settings or archive controls.
+No browser path picker or local-launch bridge is available. No ordinary catalog
+or settings is created/copied into the recovery controller scope.
+
+Keep this foreground Manager running until review is complete. Ctrl+C asks
+for a bounded graceful stop. The Manager holds the normal installation's
+exclusive maintenance lease and uses a private Windows kill-on-close Job Object
+with the API assigned before execution; an interrupted owner stops its own
+process tree, retaining uncertain recovery state for review. Normal catalog
+reading remains available, but ordinary Manager backup/update/start/stop
+commands cannot run while the foreground maintenance lease is held. No service,
+autostart, configuration persistence or recovery retry is created. A new
+approved reconcile plan in a fresh external directory is required for any
+interrupted controller attempt. If startup or shutdown refuses, preserve all
+evidence; do not bypass the lease or reuse the old controller.
+
+Ordinary updates and backups still use the regular Manager and retain the
+previous catalog volume/snapshot, with rollback only before `ResumeIntent`;
+after resume, restore is separate and explicitly reviewed. The foreground
+Recovery Workspace never calls Docker or alters the installation's normal
+configuration/worker-state/update journal. Its external staging and evidence
+remain distinct from ordinary deployment backups. The Windows/Docker Desktop
+qualification script `scripts/qualify-installed-recovery.ps1` exercises an
+isolated generated baseline→candidate install/backup/upgrade/restore and an
+actual installed foreground recovery refusal using nonmedia sentinels; it must
+not be aimed at an operator's normal installation. A genuine DTS staged
+completion remains independently reviewed per exact historical lineage.

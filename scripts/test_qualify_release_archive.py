@@ -130,6 +130,38 @@ class ArchiveQualificationTests(unittest.TestCase):
             self.check()
         self.assertEqual(b"safe", (self.destination / "untouched").read_bytes())
 
+    def test_legacy_bundle_refuses_unadvertised_recovery_artifacts(self):
+        self.files["recovery-workspace/api/Library.Api.exe"] = b"not advertised"
+        self.package()
+        with self.assertRaisesRegex(ValueError, "Unadvertised recovery"):
+            self.check()
+        self.assertFalse(self.destination.exists())
+
+    def test_recovery_workspace_manifest_requires_complete_exact_capability(self):
+        prefix = qualification.RECOVERY_PREFIX
+        files = {prefix + name: {"bytes": 10000000 if name in qualification.RECOVERY_APPHOSTS else 1}
+                 for name in qualification.RECOVERY_FIXED_FILES | {"api/wwwroot/assets/index-abcdef.js"}}
+        manifest = {"recoveryWorkspace": qualification.RECOVERY_CAPABILITY,
+                    "sourceCommit": "a" * 40, "sourceTree": "b" * 40}
+        qualification.validate_recovery_workspace(manifest, files)
+        for field, value in (("recoveryWorkspace", "future"), ("sourceCommit", "0" * 40), ("sourceTree", None)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "capability or missing exact"):
+                qualification.validate_recovery_workspace({**manifest, field: value}, files)
+        for name in ("api/Library.Api.exe", "api/wwwroot/index.html", "api/wwwroot/assets/index-abcdef.js",
+                     "api/ASPNET-LICENSE.TXT", "manager/THIRD-PARTY-NOTICES.TXT"):
+            incomplete = dict(files)
+            del incomplete[prefix + name]
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "Incomplete recovery"):
+                qualification.validate_recovery_workspace(manifest, incomplete)
+        for name in ("api/Library.Api.dll", "manager/hostfxr.dll", "companion/another.exe", "api/wwwroot/assets/evil.exe"):
+            with self.subTest(extra=name), self.assertRaisesRegex(ValueError, "Unexpected recovery"):
+                qualification.validate_recovery_workspace(manifest, {**files, prefix + name: {"bytes": 1}})
+        with self.assertRaisesRegex(ValueError, "bounded private"):
+            qualification.validate_recovery_workspace(manifest, {**files, prefix + "api/Library.Api.exe": {"bytes": 9}})
+        with self.assertRaisesRegex(ValueError, "path casing"):
+            qualification.validate_recovery_workspace(manifest, {**files, "Recovery-Workspace/extra": {"bytes": 1}})
+
+
 
 if __name__ == "__main__":
     unittest.main()

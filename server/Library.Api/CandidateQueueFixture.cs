@@ -23,6 +23,7 @@ internal sealed class CandidateQueueFixture
     internal CandidateQueueFixture(ManagedRecoveryAppSession recovery)=>this.recovery=recovery;
     sealed record RecoveryRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256,[property:JsonRequired] string RecoveryPlanSha256);
     sealed record StartRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256);
+    internal bool IsRecovery=>recovery is not null;
     internal void Stop(){managed?.Stop();recovery?.Stop();}
     static string Id()=>Guid.NewGuid().ToString("N");
     static string Digest<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
@@ -122,7 +123,7 @@ internal sealed class CandidateQueueFixture
             sourceProofSha256=j.Command.SourceProofSha256,profile=j.Command.Profile,command=j.Command,snapshot=j.Snapshot
         }).ToArray()
     };
-    static bool Local(HttpContext context)
+    internal static bool Local(HttpContext context)
     {
         var remote=context.Connection.RemoteIpAddress;
         var local=context.Connection.LocalIpAddress;
