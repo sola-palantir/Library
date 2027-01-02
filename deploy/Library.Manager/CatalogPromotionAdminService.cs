@@ -228,7 +228,10 @@ internal static class CatalogPromotionAdminService
         string approvedReviewSha,CancellationToken ct=default)
     {
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"trusted local Windows x64 administrator only");
-        ValidateReview(r,approvedReviewSha,DateTimeOffset.UtcNow);using var pins=new LocalPins(store,r);
+        ValidateReview(r,approvedReviewSha,DateTimeOffset.UtcNow);
+        CatalogPromotionPathBudget.ValidateFreshCopy(r.CopyPlan.LibraryRoot,r.CopyPlan.JournalRoot);
+        CatalogPromotionPathBudget.ValidateFreshReceipt(r.ReceiptRoot);
+        using var pins=new LocalPins(store,r);
         Require(pins.Receipts.Names().Length==0&&pins.Journal.Names().Length==0,"fresh independent receipt and journal directories required");
         pins.Library.RequireAbsent(r.Plan.Destination);pins.Library.RequireAbsent(r.Plan.Destination+".partial");
         WindowsCandidatePromotionCopy.RequireSpace(pins.Library.AvailableFreeBytes(),r.Plan.Staged.Observation.Bytes);
@@ -316,7 +319,10 @@ internal static class CatalogPromotionAdminService
     {
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"trusted local Windows x64 administrator only");
         ArgumentNullException.ThrowIfNull(retain);
-        ValidateReview(r,approvedReviewSha,DateTimeOffset.UtcNow);using var pins=new LocalPins(store,r,publication:true);
+        ValidateReview(r,approvedReviewSha,DateTimeOffset.UtcNow);
+        CatalogPromotionPathBudget.ValidateFreshCopy(r.CopyPlan.LibraryRoot,r.CopyPlan.JournalRoot);
+        CatalogPromotionPathBudget.ValidateFreshReceipt(r.ReceiptRoot);
+        using var pins=new LocalPins(store,r,publication:true);
         var (release,owned)=Current(store);var provision=Request(store.Installation,release,owned,r);ValidateAuthority(provision,authority,approvedAuthoritySha);
         Require(Convert.ToBase64String(localPublisher.ExportSubjectPublicKeyInfo())==r.PublisherPublicKeySpki,"local private publisher differs from independently reviewed public identity");
         Require(pins.Receipts.Names().Length==0,"fresh receipt directory required; no automatic retry");

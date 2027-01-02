@@ -22,8 +22,15 @@ replace or stop the installation concurrently.
    browser download is not authority.
 2. In the local wizard, choose that review and matching prior plan, the
    separately reviewed local NTFS destination folder, and a disjoint local
-   NTFS scratch parent. The proposed new `library-promotion-<id>` workspace
-   creates only `review`, `journal`, `receipt`, and `runtime` sibling folders
+   NTFS scratch parent. The destination root must be at most **196 UTF-16
+   characters** and the evidence parent at most **71 UTF-16 characters**.
+   Before the evidence-creation approval, Library projects the exact final
+   and partial destination names, review/audit, journal and signed receipt
+   paths, with a 128-character relative reserve for the private apphost
+   runtime extraction. All must fit the supported 259-character Windows
+   native path limit. Choose shorter distinct local folders if refused;
+   no existing files are moved or renamed and no native admission starts.
+   The proposed new `library-promotion-<id>` workspace creates only `review`, `journal`, `receipt`, and `runtime` sibling folders
    after explicit approval. The current installed API is launched in a
    private, bounded Job Object to export the exact *stopped* witnessed
    history read-only. No generic subprocess, path, or key is accepted from

@@ -40,6 +40,9 @@ internal static class CatalogCandidateProofPreparation
             string prefix=ManagedCandidateAppPlanContract.FullTitleParentPrefix,name=Path.GetFileName(parent);
             Require(name.StartsWith(prefix,StringComparison.Ordinal)&&Guid.TryParseExact(name[prefix.Length..],"N",out var parentId)&&parentId!=Guid.Empty&&name==prefix+parentId.ToString("N"));
             string invocationDirectory=Path.Combine(parent,"invocation"),stage=Path.Combine(invocationDirectory,"receipt-worker-stage"),state=Path.Combine(invocationDirectory,"receipt-worker-state");
+            NativeCandidatePathBudget.ValidateFullTitleStagingParent(Path.GetDirectoryName(parent)!);
+            NativeCandidatePathBudget.ValidateWorkerPaths(state,stage);
+            NativeCandidatePathBudget.ValidateInputs(sourceRoot,selection.RelativePath,toolsRoot);
             string companion=ManagedCandidateAppPlanContract.Absolute(Environment.ProcessPath??throw new InvalidDataException("Installed companion apphost required."));
             Require(Path.GetFileName(companion)=="Library.Companion.exe"&&Path.GetFileName(Path.GetDirectoryName(companion)!)=="companion");
             string package=Path.GetDirectoryName(Path.GetDirectoryName(companion)!)!;

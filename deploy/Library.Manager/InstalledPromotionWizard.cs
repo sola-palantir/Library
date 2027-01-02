@@ -96,6 +96,8 @@ internal static class InstalledPromotionWizard
     {
         CatalogStagingReviewContract.MatchPlan(staging,historical);
         CatalogStagingReviewContract.MatchHistory(staging,history);
+        CatalogPromotionPathBudget.ValidateFreshCopy(library,journal);
+        CatalogPromotionPathBudget.ValidateFreshReceipt(receipts);
         Require(historical.InvocationSha256==history.InvocationSha256&&D(invocation)==historical.InvocationBytesSha256&&D(invocation.Command)==historical.CommandSha256,
             "exact historical invocation differs");
         var source=invocation.Configuration.Roots.Single(x=>x.Id=="source"&&x.Role=="source").Path;
@@ -249,8 +251,9 @@ internal static class InstalledPromotionWizard
             prior.CompanionExecutable==Path.Combine(historicalPackage,"companion","Library.Companion.exe"),"prior plan must belong to this retained installation");
         string source=invocation.Configuration.Roots.Single(x=>x.Id=="source"&&x.Role=="source").Path;
         string stage=invocation.Configuration.Roots.Single(x=>x.Id=="stage"&&x.Role=="staging").Path;
-        string destination=Absolute(ui.Folder("Choose the exact distinct local NTFS library destination"));
-        string scratch=Absolute(ui.Folder("Choose a separate local NTFS parent for promotion review, journal and signed receipt"));
+        string destination=Absolute(ui.Folder($"Choose the exact distinct local NTFS library destination (at most {CatalogPromotionPathBudget.MaximumDestinationRootCharacters} characters)"));
+        string scratch=Absolute(ui.Folder($"Choose a separate local NTFS parent for promotion review, journal and signed receipt (at most {CatalogPromotionPathBudget.MaximumEvidenceParentCharacters} characters)"));
+        CatalogPromotionPathBudget.ValidateNewWorkspace(destination,scratch);
         var destinationPin=pinned.PinMutablePromotionDestination(destination);var scratchPin=pinned.PinDirectory(scratch);
         string libraryDirectoryIdentitySha256=PinnedDirectoryIdentity(destinationPin);
         string promotionId=Id(),rootName=RecoveryPinnedNamespace.PromotionWorkspacePrefix+promotionId;
@@ -367,6 +370,8 @@ internal static class InstalledPromotionWizard
             var ui=new NativePromotionWizardInteraction();string manager=Environment.ProcessPath??throw new IOException("Exact Manager process path unavailable.");
             operation(manager,ui);return 0;
         }
+        catch(NativeCandidatePathBudgetException error)
+        {CandidateWizardDialogs.Error(error.Message+" No new native copy was started.",NativePromotionWizardInteraction.Title);return 2;}
         catch(OperationCanceledException)
         {CandidateWizardDialogs.Info("Stopped. Any existing review, journal, copy or receipt remains for review. No automatic retry.",NativePromotionWizardInteraction.Title);return 2;}
         catch(Exception)

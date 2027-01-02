@@ -121,6 +121,7 @@ internal static class WindowsCandidatePromotionCopy
             plan.Source.Observation.Identity!=plan.Staged.Observation.Identity,"distinct source/stage/library roles required");
         var roots=new[]{plan.SourceRoot,plan.StagedRoot,plan.LibraryRoot,plan.JournalRoot}.Select(ManagedCandidateAppPlanContract.Absolute).ToArray();
         for(int i=0;i<roots.Length;i++)for(int j=i+1;j<roots.Length;j++)Require(!Overlaps(roots[i],roots[j]),"overlapping local roots");
+        CatalogPromotionPathBudget.ValidateFreshCopy(roots[2],roots[3]);
         cancellation.ThrowIfCancellationRequested();
         using var sourceRoot=new PromotionDirectory(roots[0]);
         using var stageRoot=new PromotionDirectory(roots[1]);

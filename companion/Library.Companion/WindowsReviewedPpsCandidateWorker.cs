@@ -54,6 +54,8 @@ public sealed class WindowsReviewedPpsCandidateWorker
         var sourceRoot = Root(review.Source.RootId); var targetRoot = Root(command.TargetRootId);
         if (sourceRoot.Role is not ("source" or "library") || targetRoot.Role != "staging")
             throw new ArgumentException("Candidate must read a source/library root and target isolated staging.");
+        NativeCandidatePathBudget.ValidateWorkerPaths(configuration.StateRoot,targetRoot.Path);
+        NativeCandidatePathBudget.ValidateInputs(sourceRoot.Path,review.Source.RelativePath,toolsRoot);
         using var state = new Scope(configuration.StateRoot);
         using var lease = WindowsPublication.Open(state, "media-worker.lock", File.Exists(state.Resolve("media-worker.lock")));
         using var source = new Scope(sourceRoot.Path); using var target = new Scope(targetRoot.Path);

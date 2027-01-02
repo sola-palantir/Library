@@ -145,12 +145,15 @@ internal static class InstalledCandidateWizard
         string source=Absolute(interaction.Folder("Choose the exact source folder already authorized in Library"));
         Require(CatalogCandidateSelectionContract.RootMappingIdentity(selection.CopyRootId,selection.CopyRole,source)==
             selection.NativeRootMappingIdentity,"the selected folder differs from the exact current catalog root");
+        NativeCandidatePathBudget.ValidateSource(source,selection.RelativePath);
         var sourcePin=pinned.PinDirectory(source);
         string tools=Absolute(interaction.Folder("Choose the local folder containing the pinned FFmpeg and FFprobe tools"));
+        NativeCandidatePathBudget.ValidateTools(tools);
         var toolsPin=pinned.PinDirectory(tools);
         pinned.PinFile(Path.Combine(tools,"bin","ffmpeg.exe"),NativeCandidateSupervision.FfmpegSha256);
         pinned.PinFile(Path.Combine(tools,"bin","ffprobe.exe"),NativeCandidateSupervision.FfprobeSha256);
-        string scratch=Absolute(interaction.Folder("Choose a local NTFS staging parent with enough free space"));
+        string scratch=Absolute(interaction.Folder($"Choose a local NTFS staging parent with enough free space (at most {NativeCandidatePathBudget.MaximumStagingParentCharacters} characters)"));
+        NativeCandidatePathBudget.ValidateFullTitleStagingParent(scratch);
         var scratchPin=pinned.PinDirectory(scratch);
         string id=Id(),runtimeName="library-recovery-runtime-"+Id();
         string projected=scratchPin.Physical.TrimEnd('\\')+"\\"+ManagedCandidateAppPlanContract.FullTitleParentPrefix+id;
@@ -233,6 +236,7 @@ internal static class InstalledCandidateWizard
             if(result!=0)CandidateWizardDialogs.Error("Workspace stopped or refused. Retain exact evidence. No automatic retry.");
             return result;
         }
+        catch(NativeCandidatePathBudgetException error){CandidateWizardDialogs.Error(error.Message+" No candidate job was started.");return 2;}
         catch(OperationCanceledException){CandidateWizardDialogs.Info("Cancelled. Any incomplete preparation evidence was retained; no job was authorized.");return 0;}
         catch(Exception){CandidateWizardDialogs.Error("The exact candidate preparation or workspace was refused. Retain any incomplete evidence; do not retry over it. No original replacement or archive action was authorized.");return 2;}
     }

@@ -77,13 +77,14 @@ $receipt=Join-Path $scratch 'installed-review-access-evidence.json'
 $proof=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
 Require ($proof.passed -and $proof.syntheticOnly -and $proof.sourceCommit -ceq $ExpectedCommit -and $proof.tree -ceq $ExpectedTree -and
  $proof.manifestSha256 -ceq $ApprovedReleaseManifestSha256 -and $proof.actualNativeWizard -and $proof.actualOrdinaryDockerAdmin -and
- $proof.actualDpapiWorker -and $proof.actualReadOnlyScan -and $proof.actualOrdinaryCandidate -and $proof.nativeCandidateEvidence.cleanContainedStop -and $proof.nativeCandidateEvidence.sourceUnchanged -and !$proof.nativeCandidateEvidence.archiveEligible -and !$proof.nativeCandidateEvidence.executable -and $proof.wrongApprovalRefused -and $proof.wrongBindingRefused -and
+ $proof.actualDpapiWorker -and $proof.actualReadOnlyScan -and $proof.actualOrdinaryCandidate -and $proof.nativeCandidateEvidence.longPathRefusedBeforeProof -and ($proof.nativeCandidateEvidence.projectedLongPathCharacters -gt 259) -and ($proof.nativeCandidateEvidence.projectedSupportedPathCharacters -le 259) -and $proof.nativeCandidateEvidence.cleanContainedStop -and $proof.nativeCandidateEvidence.sourceUnchanged -and !$proof.nativeCandidateEvidence.archiveEligible -and !$proof.nativeCandidateEvidence.executable -and $proof.wrongApprovalRefused -and $proof.wrongBindingRefused -and
  $proof.expiredProvisionRefused -and $proof.replayRefused -and $proof.disconnectReconnect -and $proof.revocationRefusedReconnect -and
  $proof.originalSourceUnchanged -and !$proof.production -and !$proof.archiveEligible -and !$proof.executable) 'Exact generated review access evidence differs'
 Require ((($proof.PSObject.Properties.Name -contains 'actualOrdinaryPromotion') -and $proof.actualOrdinaryPromotion) -eq [bool]$Promote) 'Generated promotion disposition differs'
 if($Promote){
  $p=$proof.nativePromotionEvidence
  Require ($p.passed -and $p.syntheticOnly -and $p.actualOrdinaryCatalog -and $p.actualPromotionWizard -and $p.actualProtectedProvision -and
+  $p.longDestinationRefusedBeforeApproval -and $p.longEvidenceParentRefusedBeforeApproval -and ($p.projectedLongDestinationCharacters -gt 259) -and ($p.projectedLongEvidenceCharacters -gt 259) -and ($p.projectedSupportedDestinationCharacters -le 259) -and ($p.projectedSupportedEvidenceCharacters -le 259) -and ($p.actualLongestEvidencePathCharacters -gt 0) -and ($p.actualLongestEvidencePathCharacters -le $p.projectedSupportedEvidenceCharacters) -and
   $p.actualBrowserApprovalHttp -and $p.actualNativeAdmission -and $p.sameReviewGeneration -and $p.actualNativePublication -and $p.actualSignedImport -and $p.actualDerivedAudit -and $p.actualPrivateAdminCompletion -and $p.directOrdinaryCompletionRefused -and $p.adminReadbackSha256 -cmatch '^[a-f0-9]{64}$' -and $p.notRegisteredBeforeImport -and
   $p.separateApprovals -eq 5 -and $p.wrongDigestRefused -and $p.duplicateApprovalRefused -and $p.sourceUnchanged -and $p.stageUnchanged -and
   $p.historicalWorkerUnchanged -and $p.controllerUnchanged -and $p.witnessUnchanged -and $p.outputAssetId -gt 0 -and $p.outputCopyId -gt 0 -and
@@ -93,6 +94,7 @@ Require ((($proof.PSObject.Properties.Name -contains 'actualOrdinaryPromotionCan
 if($CancelPromotion){
  $p=$proof.nativePromotionCancellationEvidence
  Require ($p.passed -and $p.syntheticOnly -and $p.actualOrdinaryCatalog -and $p.actualPromotionWizard -and $p.actualProtectedProvision -and
+  $p.longDestinationRefusedBeforeApproval -and $p.longEvidenceParentRefusedBeforeApproval -and ($p.projectedLongDestinationCharacters -gt 259) -and ($p.projectedLongEvidenceCharacters -gt 259) -and ($p.projectedSupportedDestinationCharacters -le 259) -and ($p.projectedSupportedEvidenceCharacters -le 259) -and ($p.actualLongestEvidencePathCharacters -gt 0) -and ($p.actualLongestEvidencePathCharacters -le $p.projectedSupportedEvidenceCharacters) -and
   $p.actualBrowserApprovalHttp -and $p.actualCancelWizard -and $p.actualNoStartCancellation -and $p.localPublicationDeclined -and
   $p.exactSourceReservationReleased -and $p.immutableTombstone -and $p.maintenanceReady -and !$p.actualNativePublication -and !$p.actualSignedImport -and
   $p.historicalReplayIdentical -and $p.repeatedWizardRefused -and $p.startRefused -and $p.wrongDigestRefused -and $p.duplicateApprovalRefused -and
@@ -121,7 +123,7 @@ if($Renew){
   $renewed.newSelectionSha256 -cne $renewed.oldSelectionSha256 -and $renewed.freshAuthoritySha256 -cne $renewed.oldAuthoritySha256 -and
   $renewed.oldChallengeSha256 -cmatch '^[a-f0-9]{64}$' -and $renewed.freshChallengeSha256 -cmatch '^[a-f0-9]{64}$' -and
   $renewed.freshSignedProofSha256 -cmatch '^[a-f0-9]{64}$' -and $renewed.actualFreshAuthoritySignatureVerified -and
-  $renewed.noSecondEncode -and $renewed.renewedRevoked -and $renewed.originalCandidateUnchanged -and !$renewed.production -and
+  ($renewed.renewedProjectedPathCharacters -gt 0) -and ($renewed.renewedProjectedPathCharacters -le 259) -and $renewed.noSecondEncode -and $renewed.renewedRevoked -and $renewed.originalCandidateUnchanged -and !$renewed.production -and
   !$renewed.archiveEligible -and !$renewed.executable) 'Exact actual generated renewal/generation isolation evidence differs'
  Require ((Sha (Join-Path $scratch 'renewed-candidate-signed-challenge.json')) -ceq $renewed.freshChallengeSha256 -and
   (Sha (Join-Path $scratch 'renewed-candidate-signed-proof.json')) -ceq $renewed.freshSignedProofSha256) 'Exact retained renewed challenge and signed proof differ'

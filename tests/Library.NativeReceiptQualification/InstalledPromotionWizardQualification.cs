@@ -69,7 +69,18 @@ internal static partial class NativeReceiptQualification
         var stageFiles=Files(stage);var workerFiles=Files(workerState);var controllerFiles=Files(controller);var witnessFiles=Files(witness);
         Require(stageFiles.Count==1&&stageFiles[staged.RelativePath]==staged.Sha256&&Same(sourceFiles,Files(source)),"Actual retained staging/source differs.");
         string library=Directory.CreateDirectory(Path.Combine(scratch,"promotion-library")).FullName;
-        string metadata=Directory.CreateDirectory(Path.Combine(scratch,"promotion-evidence")).FullName;
+        string metadata=Path.Combine(Path.GetDirectoryName(scratch)!,"promotion-evidence-"+Id());
+        Require(!Directory.Exists(metadata)&&!File.Exists(metadata),"Fresh supported promotion evidence parent required.");
+        CatalogPromotionPathBudget.ValidateNewWorkspace(library,metadata);
+        Directory.CreateDirectory(metadata);
+        string longLibrary=Path.Combine(scratch,new string('x',Math.Max(1,CatalogPromotionPathBudget.MaximumDestinationRootCharacters-scratch.Length)));
+        string longMetadata=Path.Combine(scratch,"too-deep-promotion-evidence");
+        if(longMetadata.Length<=CatalogPromotionPathBudget.MaximumEvidenceParentCharacters)
+            longMetadata=Path.Combine(longMetadata,new string('y',Math.Max(1,CatalogPromotionPathBudget.MaximumEvidenceParentCharacters-longMetadata.Length)));
+        Require(longLibrary.Length>CatalogPromotionPathBudget.MaximumDestinationRootCharacters&&longLibrary.Length<240&&
+            longMetadata.Length>CatalogPromotionPathBudget.MaximumEvidenceParentCharacters&&!Directory.Exists(longLibrary)&&!Directory.Exists(longMetadata),
+            "Fresh unsupported promotion fixture roots required.");
+        Directory.CreateDirectory(longLibrary);Directory.CreateDirectory(longMetadata);
         string route="/api/media/candidate-promotion/"+copyId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         async Task<(HttpStatusCode Code,JsonElement Body)> Http(HttpMethod method,string path,object? body=null)
         {
@@ -104,6 +115,21 @@ internal static partial class NativeReceiptQualification
         CatalogPromotionAdminReview? review=null;CatalogPromotionProvisionAuthority? authority=null;CatalogPromotionAdminReceipt? receipt=null;
         JsonElement browserApproval=default;bool wrongDigestRefused=false,duplicateApprovalRefused=false,notRegisteredBeforeImport=false,directOrdinaryCompletionRefused=false;
         Require((await Http(HttpMethod.Get,route)).Code==HttpStatusCode.NotFound,"Ordinary promotion must not be enabled before exact local provision.");
+        async Task RefuseUnsupported(string destination,string evidence)
+        {
+            var interaction=new InventedPromotionInteraction(reviewPath,historicalPlan,destination,evidence,(step,text)=>
+                step==1&&text.Contains("stopped, signed staging candidate",StringComparison.Ordinal),ct);
+            bool refused=false;
+            try{InstalledPromotionWizard.PrepareAndPublish(manager,interaction);}
+            catch(NativeCandidatePathBudgetException){refused=true;}
+            Require(refused&&interaction.Approvals==1&&interaction.Operations.Count==0&&
+                !Directory.EnumerateFileSystemEntries(destination).Any()&&!Directory.EnumerateFileSystemEntries(evidence).Any()&&
+                (await Http(HttpMethod.Get,route)).Code==HttpStatusCode.NotFound&&Same(sourceFiles,Files(source))&&Same(stageFiles,Files(stage))&&
+                Same(workerFiles,Files(workerState))&&Same(controllerFiles,Files(controller))&&Same(witnessFiles,Files(witness)),
+                "Unsupported ordinary promotion path must refuse before local evidence approval, catalog provision, native admission or output.");
+        }
+        await RefuseUnsupported(longLibrary,metadata);
+        await RefuseUnsupported(library,longMetadata);
         bool Consent(int step,string text)
         {
             ct.ThrowIfCancellationRequested();
@@ -264,6 +290,10 @@ internal static partial class NativeReceiptQualification
             Untouched();
             return JsonSerializer.SerializeToElement(new{
                 passed=true,syntheticOnly=true,actualOrdinaryCatalog=true,actualPromotionWizard=true,actualProtectedProvision=true,
+                longDestinationRefusedBeforeApproval=true,longEvidenceParentRefusedBeforeApproval=true,
+                projectedLongDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(longLibrary),projectedLongEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(longMetadata),
+                projectedSupportedDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(library),projectedSupportedEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(metadata),
+                actualLongestEvidencePathCharacters=Directory.EnumerateFiles(Workspace(),"*",SearchOption.AllDirectories).Max(x=>x.Length),
                 actualBrowserApprovalHttp=true,actualCancelWizard=true,actualNoStartCancellation=true,localPublicationDeclined=true,
                 exactSourceReservationReleased=true,immutableTombstone=true,maintenanceReady=true,actualNativePublication=false,actualSignedImport=false,
                 historicalReplayIdentical=true,repeatedWizardRefused,startRefused,wrongDigestRefused,duplicateApprovalRefused,
@@ -336,6 +366,10 @@ internal static partial class NativeReceiptQualification
             "Promoted candidate became archive eligible.");
         return JsonSerializer.SerializeToElement(new{
             passed=true,syntheticOnly=true,actualOrdinaryCatalog=true,actualPromotionWizard=true,actualProtectedProvision=true,
+            longDestinationRefusedBeforeApproval=true,longEvidenceParentRefusedBeforeApproval=true,
+            projectedLongDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(longLibrary),projectedLongEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(longMetadata),
+            projectedSupportedDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(library),projectedSupportedEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(metadata),
+            actualLongestEvidencePathCharacters=Directory.EnumerateFiles(Workspace(),"*",SearchOption.AllDirectories).Max(x=>x.Length),
             actualBrowserApprovalHttp=true,actualNativeAdmission=true,sameReviewGeneration=true,actualNativePublication=true,actualSignedImport=true,actualDerivedAudit=true,actualPrivateAdminCompletion=true,directOrdinaryCompletionRefused,notRegisteredBeforeImport,
             separateApprovals=interaction.Approvals,actualOperations=interaction.Operations,wrongDigestRefused,duplicateApprovalRefused,
             sourceUnchanged=true,stageUnchanged=true,historicalWorkerUnchanged=true,controllerUnchanged=true,witnessUnchanged=true,

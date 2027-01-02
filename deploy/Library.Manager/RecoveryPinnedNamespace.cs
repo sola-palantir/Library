@@ -410,7 +410,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
         return root;
     }
 
-    internal const string PromotionWorkspacePrefix="library-promotion-";
+    internal const string PromotionWorkspacePrefix=Library.Execution.CatalogPromotionPathBudget.WorkspacePrefix;
     // A separately approved fresh local metadata workspace only. Exact
     // four sibling roles, no arbitrary directory creation or adoption.
     internal DirectoryPin CreatePromotionSkeleton(DirectoryPin scratch,string id)
