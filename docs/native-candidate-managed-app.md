@@ -594,7 +594,7 @@ not ongoing catalog currency. A subsequent catalog edit can invalidate the
 handoff again. Neither offline preparation nor this operator-side check is
 sufficient permission to start an integrated job; the separately qualified
 installed launcher must revalidate at actual admission and immediately before
-claim. No integrated activation is available in this preparation release.
+claim. The preparation step itself does not activate an integrated job.
 
 After successful current-catalog verification, use the existing explicit preparation arguments with
 `candidate-prepare-catalog` instead of `candidate-prepare-full-title`, adding
@@ -602,12 +602,49 @@ one final argument: `$reviewedSelectionSha`. The plan now contains
 `catalogSelectionSha256`; Manager/API/Companion reread the canonical bound
 selection and independently match the approved command/source mapping. Legacy
 strict standalone qualification plans omit this new optional field and are not
-silently treated as catalog-bound. The existing isolated native full-title
-qualification workspace remains the execution boundary until the installed
-catalog-connected foreground candidate launcher is separately qualified.
+silently treated as catalog-bound. The installed catalog-connected foreground Candidate workspace in this milestone is generated qualification-only. It requires the exact retained native package, independently provisioned short-lived signed catalog authority and actual local supervisor peer/lease authentication. Ordinary installed execution remains disabled.
 
 The catalog's read-only `/api/media/candidate-selection/verify` checks canonical
 selection bytes against the current exact row, edition/title revision, observed
 scan and active matching root. This is a stale-selection check, not approval or
 native execution evidence. Neither the browser nor a cached probe acquires
 Windows filesystem permission or supplies a native path/command.
+
+
+### Generated qualification only: open an installed catalog-bound Candidate workspace
+
+**Do not aim this procedure at a normal installation or real media.** Only a named disposable Ready installation and independently generated fixture/proof/authority are accepted. After the exact retained release contains the reviewed `candidate-open`
+Manager entry and has passed installed qualification, use its single-file local
+Manager, not an older release or an independently downloaded executable.
+The generated catalog fixture must be Ready, reachable on its exact retained loopback port, and observing the invented source root. Keep its independently approved signed responder authority alive.
+
+```powershell
+$pilotHome = '<disposable generated Ready installed home>'
+$release = Join-Path $pilotHome '<exact current retained release directory>'
+$manager = Join-Path $release 'recovery-workspace/manager/Library.Manager.exe'
+$plan = '<fresh approved external full-title parent>/managed-candidate-plan.json'
+& $manager candidate-open $pilotHome $plan '<independently approved plan SHA-256>' 5111 `
+    '<independently approved generated catalog authority SHA-256>'
+```
+
+The distinct workspace port is explicit; it cannot be the normal catalog's
+port. The Manager pins the exact current release/manifest, approval,
+invocation, proof, selection and physical namespaces, holds the installation
+maintenance lease, and calls only the fixed current generated catalog signed verification route. The actual private Manager peer and inherited exclusive installation lease are authenticated before admission/claim. Open the private loopback URL reported ready by the
+Manager. The dedicated Candidate workspace shows the exact catalog selection,
+plan/command/source proof digests, profile and queued job. Click **Start
+approved candidate** to consume the one explicit approved launch. The server
+revalidates the same catalog selection immediately before claiming it. No
+browser path picker, arbitrary command, autonomous launch, or generic retry
+is available. Keep the foreground Manager running until completion; Ctrl+C
+requests bounded stop and retains uncertain state for review.
+
+This qualification admits only the independently generated strict reviewed SDR AVC/PCM/SRT fixture;
+unsupported metadata remains refused. The UI displays actual encoding frame
+count, FPS, encode-only ETA, verification phase/contact, and authenticated
+staging completion. Active encoding cannot be paused or resumed as a
+checkpoint; cancellation is cooperative and uncertain jobs remain for
+review. A completed candidate is an isolated verified staging copy, not
+registered library/archival/Plex media. Source remains unchanged. Normal
+catalog options, update/backup and archive controls are not exposed in this
+dedicated host. See [installed catalog currency qualification](installed-candidate-currency.md).

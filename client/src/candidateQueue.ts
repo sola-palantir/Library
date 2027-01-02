@@ -152,6 +152,10 @@ export type CandidateQueueView = {
   approvedFromUtc?: string | null;
   approvedUntilUtc?: string | null;
   approvedPlanSha256?: string | null;
+  catalogSelectionSha256?: string | null;
+  installedQualificationOnly?: boolean | null;
+  catalogAuthoritySha256?: string | null;
+  catalogAuthorityExpiresUtc?: string | null;
   recovery?: CandidateRecovery;
 };
 
@@ -500,6 +504,10 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       value.jobs.length !== 0 ||
       value.scope != null ||
       value.approvedPlanSha256 != null ||
+      value.catalogSelectionSha256 != null ||
+      value.installedQualificationOnly != null ||
+      value.catalogAuthoritySha256 != null ||
+      value.catalogAuthorityExpiresUtc != null ||
       value.approvedFromUtc != null ||
       value.approvedUntilUtc != null ||
       !recoveryShape(value.recovery)
@@ -521,17 +529,40 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       until === null ||
       until <= from ||
       until - from > 24 * 60 * 60 * 1000 ||
-      !digestShape(value.approvedPlanSha256)
+      !digestShape(value.approvedPlanSha256) ||
+      (value.catalogSelectionSha256 != null &&
+        !digestShape(value.catalogSelectionSha256))
     )
       throw new Error("Full-title approved scope unavailable or inconsistent.");
   } else if (
     value.scope != null ||
     value.approvedFromUtc != null ||
     value.approvedUntilUtc != null ||
-    value.approvedPlanSha256 != null
+    value.approvedPlanSha256 != null ||
+    value.catalogSelectionSha256 != null
   ) {
     throw new Error("Unexpected candidate approval scope.");
   }
+  const authorityUntil = utcMilliseconds(value.catalogAuthorityExpiresUtc);
+  if (value.catalogSelectionSha256 != null) {
+    if (
+      value.installedQualificationOnly !== true ||
+      !digestShape(value.catalogAuthoritySha256) ||
+      authorityUntil === null ||
+      from === null ||
+      until === null ||
+      authorityUntil <= from ||
+      authorityUntil > until
+    )
+      throw new Error(
+        "Exact generated installed catalog authority unavailable.",
+      );
+  } else if (
+    value.installedQualificationOnly != null ||
+    value.catalogAuthoritySha256 != null ||
+    value.catalogAuthorityExpiresUtc != null
+  )
+    throw new Error("Unexpected installed catalog authority.");
   const ids = new Set<string>();
   for (const row of value.jobs) {
     if (
@@ -615,6 +646,22 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
   return value as unknown as CandidateQueueView;
 }
 
+// Installed candidate workspace must be bound to the exact approved catalog
+// selection. Standalone/generated historic qualification views remain valid
+// only in their existing fixture workspace; no automatic mode substitution.
+export function isInstalledCandidateView(view: CandidateQueueView): boolean {
+  return (
+    view.mode === "managed-native" &&
+    view.scope === fullTitleScope &&
+    view.jobs.length === 1 &&
+    digestShape(view.approvedPlanSha256) &&
+    digestShape(view.catalogSelectionSha256) &&
+    view.installedQualificationOnly === true &&
+    digestShape(view.catalogAuthoritySha256) &&
+    utcMilliseconds(view.catalogAuthorityExpiresUtc) !== null
+  );
+}
+
 export function candidateActions(
   mode: CandidateMode,
   snapshot: CandidateSnapshot,
@@ -684,7 +731,17 @@ export function fullTitleApprovalActive(
   if (view.scope !== fullTitleScope) return true;
   const from = utcMilliseconds(view.approvedFromUtc),
     until = utcMilliseconds(view.approvedUntilUtc);
-  return from !== null && until !== null && from <= now && now < until;
+  const authorityUntil = utcMilliseconds(view.catalogAuthorityExpiresUtc);
+  return (
+    from !== null &&
+    until !== null &&
+    from <= now &&
+    now < until &&
+    (view.catalogSelectionSha256 == null ||
+      (view.installedQualificationOnly === true &&
+        authorityUntil !== null &&
+        now < authorityUntil))
+  );
 }
 export function candidateModePresentation(
   mode: CandidateMode | undefined,

@@ -131,7 +131,7 @@ public sealed class ManagedCandidateAppPlanTests
     // actual media, launch, encoding, approval issuance or archive operation.
     static readonly DateTimeOffset FullNow=new(2026,12,31,18,0,0,TimeSpan.Zero);
     static string H(char c)=>new(c,64);
-    sealed class FullTitleScratch:IDisposable
+    internal sealed class FullTitleScratch:IDisposable
     {
         public string Home {get;}=Path.Combine(Path.GetTempPath(),"full-title-plan-test-"+Guid.NewGuid().ToString("N"));
         public string Parent {get;}
@@ -144,13 +144,13 @@ public sealed class ManagedCandidateAppPlanTests
         public string Proof=>Path.Combine(Invocation,ManagedCandidateAppPlanContract.FullTitleProofName);
         public string Pathname=>Path.Combine(Parent,ManagedCandidateAppPlanContract.PlanName);
         public ManagedCandidateAppPlan Plan {get;}
-        public FullTitleScratch(long sourceBytes=100000)
+        public FullTitleScratch(long sourceBytes=100000,bool catalogLeaf=false)
         {
             Directory.CreateDirectory(Home);
             Parent=Directory.CreateDirectory(Path.Combine(Home,ManagedCandidateAppPlanContract.FullTitleParentPrefix+Guid.NewGuid().ToString("N"))).FullName;
             Invocation=Directory.CreateDirectory(Path.Combine(Parent,"invocation")).FullName;
             SourceRoot=Directory.CreateDirectory(Path.Combine(Home,"external-source")).FullName;
-            Source=Path.Combine(Directory.CreateDirectory(Path.Combine(SourceRoot,"nested")).FullName,"approved.mkv");
+            Source=Path.Combine(catalogLeaf?SourceRoot:Directory.CreateDirectory(Path.Combine(SourceRoot,"nested")).FullName,"approved.mkv");
             Tools=Directory.CreateDirectory(Path.Combine(Home,"tools")).FullName;
             Directory.CreateDirectory(Stage);Directory.CreateDirectory(WorkerState);
             var package=Directory.CreateDirectory(Path.Combine(Home,"package")).FullName;
@@ -162,7 +162,7 @@ public sealed class ManagedCandidateAppPlanTests
             // gate cannot hash/claim its bytes; the native proof must do that.
             string sourceHash=sourceBytes>512L<<20?H('1'):Hash(Source);
             var review=new AvcUnspecifiedSourceReview(
-                new WorkerSource("source","nested/approved.mkv",
+                new WorkerSource("source",catalogLeaf?"approved.mkv":"nested/approved.mkv",
                     new(sourceBytes,File.GetLastWriteTimeUtc(Source).Ticks,"1:2:3"),sourceHash),
                 17,21,["jpn"],[new(1,"jpn","main"),new(2,"eng","subtitle")],true);
             var sourceReview=new AvcReviewedPpsSourceReview(review,ReviewedPpsCandidateContract.SourceAlgorithm);

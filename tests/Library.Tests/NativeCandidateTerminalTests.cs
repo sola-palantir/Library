@@ -1,4 +1,8 @@
 using Library.Api;
+using Library.Manager;
+using Xunit.Abstractions;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using System.Net;
@@ -16,6 +20,8 @@ namespace Library.Tests;
 // the actual freshly reverified exporter while retaining private key custody.
 public sealed class NativeCandidateTerminalTests
 {
+    private readonly ITestOutputHelper output;
+    public NativeCandidateTerminalTests(ITestOutputHelper output)=>this.output=output;
     private static readonly DateTimeOffset Now = new(2026,12,31,18,0,0,TimeSpan.Zero);
     private static string H(char value) => new(value,64);
     private static string I(char value) => new(value,32);
@@ -824,6 +830,135 @@ public sealed class NativeCandidateTerminalTests
         var second=Heartbeat(c,2,"preflight-inventory");
         Refuse(()=>db.Store.ReportReceiptVerification(c,second,Now.AddSeconds(1).AddMinutes(5)));
         Assert.Equal(Json(first),Json(db.Open().Get(job)));
+    }
+
+    [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern SafeFileHandle ControllerPinProbe(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+
+    // Not an encode qualification: a real SQLite queue, witness atomic
+    // replacements, authenticated synthetic terminal receipt and physical
+    // NTFS pins are exercised through exact production store entry points.
+    // A/B captures what Windows actually does; strict baseline success is
+    // valid evidence, not a manufactured regression.
+    [Fact]
+    public void WindowsMutableControllerPinPermitsDurableWitnessTransitionsButDeniesLeafRenames()
+    {
+        string? Run(bool? mutable)
+        {
+            string parent=Path.Combine(Path.GetTempPath(),ManagedCandidateAppPlanContract.FullTitleParentPrefix+Id());
+            Directory.CreateDirectory(parent);
+            Directory.CreateDirectory(Path.Combine(parent,"controller-state"));
+            Directory.CreateDirectory(Path.Combine(parent,"admin-witness"));
+            string path=Path.Combine(parent,"controller-state","queue.sqlite"),witness=Path.Combine(parent,"admin-witness","witness.json");
+            string phase="create-and-admit";
+            try
+            {
+                using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var store=NativeCandidateQueueStore.CreateTerminalQualification(path,witness);
+                var p=LongFixture(key);var b=p.Challenge.Binding;var command=b.Command;
+                var queued=store.Admit(command,b.Capability,b.Grant,b.Approval,Now);
+                Assert.Equal("queued",queued.State.Status);
+                using var pins=mutable is null?null:new RecoveryPinnedNamespace();
+                RecoveryPinnedNamespace.DirectoryPin[] leaves=[];
+                if(pins is not null)
+                {
+                    var parentPin=pins.PinDirectory(parent);
+                    var controller=mutable==true?pins.PinMutableControllerLeaf(parentPin,"controller-state"):pins.PinDirectory(Path.Combine(parent,"controller-state"));
+                    var admin=mutable==true?pins.PinMutableControllerLeaf(parentPin,"admin-witness"):pins.PinDirectory(Path.Combine(parent,"admin-witness"));
+                    leaves=[controller,admin];
+                    Assert.NotEqual(controller.Id,admin.Id);
+                    Assert.Equal(parentPin.Physical.TrimEnd('\\')+"\\controller-state",controller.Physical);
+                    Assert.Equal(parentPin.Physical.TrimEnd('\\')+"\\admin-witness",admin.Physical);
+                    // The diagnostic isolates the actual directory sharing mode
+                    // (not a claim that child SQLite I/O must fail in strict mode).
+                    foreach(var leaf in leaves)
+                    {
+                        using var directoryWriter=ControllerPinProbe(leaf.Lexical,2,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+                        int error=directoryWriter.IsInvalid?Marshal.GetLastWin32Error():0;
+                        output.WriteLine($"{(mutable==true?"mutable":"strict")} direct leaf FILE_ADD_FILE open: Win32={error}");
+                        if(mutable==true)
+                        {
+                            Assert.False(directoryWriter.IsInvalid);
+                            pins?.AssertAll(); // periodic revalidation must use the same share policy while the writer is open
+                        }
+                        // Strict baseline is diagnostic, not an assertion of
+                        // undocumented filesystem behavior; proceed to actual
+                        // witnessed writes even if this direct probe succeeds.
+                    }
+                    // Verify leaf names cannot be removed or replaced and no
+                    // normal PinDirectory consumer can traverse mutable storage.
+                    foreach(var leaf in leaves)
+                    {
+                        var moved=leaf.Lexical+"-substitution";
+                        var error=Record.Exception(()=>Directory.Move(leaf.Lexical,moved));
+                        Assert.True(error is IOException or UnauthorizedAccessException,"Pinned leaf directory rename was not refused.");
+                        Assert.True(Directory.Exists(leaf.Lexical));Assert.False(Directory.Exists(moved));
+                        if(mutable==true)Assert.Throws<IOException>(()=>pins!.PinDirectory(leaf.Lexical));
+                    }
+                    if(mutable==true)
+                    {
+                        Assert.Throws<IOException>(()=>pins!.PinMutableControllerLeaf(parentPin,"invocation"));
+                        Assert.Throws<IOException>(()=>pins!.PinMutableControllerLeaf(parentPin,"controller-state"));
+                    }
+                    pins?.AssertAll();
+                }
+                phase="claim";
+                var claim=store.Claim(command.JobId,queued.State.Revision,b.Capability.WorkerId,Now);
+                b=b with{QueueInstanceId=store.InstanceId,ClaimId=claim.ClaimId,ClaimRevision=claim.Revision,ClaimedUtc=claim.ClaimedUtc,ExpiresUtc=claim.ExpiresUtc};
+                pins?.AssertAll();
+                phase="pairing";
+                var pairing=Pairing(store,p,key) with{IssuedUtc=Now,ExpiresUtc=Now.AddHours(24)};
+                store.ProvisionTerminalPairing(pairing,D(pairing),Now);
+                phase="progress";
+                store.ReportProgress(command.JobId,claim.ClaimId,claim.WorkerId,new(1,"hashing-source",0,10000,0,11),Now);
+                store.ReportProgress(command.JobId,claim.ClaimId,claim.WorkerId,new(2,"encoding",1000,10000,4,11,24,48,24,1),Now);
+                store.ReportProgress(command.JobId,claim.ClaimId,claim.WorkerId,new(3,"candidate-ready",8000,10000,11,11),Now);
+                pins?.AssertAll();
+                phase="challenge";
+                var auth=Authorization(pairing,b,p) with{ExpiresUtc=Now.AddHours(12),ReceiptLifetimePolicy=NativeReceiptVerificationContract.LongLifetimePolicy};
+                var challenge=store.AuthorizeTerminalReceipt(auth,D(auth),Now);
+                var payload=ForChallenge(p,challenge);long seq=0;var at=Now;long revision=0;
+                phase="receipt-reproof";
+                foreach(var current in ReproofPhases)
+                {
+                    at=at.AddSeconds(1);revision=store.ReportReceiptVerification(challenge,Heartbeat(challenge,++seq,current),at).State.Revision;
+                    pins?.AssertAll();
+                }
+                phase="terminal-acceptance";
+                var accepted=store.AcceptTerminalReceipt(SignedJson(payload,key),revision,at.AddSeconds(1));
+                Assert.Equal("candidate-completed",accepted.State.Status);Assert.NotNull(accepted.CompletedCandidate);
+                phase="durable-reopen";
+                var reopened=NativeCandidateQueueStore.OpenTerminalQualification(path,store.InstanceId,witness);
+                Assert.Equal(Json(accepted),Json(reopened.Get(command.JobId)));
+                Assert.False(File.Exists(witness+".next"));Assert.False(File.Exists(path+"-journal"));
+                foreach(var leaf in leaves)
+                {
+                    var error=Record.Exception(()=>Directory.Move(leaf.Lexical,leaf.Lexical+"-substitution"));
+                    Assert.True(error is IOException or UnauthorizedAccessException,"Terminal-state leaf directory rename was not refused.");
+                }
+                pins?.AssertAll(rehash:true);
+                output.WriteLine($"{(mutable is null?"no native pin":mutable==true?"mutable":"strict")} real witnessed queue claim, progress, receipt acceptance and reopen passed");
+                return null;
+            }
+            catch(Exception error)when(mutable==false&&error is IOException or UnauthorizedAccessException or SqliteException)
+            {
+                string evidence=$"strict baseline {phase} refused: {error.GetType().Name}, HResult={error.HResult}, {error.Message}";
+                output.WriteLine(evidence);
+                return evidence;
+            }
+            finally{Directory.Delete(parent,true);}
+        }
+        if(!OperatingSystem.IsWindows())
+        {
+            // Validate exactly the same store/receipt sequence without NTFS
+            // handles on Linux. This is not Windows sharing evidence.
+            Assert.Null(Run(null));
+            output.WriteLine("Cross-platform witnessed fixture validated; native Windows A/B not executed.");
+            return;
+        }
+        string? baseline=Run(false);
+        Assert.Null(Run(true));
+        output.WriteLine(baseline is null?"A/B: strict directory sharing did not prevent these actual witnessed writes.":"A/B: strict baseline refused; mutable exact leaves passed.");
     }
 
 }

@@ -159,6 +159,75 @@ public sealed class InstalledRecoveryLauncherTests
         pinned.AssertAll(rehash:true);Assert.False(File.Exists(marker));
     }
     [Fact]
+    public void WindowsPrivateAnonymousPipeAuthenticatesPeerAndSameExclusiveInheritedLease()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var scratch=new Scratch();
+        string lockPath=Path.Combine(scratch.Root,"manager.lock");
+        using var lease=new FileStream(lockPath,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
+        var frame=Library.Execution.CandidateSupervisorStartup.Create(scratch.Root,Guid.NewGuid().ToString("N"),
+            "releases/"+Guid.NewGuid().ToString("N"),new string('a',64),Path.Combine(scratch.Root,"managed-candidate-plan.json"),
+            new string('b',64),5080,5090,"1:2:3","{}",new string('c',64));
+        using(var child=RecoveryContainedProcess.Start(DotnetPath(),AppContext.BaseDirectory,[FixtureDll(),"peer"],TestEnv(scratch),
+            candidateStartup:frame,maintenanceLease:lease.SafeFileHandle))
+        {
+            child.RequestStop();Assert.True(child.Wait(TimeSpan.FromSeconds(20)));
+            Assert.Equal(0,child.ExitCode);
+        }
+        string pollMarker=Path.Combine(scratch.Root,"peer-poll.txt");
+        using(var child=RecoveryContainedProcess.Start(DotnetPath(),AppContext.BaseDirectory,[FixtureDll(),"peer-poll",pollMarker],TestEnv(scratch),
+            candidateStartup:frame,maintenanceLease:lease.SafeFileHandle))
+        {
+            // Old pending synchronous stop read blocks the peer query until
+            // stop, so this marker can never appear before RequestStop.
+            Assert.True(SpinWait.SpinUntil(()=>File.Exists(pollMarker)||child.Exited,TimeSpan.FromSeconds(10))&&
+                File.Exists(pollMarker)&&!child.Exited,"live stop watcher blocked the repeat peer queries");
+            child.RequestStop();Assert.True(child.Wait(TimeSpan.FromSeconds(20)));
+            Assert.Equal(0,child.ExitCode);
+            Assert.Equal(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),File.ReadAllText(pollMarker));
+        }
+        using(var child=RecoveryContainedProcess.Start(DotnetPath(),AppContext.BaseDirectory,[FixtureDll(),"peer"],TestEnv(scratch),
+            candidateStartup:frame with{ManagerPid=Environment.ProcessId+1},maintenanceLease:lease.SafeFileHandle))
+        {
+            Assert.True(child.Wait(TimeSpan.FromSeconds(20)));Assert.Equal(22,child.ExitCode);
+        }
+        using(var wrongLease=new FileStream(Path.Combine(scratch.Root,"wrong.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+        using(var child=RecoveryContainedProcess.Start(DotnetPath(),AppContext.BaseDirectory,[FixtureDll(),"peer"],TestEnv(scratch),
+            candidateStartup:frame,maintenanceLease:wrongLease.SafeFileHandle))
+        {
+            Assert.True(child.Wait(TimeSpan.FromSeconds(20)));Assert.Equal(28,child.ExitCode);
+        }
+        Assert.Throws<IOException>(()=>new FileStream(lockPath,FileMode.Open,FileAccess.Read,FileShare.Read));
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("eof")]
+    [InlineData("malformed")]
+    [InlineData("cancel")]
+    public void WindowsCandidateStopWatcherDoesNotBlockPeerAndFailsClosed(string mode)
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var scratch=new Scratch();
+        string marker=Path.Combine(scratch.Root,"stop-poll.txt");
+        var start=new ProcessStartInfo(DotnetPath()){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true};
+        foreach(var arg in new[]{FixtureDll(),"stop-poll",marker,mode})start.ArgumentList.Add(arg);
+        using var child=Process.Start(start)!;
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(()=>File.Exists(marker)||child.HasExited,TimeSpan.FromSeconds(10))&&
+                File.Exists(marker),"peer queries stalled while stop watcher polled");
+            if(mode=="stop")child.StandardInput.Write("stop\n");
+            if(mode=="malformed")child.StandardInput.Write("x");
+            if(mode!="cancel"){child.StandardInput.Flush();if(mode=="eof")child.StandardInput.Close();}
+            Assert.True(child.WaitForExit(15000),"private stop/cancellation did not resolve promptly");
+            Assert.Equal(0,child.ExitCode);
+            Assert.Equal(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),File.ReadAllText(marker));
+        }
+        finally{if(!child.HasExited){child.Kill(true);Assert.True(child.WaitForExit(5000));}}
+    }
+
+    [Fact]
     public void WindowsPrivateJobCloseTerminatesSurvivingDescendant()
     {
         if(!OperatingSystem.IsWindows())return;

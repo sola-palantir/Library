@@ -249,6 +249,26 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
     public FileStream CreateFileNew(string name)=>Open(name,false,true);
     public FileStream OpenRead(string name)=>Open(name,false,false);
     public FileStream OpenParentRead(string name)=>Open(name,true,false);
+    // Separate fixed read-only installation identity artifacts. This does
+    // not change recovery-controller file or state creation allowlists.
+    internal string SupervisorPhysicalRoot{get{AssertDirectories();return parent.Path;}}
+    internal FileStream OpenSupervisorRead(string name)
+    {
+        ValidateComponent(name);
+        Require(name is "installation.json" or "release.json" or "Library.Manager.exe" or "Library.Api.exe" or "candidate-currency-authority.json"||
+            name.Length==13&&name.EndsWith(".json",StringComparison.Ordinal)&&name[..8].All(char.IsAsciiDigit),
+            "unexpected installed supervisor evidence filename");
+        AssertDirectories();string physical=Child(parent.Path,name);
+        var handle=OpenNative(physical,GenericRead,ShareRead,OpenExisting,FileFlags);
+        try
+        {
+            var id=CheckRegular(handle,physical);
+            Require(id.Volume==parent.Identity.Volume,"supervisor file crossed volume");
+            return new FileStream(handle,FileAccess.Read);
+        }
+        catch{handle.Dispose();throw;}
+    }
+
     FileIdentity Assert(FileStream file,string name,bool inParent)
     {
         AssertDirectories();

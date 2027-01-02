@@ -2,6 +2,10 @@ using System.Diagnostics;
 using System.Reflection;
 
 // Test-only fixed process fixture. No media, shell, network or reusable dispatch.
+if(args is ["peer"])return PeerFixture.Run();
+if(args is ["peer-poll",var peerMarker])return PeerFixture.Run(peerMarker);
+if(args is ["stop-poll",var stopMarker,var stopMode]&&stopMode is "stop" or "eof" or "malformed" or "cancel")
+    return PeerFixture.RawStop(stopMarker,stopMode);
 if(args is ["hold"])
 {
     Thread.Sleep(TimeSpan.FromMinutes(2));

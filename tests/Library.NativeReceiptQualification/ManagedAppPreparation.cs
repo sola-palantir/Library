@@ -94,13 +94,16 @@ internal static partial class NativeReceiptQualification
     // path can be provided to this test entry; both parents must be fresh.
     private static int PrepareManagedFullTitle(string[] args)
     {
-        bool catalog=args[0]=="--prepare-managed-catalog";
-        if(args.Length!=7||args[6] is not ("CPU" or "GPU"))
+        bool installedCatalog=args[0]=="--prepare-managed-installed-catalog";
+        bool catalog=args[0]=="--prepare-managed-catalog"||installedCatalog;
+        if(args.Length!=(installedCatalog?8:7)||args[6] is not ("CPU" or "GPU"))
         {
             Console.Error.WriteLine("Usage: NativeReceiptQualification --prepare-managed-full-title <fresh named full-title parent> <fresh named synthetic source parent> <tools root> <Manager exe> <Companion exe> CPU|GPU");
             return 2;
         }
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Windows x64 only.");
+        int catalogPort=installedCatalog?CatalogCandidateCurrency.ParsePort(args[7],0):0;
+        if(installedCatalog)Require(Console.IsInputRedirected,"Generated installed catalog requires private stop input.");
         string parent=Absolute(args[1]),inputParent=Absolute(args[2]),tools=Absolute(args[3]),manager=Absolute(args[4]),companion=Absolute(args[5]);
         Require(parent==args[1]&&inputParent==args[2]&&tools==args[3]&&manager==args[4]&&companion==args[5],"Canonical local paths required.");
         static bool Named(string path,string prefix)
@@ -124,7 +127,7 @@ internal static partial class NativeReceiptQualification
         using var managerFile=managerScope.Read(Path.GetFileName(manager));using var companionFile=companionScope.Read(Path.GetFileName(companion));
         Require(managerFile.Length is >0 and <=512L<<20&&companionFile.Length is >0 and <=512L<<20,"Bounded exact executable files required.");
         string managerSha=Convert.ToHexStringLower(SHA256.HashData(managerFile)),companionSha=Convert.ToHexStringLower(SHA256.HashData(companionFile));
-        string generatedEvidence=AvcReviewedPpsProofHarness.Run(inputParent,tools);
+        string generatedEvidence=installedCatalog?AvcReviewedPpsProofHarness.RunCatalogFixture(inputParent,tools):AvcReviewedPpsProofHarness.Run(inputParent,tools);
         using var document=JsonDocument.Parse(File.ReadAllBytes(generatedEvidence),new JsonDocumentOptions{MaxDepth=64});
         Require(document.RootElement.GetProperty("passed").GetBoolean()&&document.RootElement.GetProperty("syntheticOnly").GetBoolean(),"Invented-source proof failed.");
         var proof=document.RootElement.GetProperty("proof").Deserialize<AvcReviewedPpsSourceProof>(ExecutionContract.Json)!;
@@ -142,6 +145,7 @@ internal static partial class NativeReceiptQualification
         var command=new ReviewedPpsCandidateCommand(review,Digest(proof),Id(),"stage",args[6]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu,true);
         string proofPath=Path.Combine(invocationDirectory,ManagedCandidateAppPlanContract.FullTitleProofName);
         string invocationPath=Path.Combine(invocationDirectory,"receipt-invocation.json");string? selectionSha=null;
+        using var currency=installedCatalog?GeneratedCatalogCurrencyFixture.OpenAsync(inputParent,source,tools,catalogPort,command).GetAwaiter().GetResult():null;
         if(catalog)
         {
             // Invented catalog handoff carries the real generated native
@@ -152,6 +156,7 @@ internal static partial class NativeReceiptQualification
                 CatalogCandidateObservation.From(proof.Core.Source.Observation),null,null,Id(),
                 CatalogCandidateSelectionContract.RootMappingIdentity(rootId,"source",source),command.Profile,["eng"],
                 [new(1,"eng","main"),new(2,"eng","subtitle")],true,CatalogCandidateSelectionContract.ProofRequired,[]);
+            if(currency is not null)selection=currency.Preview.Selection;
             string selectionPath=Path.Combine(inputParent,"catalog-selection.json");
             WriteNew(selectionPath,ExecutionContract.Serialize(selection));selectionSha=Hash(selectionPath);
             string Prove(string sha,bool expectedSuccess)
@@ -204,13 +209,20 @@ internal static partial class NativeReceiptQualification
         Require(ManagedCandidateAppPlanContract.IsFullTitle(plan)&&planSha==Hash(planPath)&&plan.CommandSha256==commandSha&&plan.CatalogSelectionSha256==selectionSha&&
             plan.ApprovedUntilUtc==until&&plan.ApprovedFromUtc==from&&Same(sourceFiles,Files(source))&&
             !Directory.EnumerateFileSystemEntries(stage).Any()&&!Directory.EnumerateFileSystemEntries(state).Any(),"Full-title local prep changed source or authorized output.");
+        string? authoritySha=currency?.Provision(manager,planSha,plan,generatedEvidence,catalogPort);
         Console.WriteLine("MANAGED_APP_PLAN="+planPath);
         Console.WriteLine("MANAGED_APP_PLAN_SHA256="+planSha);
         Console.WriteLine("MANAGED_APP_CATALOG="+Path.Combine(parent,"catalog"));
         Console.WriteLine("MANAGED_APP_JOB="+command.JobId);
         Console.WriteLine("MANAGED_APP_COMMAND_SHA256="+commandSha);
         if(catalog)Console.WriteLine("MANAGED_APP_CATALOG_SELECTION_SHA256="+selectionSha);
-        Console.WriteLine("Prepared actual strict full-title plan from newly generated external source only. No queue, output or installation modified.");
+        if(authoritySha is not null)Console.WriteLine("MANAGED_APP_CATALOG_AUTHORITY_SHA256="+authoritySha);
+        Console.WriteLine("Prepared actual strict full-title plan from newly generated external source only. No queue, media output or production installation modified.");
+        if(currency is not null)
+        {
+            Console.WriteLine("MANAGED_APP_CATALOG_CURRENCY_READY="+catalogPort);
+            currency.WaitForStop();
+        }
         return 0;
     }
 

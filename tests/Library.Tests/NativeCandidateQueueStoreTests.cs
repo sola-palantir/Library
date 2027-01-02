@@ -58,7 +58,8 @@ public sealed class NativeCandidateQueueStoreTests
         public NativeCandidateQueueStore Open() => NativeCandidateQueueStore.Open(Pathname,instanceId??Id());
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            // Every connection in this fixture is nonpooled. Global clearing
+            // can dispose a different parallel catalog test's active handle.
             Directory.Delete(home,true);
         }
     }
@@ -515,4 +516,19 @@ public sealed class NativeCandidateQueueStoreTests
         Admit(store,fresh,when);
         Refuses(()=>Claim(store,fresh,now:when));
     }
+    [Fact]
+    public void CurrencyRefusalDoesNotConsumeClaimAndOldRevisionNeverRevalidates()
+    {
+        using var db=new TempDb();var store=db.Create();var f=Create();var snapshot=Admit(store,f);
+        string job=f.Command.JobId;int called=0;
+        NativeCandidateClaimReceipt Attempt(long revision,Action verify)=>ManagedCandidateAppSession.ClaimCurrent(store,job,revision,
+            snapshot.State.CommandSha256,f.Capability.WorkerId,verify,()=>Now);
+        Assert.Throws<InvalidOperationException>(()=>Attempt(1,()=>called++));Assert.Equal(0,called);
+        Refuses(()=>Attempt(0,()=>{called++;throw new IOException("Invented stale catalog");}));
+        Assert.Equal(1,called);AssertQueued(db.Open(),f);
+        var claim=Attempt(0,()=>called++);Assert.Equal(2,called);Assert.Equal(job,claim.JobId);
+        Assert.Equal("running",db.Open().Get(job).State.Status);
+        Assert.Throws<InvalidOperationException>(()=>Attempt(0,()=>called++));Assert.Equal(2,called);
+    }
+
 }

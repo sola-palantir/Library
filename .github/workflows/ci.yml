@@ -60,13 +60,18 @@ jobs:
           global-json-file: global.json
       - run: dotnet publish companion/Library.Companion -c Release -r win-x64 --self-contained false
       # Compilation and synthetic tests only: no pairing, COM calls, device discovery, supplied media or optical writes.
-      - run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~DeploymentTests|FullyQualifiedName~OnlineUpdateTests|FullyQualifiedName~WindowsRecoveryControllerScopeTests|FullyQualifiedName~InstalledRecoveryLauncherTests|FullyQualifiedName~RecoveryWorkspaceHostTests"
+      - run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~DeploymentTests|FullyQualifiedName~OnlineUpdateTests|FullyQualifiedName~WindowsRecoveryControllerScopeTests|FullyQualifiedName~InstalledRecoveryLauncherTests|FullyQualifiedName~RecoveryWorkspaceHostTests|FullyQualifiedName~CandidateWorkspaceHostTests|FullyQualifiedName~InstalledCandidateLauncherTests|FullyQualifiedName~CatalogCurrencyTests|FullyQualifiedName~InstalledCatalogCurrencyAuthorityTests"
+      - name: Native NTFS mutable controller and witness leaf A/B
+        run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~WindowsMutableControllerPin" --logger "console;verbosity=detailed"
       - name: Parse installed recovery rehearsal (no execution on hosted Windows)
         shell: pwsh
         run: |
           $tokens = $null; $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/qualify-installed-recovery.ps1), [ref]$tokens, [ref]$errors)
           if ($errors.Count -ne 0) { $errors | Format-List; throw 'Recovery rehearsal syntax invalid' }
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/qualify-installed-candidate.ps1), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { $errors | Format-List; throw 'Candidate rehearsal syntax invalid' }
       - run: dotnet test companion/Library.Companion.Tests -c Release --filter "FullyQualifiedName~ReviewAccessTests|FullyQualifiedName~Rf20CandidateTests|FullyQualifiedName~CatalogProofMetadataScopeTests"
       # DPAPI tests use public synthetic bytes in memory; no credentials are persisted.
       - run: dotnet publish deploy/Library.Manager -c Release -r win-x64 --self-contained true

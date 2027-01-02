@@ -16,11 +16,11 @@ internal static class InstalledRecoveryLauncher
     internal const string Api="recovery-workspace/api/Library.Api.exe";
     internal const string Manager="recovery-workspace/manager/Library.Manager.exe";
     internal const string Companion="recovery-workspace/companion/Library.Companion.exe";
-    static void Require(bool value,string message)
+    internal static void Require(bool value,string message)
     {if(!value)throw new InvalidDataException("Installed recovery workspace refused: "+message+".");}
-    static string D<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
-    static string Lexical(string root,string relative)=>Path.Combine(root,relative.Replace('/',Path.DirectorySeparatorChar));
-    static bool Disjoint(string a,string b)=>!ManagedCandidateAppPlanContract.SameOrUnder(a,b)&&!ManagedCandidateAppPlanContract.SameOrUnder(b,a);
+    internal static string D<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
+    internal static string Lexical(string root,string relative)=>Path.Combine(root,relative.Replace('/',Path.DirectorySeparatorChar));
+    internal static bool Disjoint(string a,string b)=>!ManagedCandidateAppPlanContract.SameOrUnder(a,b)&&!ManagedCandidateAppPlanContract.SameOrUnder(b,a);
 
     internal static void ValidateBinding(Installation installation,Release release,Manifest manifest,string home,
         string planPath,ManagedRecoveryPlan plan,int port,DateTimeOffset now)
@@ -43,7 +43,7 @@ internal static class InstalledRecoveryLauncher
             "exact installed recovery package apphosts required");
     }
 
-    static Dictionary<string,string> EnvironmentFor(string parent,string planPath,string planSha,string runtime)
+    static Dictionary<string,string> EnvironmentFor(string parent,string planPath,string planSha,string runtime,bool fullTitle=false,int? catalogPort=null)
     {
         // Build from nothing, never inherit ASPNETCORE_URLS, user config,
         // startup hooks, .NET resolution variables or tool/credential env.
@@ -58,6 +58,14 @@ internal static class InstalledRecoveryLauncher
             ["Library__CandidateQueueFixture"]="true",["Library__CandidateRecoveryScope"]="true",
             ["Library__ExecutionBackend"]="windows-worker",["Library__DataPath"]=Path.Combine(parent,"catalog"),
             ["Library__CandidateManagedPlanPath"]=planPath,["Library__CandidateManagedPlanSha256"]=planSha};
+        if(fullTitle)
+        {
+            env["ASPNETCORE_ENVIRONMENT"]="CandidateFullTitle";
+            env.Remove("Library__CandidateRecoveryScope");
+            env["Library__CandidateFullTitleScope"]="true";
+            Require(catalogPort is >=1024 and <=65535,"exact installed catalog port required");
+            env[CatalogCandidateCurrency.PortEnvironment]=catalogPort!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         return env;
     }
     static void ProbeFreePort(int port)
@@ -89,7 +97,7 @@ internal static class InstalledRecoveryLauncher
         catch(IOException){}
         finally{stop.TrySetResult(true);}
     }
-    static async Task<bool> Ready(RecoveryContainedProcess child,int port,string planSha,Task stop,DateTimeOffset approvalExpiry)
+    static async Task<bool> Ready(RecoveryContainedProcess child,int port,string planSha,Task stop,DateTimeOffset approvalExpiry,ManagedCandidateAppPlan? candidatePlan=null)
     {
         using var http=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(2),
             BaseAddress=new Uri($"http://127.0.0.1:{port}/")};
@@ -114,8 +122,11 @@ internal static class InstalledRecoveryLauncher
                     {
                         using var doc=JsonDocument.Parse(bounded.ToArray());
                         var root=doc.RootElement;
-                        if(root.GetProperty("mode").GetString()=="managed-recovery"&&
-                            root.GetProperty("recovery").GetProperty("recoveryPlanSha256").GetString()==planSha&&!child.Exited&&OwnLoopbackListener(port,child.ProcessId))return true;
+                        bool exact=candidatePlan is null
+                            ?root.GetProperty("mode").GetString()=="managed-recovery"&&
+                                root.GetProperty("recovery").GetProperty("recoveryPlanSha256").GetString()==planSha
+                            :CandidateReady(root,planSha,candidatePlan);
+                        if(exact&&!child.Exited&&OwnLoopbackListener(port,child.ProcessId))return true;
                     }
                 }
             }
@@ -124,6 +135,27 @@ internal static class InstalledRecoveryLauncher
             await Task.WhenAny(Task.Delay(250),stop);
         }
         return false;
+    }
+
+    // Independent readiness admission, not a successful candidate result.
+    // The installed child must expose only the single exact approved strict
+    // full-title job, not a generated queue/normal catalog or another plan.
+    internal static bool CandidateReady(JsonElement root,string planSha,ManagedCandidateAppPlan plan)
+    {
+        if(!ManagedCandidateAppPlanContract.IsFullTitle(plan)||root.GetProperty("mode").GetString()!="managed-native"||
+            root.GetProperty("scope").GetString()!=ManagedCandidateAppPlanContract.FullTitleScope||
+            root.GetProperty("approvedPlanSha256").GetString()!=planSha||plan.CatalogSelectionSha256 is null||
+            !root.TryGetProperty("catalogSelectionSha256",out var selection)||selection.GetString()!=plan.CatalogSelectionSha256)return false;
+        var jobs=root.GetProperty("jobs");
+        if(jobs.ValueKind!=JsonValueKind.Array||jobs.GetArrayLength()!=1)return false;
+        var job=jobs[0];
+        return job.GetProperty("jobId").GetString()==plan.Command.JobId&&
+            job.GetProperty("commandSha256").GetString()==plan.CommandSha256&&
+            job.GetProperty("sourceProofSha256").GetString()==plan.Command.SourceProofSha256&&
+            job.GetProperty("sourceSha256").GetString()==plan.Command.SourceReview.Review.Source.Sha256&&
+            job.GetProperty("profile").GetString()==plan.Command.Profile&&
+            job.GetProperty("launchAllowed").GetBoolean()&&
+            job.GetProperty("snapshot").GetProperty("state").GetProperty("status").GetString()=="queued";
     }
 
     internal static bool OwnLoopbackListener(int port,int pid)
@@ -227,6 +259,23 @@ internal static class InstalledRecoveryLauncher
             .Select(x=>x with {Path=x.Path[Prefix.Length..]}).ToArray();
         pinned.PinInventory(workspace,artifacts);
         Require(D(ManagedRecoveryPlanContract.ReadApproved(planPath,planSha))==D(plan),"approved plan changed");
+        return RunContainedWorkspace(pinned,homePin,parentPin,store,leaseIdentity,releaseRoot,workspace,artifacts,
+            historical,parent,planPath,planSha,port,plan.ApprovedUntilUtc,
+            ()=>Require(pinned.Names(parentPin).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{ManagedRecoveryPlanContract.PlanName,ManagedRecoveryPlanContract.InvocationName}),
+                "fresh recovery parent changed before launch"));
+    }
+
+    // Shared foreground containment only. Each entry point has independently
+    // established its own exact plan, physical roots and immutable apphosts.
+    // The existing recovery path retains its mode, message, budget and stop.
+    internal static int RunContainedWorkspace(RecoveryPinnedNamespace pinned,RecoveryPinnedNamespace.DirectoryPin homePin,
+        RecoveryPinnedNamespace.DirectoryPin parentPin,StateStore store,RecoveryPinnedNamespace.Identity leaseIdentity,
+        string releaseRoot,string workspace,Artifact[] artifacts,string[] historical,string parent,string planPath,
+        string planSha,int port,DateTimeOffset approvalExpiry,Action assertFresh,ManagedCandidateAppPlan? candidatePlan=null,CandidateSupervisorStartup? candidateStartup=null)
+    {
+        bool fullTitle=candidatePlan is not null;
+        Require(fullTitle==(candidateStartup is not null),"exact installed candidate supervisor context required");
+        string label=fullTitle?"candidate":"recovery";
         // Use a unique private runtime extraction directory, never a shared
         // .NET bundle cache or the historical/controller/installation roots.
         string runtimeParent=Path.GetDirectoryName(parent)!;
@@ -248,8 +297,7 @@ internal static class InstalledRecoveryLauncher
         ProbeFreePort(port);
         pinned.PinInventory(workspace,artifacts);pinned.AssertAll(rehash:true);
         Require(pinned.AssertLease(homePin,store.HeldLease)==leaseIdentity,"installation maintenance lease changed");
-        Require(pinned.Names(parentPin).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{ManagedRecoveryPlanContract.PlanName,ManagedRecoveryPlanContract.InvocationName}),
-            "fresh recovery parent changed before launch");
+        assertFresh();
         string executable=Lexical(releaseRoot,Api);
         string working=pinned.PinDirectory(Path.GetDirectoryName(executable)!).Physical;
         var url=$"http://127.0.0.1:{port}";
@@ -259,18 +307,35 @@ internal static class InstalledRecoveryLauncher
         try
         {
             _=ObserveOperatorInput(stop);
-            Console.WriteLine("Starting isolated recovery workspace at "+url);
+            Console.WriteLine("Starting isolated "+label+" workspace at "+url);
             if(stop.Task.IsCompleted)return 2;
             var image=pinned.VerifiedLaunchImage(executable);
             using var child=RecoveryContainedProcess.Start(image.Lexical,working,
-                ["--supervised-recovery","--urls",url],EnvironmentFor(parent,planPath,planSha,runtime),image.Native,
-                ()=>Require(pinned.VerifiedLaunchImage(executable)==image,"exact launch alias changed while child suspended"));
-            bool ready=Ready(child,port,planSha,stop.Task,plan.ApprovedUntilUtc).GetAwaiter().GetResult();
+                [fullTitle?"--supervised-candidate":"--supervised-recovery","--urls",url],EnvironmentFor(parent,planPath,planSha,runtime,fullTitle,fullTitle?store.Installation.Port:null),image.Native,
+                ()=>Require(pinned.VerifiedLaunchImage(executable)==image,"exact launch alias changed while child suspended"),
+                candidateStartup,candidateStartup is null?null:store.HeldLease.SafeFileHandle);
+            bool ready=Ready(child,port,planSha,stop.Task,approvalExpiry,candidatePlan).GetAwaiter().GetResult();
             if(ready)
             {
-                Console.WriteLine("Recovery workspace ready at "+url);
+                if(fullTitle)
+                {
+                    // The admitted full-title controller has its own SQLite
+                    // queue and independently witnessed state. Hold their
+                    // exact directory identities (not database files) from
+                    // readiness until shutdown. Only these two direct leaf
+                    // directories share write access, never delete sharing;
+                    // SQLite journals and witness replacement remain legal.
+                    // Native worker stage/state are intentionally NOT pinned.
+                    var controller=pinned.PinMutableControllerLeaf(parentPin,"controller-state");
+                    var witness=pinned.PinMutableControllerLeaf(parentPin,"admin-witness");
+                    Require(controller.Physical==parentPin.Physical.TrimEnd('\\')+"\\controller-state"&&
+                        witness.Physical==parentPin.Physical.TrimEnd('\\')+"\\admin-witness"&&controller.Id!=witness.Id,
+                        "exact isolated queue and witness physical directories required");
+                    pinned.AssertAll();
+                }
+                Console.WriteLine((fullTitle?"Candidate":"Recovery")+" workspace ready at "+url);
                 var nextCheck=DateTimeOffset.UtcNow;
-                while(!child.Exited&&!stop.Task.IsCompleted&&DateTimeOffset.UtcNow<plan.ApprovedUntilUtc)
+                while(!child.Exited&&!stop.Task.IsCompleted&&DateTimeOffset.UtcNow<approvalExpiry)
                 {
                     if(DateTimeOffset.UtcNow>=nextCheck)
                     {
@@ -285,17 +350,17 @@ internal static class InstalledRecoveryLauncher
             {
                 child.RequestStop();
                 if(!child.Wait(TimeSpan.FromSeconds(45)))
-                {Console.Error.WriteLine("Recovery workspace shutdown uncertain; retained for review.");return 3;}
+                {Console.Error.WriteLine((fullTitle?"Candidate":"Recovery")+" workspace shutdown uncertain; retained for review.");return 3;}
             }
             // Clean API exit also requires the exact job to contain no
             // surviving native child. Dispose will kill anything uncertain.
             var end=DateTimeOffset.UtcNow.AddSeconds(5);
             while(!child.NoActiveChildren()&&DateTimeOffset.UtcNow<end)Thread.Sleep(50);
             if(!ready||child.ExitCode!=0||!child.NoActiveChildren())
-            {Console.Error.WriteLine("Recovery workspace refused or stopped uncertain; retained for review. Child exit: "+child.ExitCode+".");return 3;}
+            {Console.Error.WriteLine((fullTitle?"Candidate":"Recovery")+" workspace refused or stopped uncertain; retained for review. Child exit: "+child.ExitCode+".");return 3;}
             pinned.PinInventory(workspace,artifacts);pinned.AssertAll(rehash:true);
             Require(pinned.AssertLease(homePin,store.HeldLease)==leaseIdentity,"installation maintenance lease changed");
-            Console.WriteLine("Recovery workspace closed; staged-only evidence retained.");return 0;
+            Console.WriteLine((fullTitle?"Candidate":"Recovery")+" workspace closed; staged-only evidence retained.");return 0;
         }
         finally{Console.CancelKeyPress-=handler;}
     }
