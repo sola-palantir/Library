@@ -176,6 +176,32 @@ public sealed class DeploymentTests
         using var connection = new SqliteConnection($"Data Source={Path.Combine(source, "catalog.db")}"); connection.Open(); using var command = connection.CreateCommand(); command.CommandText = "PRAGMA user_version=999"; command.ExecuteNonQuery(); connection.Close(); SqliteConnection.ClearAllPools();
         Assert.Throws<InvalidDataException>(() => Deployment.Snapshot(source, NewDirectory()));
     }
+    [Fact] public void SnapshotRetainsConnectionRevocationButNeverCopiesLiveAuthorityFiles()
+    {
+        var source=NewDirectory();var target=NewDirectory();
+        string database=Path.Combine(source,"catalog.db");
+        const string state="{\"accessId\":\"invented-revoked-access\",\"lease\":null,\"revoked\":true}";
+        using(var db=new Catalog(new DbContextOptionsBuilder<Catalog>().UseSqlite($"Data Source={database}").Options))
+        {
+            CatalogSchema.Initialize(db);
+            db.Integrations.Add(new(){Id="read-only-worker-connection",Payload=state,Revision=3});db.SaveChanges();
+        }
+        SqliteConnection.ClearAllPools();Deployment.Pause(new LibraryOptions{DataPath=source});
+        string review=Directory.CreateDirectory(Path.Combine(source,OrdinaryReviewAccessStorage.RootName)).FullName;
+        string authority=Directory.CreateDirectory(Path.Combine(source,OrdinaryCatalogAuthorityStorage.RootName)).FullName;
+        string profile=Path.Combine(review,"profile.json"),privateMarker=Path.Combine(authority,"invented-private-authority");
+        File.WriteAllText(profile,"invented protected profile bytes");
+        File.WriteAllText(privateMarker,"invented authority bytes, never real keys");
+        Deployment.Snapshot(source,target);
+        Assert.False(Directory.Exists(Path.Combine(target,OrdinaryReviewAccessStorage.RootName)));
+        Assert.False(Directory.Exists(Path.Combine(target,OrdinaryCatalogAuthorityStorage.RootName)));
+        Assert.Equal("invented protected profile bytes",File.ReadAllText(profile));
+        Assert.Equal("invented authority bytes, never real keys",File.ReadAllText(privateMarker));
+        using var restored=new Catalog(new DbContextOptionsBuilder<Catalog>().UseSqlite($"Data Source={Path.Combine(target,"catalog.db")}").Options);
+        var row=restored.Integrations.Single(x=>x.Id=="read-only-worker-connection");
+        Assert.Equal(state,row.Payload);Assert.Equal(3,row.Revision);
+    }
+
     [Fact] public void SnapshotRefusesForeignKeyDamage()
     {
         var source = NewDirectory(); var database = Path.Combine(source, "catalog.db");

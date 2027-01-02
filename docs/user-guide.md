@@ -160,6 +160,21 @@ Connections last at most one hour, bounded by the at-most-seven-day remembered a
 
 The strict candidate route processes one administrator-reviewed eligible 1080p AVC/MKV SDR source with proven limited-range/unspecified color semantics, not an arbitrary title or HDR input. It uses exact source identity, whole-file SHA-256, source proof, stream-map review, command and profile; root separation, tool binaries, package provenance and approval expiry are rechecked at native execution.
 
+### Choose a supported staging folder
+
+For the installed ordinary candidate wizard, choose an existing local NTFS
+staging parent no more than **78 UTF-16 characters** long, for example a
+`LibraryStage` folder directly under your user profile. The wizard projects
+the longest temporary journal and candidate file paths for both CPU and GPU
+profiles before any native proof or approval. They must fit the current
+259-character native Windows path limit; a longer selection is refused with
+instructions to select a shorter parent. The candidate's source and pinned
+FFmpeg tool paths must also fit this limit. No existing files are moved,
+renamed, or shortened automatically, and no Windows settings are changed.
+Retain any previous incomplete evidence unchanged. Recovery completion also
+checks the exact retained staging/state journal path budget before writing any
+new recovery lineage.
+
 ### Choose CPU or GPU
 
 | | CPU Archive RF20 | GPU Fast CQ24 |

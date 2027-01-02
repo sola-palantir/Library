@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../server/Library.Api/Library.Api.csproj" />
     <ProjectReference Include="../../companion/Library.Companion/Library.Companion.csproj" />
+    <ProjectReference Include="../../deploy/Library.Manager/Library.Manager.csproj" />
     <Compile Include="../Library.NativeCandidateQualification/AvcReviewedPpsProofHarness.cs" Link="AvcReviewedPpsProofHarness.cs" />
     <Compile Include="$(QualificationProvenanceFile)" Link="QualificationProvenance.cs" Condition="'$(QualificationProvenanceFile)' != ''" />
   </ItemGroup>

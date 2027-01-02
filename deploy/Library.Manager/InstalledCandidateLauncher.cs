@@ -82,7 +82,7 @@ internal static class InstalledCandidateLauncher
             review.SourceAssetId==1&&review.SourceCopyId==1&&review.OriginalLanguages.SequenceEqual(new[]{"eng"})&&
             review.Tracks.SequenceEqual(new[]{new ReviewedTrack(1,"eng","main"),new ReviewedTrack(2,"eng","subtitle")}),
             "exact narrow invented source shape only");
-        var file=pinned.PinFile(Path.Combine(fixture,"evidence.json"),authority.FixtureEvidenceSha256);
+        var file=pinned.PinFile(Path.Combine(fixture,"evidence.json"),authority.FixtureEvidenceSha256??throw new InvalidDataException("Generated fixture evidence missing."));
         Require(file.Length is >0 and <=262144,"bounded independently generated source evidence");
         using var doc=JsonDocument.Parse(file,new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=64});file.Position=0;
         var d=doc.RootElement;var proof=d.GetProperty("proof");
@@ -97,7 +97,7 @@ internal static class InstalledCandidateLauncher
             "actual independently generated proof evidence differs");
     }
 
-    public static int Run(string home,string planPath,string planSha,int port,string authoritySha)
+    public static int Run(string home,string planPath,string planSha,int port,string authoritySha,bool ordinary=false,Action<string>? onReady=null,Func<bool>? operatorStop=null)
     {
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)
             throw new PlatformNotSupportedException("Windows x64 foreground candidate required.");
@@ -120,9 +120,9 @@ internal static class InstalledCandidateLauncher
         Require(manifest.RecoveryWorkspace==Bundle.RecoveryWorkspaceCapability,"installed release lacks native workspace");
         pinned.PinFile(planPath,planSha);
         var plan=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
-        string authorityPath=Path.Combine(home,"configuration",InstalledCatalogCurrency.AuthorityFile);
+        string authorityPath=Path.Combine(home,"configuration",InstalledCatalogCurrency.AuthorityFileName(plan.Command.JobId,ordinary));
         var authorityFile=pinned.PinFile(authorityPath,authoritySha);
-        Require(authorityFile.Length is >0 and <=InstalledCatalogCurrency.MaximumAuthorityBytes,"bounded separately approved generated catalog authority");
+        Require(authorityFile.Length is >0 and <=InstalledCatalogCurrency.MaximumAuthorityBytes,"bounded separately approved installed catalog authority");
         byte[] authorityBytes=new byte[checked((int)authorityFile.Length)];authorityFile.ReadExactly(authorityBytes);authorityFile.Position=0;
         var authority=InstalledCatalogCurrency.Read(authorityBytes,authoritySha,store.Installation.Id,installed.Candidate.ManifestSha256,
             planSha,plan.CatalogSelectionSha256??throw new InvalidDataException("Catalog selection missing."),DateTimeOffset.UtcNow);
@@ -136,10 +136,16 @@ internal static class InstalledCandidateLauncher
         pinned.PinFile(Path.Combine(invocationDir,ManagedCandidateAppPlanContract.FullTitleProofName),plan.GeneratedEvidenceSha256);
         pinned.PinFile(Path.Combine(invocationDir,ManagedCandidateAppPlanContract.CatalogSelectionName),plan.CatalogSelectionSha256!);
         var roots=Roots(invocation);
-        // No ordinary installed execution is enabled by this qualification
-        // milestone. The explicitly provisioned generated responder only
-        // admits the exact invented multi-PPS fixture and synthetic home.
-        ValidateGeneratedScope(home,roots.Source,plan,pinned,authority);
+        Require(authority.Scope==(ordinary?InstalledCatalogCurrency.OrdinaryScope:InstalledCatalogCurrency.Scope),
+            "explicit installed authority mode differs");
+        VerifiedOwnedCatalogContainer? owned=null;
+        if(ordinary)
+        {
+            owned=DockerCatalogAuthorityProvisioner.Inspect(store.Installation,installed.Candidate);
+            Require(authority.ContainerId==owned.Id&&authority.VolumeName==owned.VolumeName&&authority.ImageId==owned.ImageId&&
+                authority.JobId==plan.Command.JobId,"exact current owned ordinary catalog and job authority differs");
+        }
+        else ValidateGeneratedScope(home,roots.Source,plan,pinned,authority);
         string[] names=[ManagedCandidateAppPlanContract.PlanName,"invocation"];
         string[] invocationNames=["receipt-invocation.json",ManagedCandidateAppPlanContract.FullTitleProofName,ManagedCandidateAppPlanContract.CatalogSelectionName,
             "receipt-worker-stage","receipt-worker-state"];
@@ -177,7 +183,11 @@ internal static class InstalledCandidateLauncher
             Require(ObserveRoots().SequenceEqual(reviewed),"reviewed worker physical root identity changed");
             Require(D(ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha))==D(plan),
                 "approved plan changed");
+            if(ordinary)Require(DockerCatalogAuthorityProvisioner.Inspect(store.Installation,installed.Candidate)==owned,
+                "actual current owned catalog changed");
             InstalledCatalogCurrency.VerifyApproved(plan,planSha,store.Installation.Port,authority,authoritySha);
+            if(ordinary)Require(DockerCatalogAuthorityProvisioner.Inspect(store.Installation,installed.Candidate)==owned,
+                "actual current owned catalog changed during signed verification");
         }
         AssertFresh();
         string workspace=Lexical(releaseRoot,InstalledRecoveryLauncher.Prefix.TrimEnd('/'));
@@ -186,10 +196,10 @@ internal static class InstalledCandidateLauncher
         pinned.PinInventory(workspace,artifacts);
         return InstalledRecoveryLauncher.RunContainedWorkspace(pinned,homePin,parentPin,store,leaseIdentity,
             releaseRoot,workspace,artifacts,reviewed.Select(x=>x.Physical).ToArray(),parent,planPath,planSha,port,
-            plan.ApprovedUntilUtc!.Value<authority.ExpiresUtc?plan.ApprovedUntilUtc.Value:authority.ExpiresUtc,AssertFresh,plan,
+            ordinary||plan.ApprovedUntilUtc!.Value<authority.ExpiresUtc?plan.ApprovedUntilUtc!.Value:authority.ExpiresUtc,AssertFresh,plan,
             candidateStartup:CandidateSupervisorStartup.Create(home,store.Installation.Id,installed.Candidate.Directory,
                 installed.Candidate.ManifestSha256,planPath,planSha,store.Installation.Port,port,
                 $"{leaseIdentity.Volume}:{leaseIdentity.IndexHigh}:{leaseIdentity.IndexLow}",
-                System.Text.Encoding.UTF8.GetString(authorityBytes),authoritySha));
+                System.Text.Encoding.UTF8.GetString(authorityBytes),authoritySha),onReady:onReady,operatorStop:operatorStop);
     }
 }

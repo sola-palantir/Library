@@ -15,6 +15,9 @@ import {
   completedCandidate,
   encodeDuration,
   parseCandidateQueue,
+  stagingReview,
+  stagingReviewJson,
+  stagingReviewSha256,
   isInstalledCandidateView,
   receiptVerificationView,
   canRecoverCandidate,
@@ -776,6 +779,53 @@ function RecoveryCard({
   );
 }
 
+function StagingReviewExport({
+  json,
+  qualificationOnly,
+  enabled,
+  onDownload,
+}: {
+  json: string;
+  qualificationOnly: boolean;
+  enabled: boolean;
+  onDownload: (json: string, sha256: string) => void;
+}) {
+  const [sha, setSha] = useState("");
+  useEffect(() => {
+    let active = true;
+    void stagingReviewSha256(json)
+      .then((value) => {
+        if (active) setSha(value);
+      })
+      .catch(() => {
+        if (active) setSha("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [json]);
+  return (
+    <section className="candidate-evidence" data-testid="staging-review-export">
+      <h4>
+        {qualificationOnly
+          ? "Qualification staging review · demonstration only"
+          : "Staging review for independent promotion review"}
+      </h4>
+      <p>
+        Download the exact historical queue, candidate plan, catalog selection
+        and accepted signed receipt identifiers. This is not a receipt, a
+        promotion plan, an approval, or permission to activate media. The
+        settled local terminal ledger must be independently reviewed after this
+        workspace closes.
+      </p>
+      <Facts items={[["Staging review SHA-256", sha || "Unavailable", true]]} />
+      <button disabled={!enabled || !sha} onClick={() => onDownload(json, sha)}>
+        Download staging review JSON
+      </button>
+    </section>
+  );
+}
+
 export function CandidateJobs({
   recoveryOnly = false,
   candidateOnly = false,
@@ -915,7 +965,8 @@ export function CandidateJobs({
           (!isInstalledCandidateView(latest) ||
             latest.approvedPlanSha256 !== view?.approvedPlanSha256 ||
             latest.catalogSelectionSha256 !== view?.catalogSelectionSha256 ||
-            latest.catalogAuthoritySha256 !== view?.catalogAuthoritySha256)) ||
+            latest.catalogAuthoritySha256 !== view?.catalogAuthoritySha256 ||
+            latest.catalogAuthorityScope !== view?.catalogAuthorityScope)) ||
         (action === "start"
           ? !fullTitleApprovalActive(latest) ||
             !canStartCandidate(
@@ -1117,7 +1168,72 @@ export function CandidateJobs({
     }
   }
 
+  async function downloadStagingReview(json: string, sha256: string) {
+    if (
+      !candidateOnly ||
+      !connected.current ||
+      !alive.current ||
+      controlPending.current ||
+      !view
+    )
+      return;
+    const epoch = generation.current;
+    const revision = view.jobs[0]?.snapshot.state.revision;
+    const qualification = view.installedQualificationOnly;
+    controlPending.current = true;
+    setBusy(true);
+    try {
+      // Require a fresh server read after any earlier poll. Never download a
+      // stale completed projection, and never mutate the native queue.
+      if (inFlight.current) await inFlight.current.promise;
+      if (!alive.current || generation.current !== epoch) return;
+      if (!(await refresh()))
+        throw new Error("Current exact staging review unavailable.");
+      if (!alive.current || generation.current !== epoch) return;
+      const latest = current.current;
+      const record = latest ? stagingReview(latest) : null;
+      const checked = record ? stagingReviewJson(record) : "";
+      if (
+        !latest ||
+        !connected.current ||
+        latest.installedQualificationOnly !== qualification ||
+        latest.jobs[0]?.snapshot.state.revision !== revision ||
+        checked !== json ||
+        (await stagingReviewSha256(checked)) !== sha256
+      )
+        throw new Error(
+          "Staging review changed; review the current accepted receipt before downloading.",
+        );
+      if (!alive.current || generation.current !== epoch) return;
+      const url = URL.createObjectURL(
+        new Blob([checked], { type: "application/json" }),
+      );
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "library-staging-review-" + sha256 + ".json";
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setMessage({
+        text: "Exact historical staging review downloaded. No promotion authority was granted.",
+        error: false,
+      });
+    } catch {
+      if (alive.current && generation.current === epoch)
+        setMessage({
+          text: "Staging review unavailable or changed. Download refused; review current evidence.",
+          error: true,
+        });
+    } finally {
+      if (alive.current && generation.current === epoch) {
+        controlPending.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
   const mode = view?.mode;
+  const exportRecord = candidateOnly && view ? stagingReview(view) : null;
+  const exportJson = exportRecord ? stagingReviewJson(exportRecord) : null;
   const native =
     mode === "native-evidence" ||
     mode === "managed-native" ||
@@ -1308,6 +1424,15 @@ export function CandidateJobs({
           </div>
         )}
       </div>
+      {exportJson && view && (
+        <StagingReviewExport
+          key={exportJson}
+          json={exportJson}
+          qualificationOnly={view.installedQualificationOnly === true}
+          enabled={online && !busy}
+          onDownload={(json, sha) => void downloadStagingReview(json, sha)}
+        />
+      )}
       <div className="workflow-note">
         <ShieldCheck size={16} />
         <span>

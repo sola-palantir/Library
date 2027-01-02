@@ -180,6 +180,12 @@ public static class ManagedCandidateAppPlanContract
         Require(Root(roots[0],"source",sourceRoot,"source")&&
             Root(roots[1],"stage",workerStage,"staging"),"exact scoped source/stage mapping required");
         string tools=Absolute(body.GetProperty("toolsRoot").GetString()??"");
+        if(OperatingSystem.IsWindows())
+        {
+            if(fullTitle)NativeCandidatePathBudget.ValidateFullTitleStagingParent(Path.GetDirectoryName(parent)!);
+            NativeCandidatePathBudget.ValidateWorkerPaths(workerState,workerStage);
+            NativeCandidatePathBudget.ValidateInputs(sourceRoot,review.Source.RelativePath,tools);
+        }
         CheckParents(tools);Require(!SameOrUnder(tools,parent)&&!SameOrUnder(parent,tools),"tools must stay outside fixture");
         Require(Digest(new {algorithm=InvocationAlgorithm,sourceCommit=plan.InstallationCommit,tree=plan.InstallationTree,
             invocationPath=invocation,invocationBytesSha256=plan.InvocationBytesSha256,commandSha256=plan.CommandSha256})==plan.InvocationSha256,

@@ -185,3 +185,51 @@ this cannot qualify a successful recovery. The native success path requires a
 separately approved genuine historical DTS proof and candidate, and actual
 native fresh/reconcile proof. The existing browser tests are separate invented
 projection tests, not native positive qualification.
+
+### Ordinary installed read-only access and candidate workflow (generated only)
+
+Run `qualify-installed-review-access.ps1` only with the
+`ordinary-installed-managed-qualification-win-x64` artifact from the
+**same successful preview bundle workflow run** as the installed candidate.
+Its exact compiled product version and release manifest SHA are bound into
+the disposable harness and manifest. The standalone managed artifact uses
+the default project version and is not eligible for this installed runner.
+Provide an independently approved qualification package manifest/commit/tree,
+pinned Gyan tool archive, exact
+disposable generated Ready installation and release manifest SHA, a fresh
+named evidence root, and explicit `-Profile CPU` or `-Profile GPU`.
+The ordinary wizard requires a local NTFS staging parent of at most 78 UTF-16
+characters, keeping the longest temporary candidate/recovery journal and both
+CPU/GPU staging paths within the current native Windows limit of 259
+characters. Choose an existing shorter staging folder with sufficient free
+space, such as a folder directly under your user profile. Do not move or
+rename retained evidence, or change Windows long-path policy. Each generated
+ordinary test first selects an over-budget staging folder and proves refusal
+before source proof/plan/claim, then uses the same wizard to choose a separate
+fresh supported folder and verifies the entire ordinary flow.
+
+The generated installation must have an empty ordinary catalog and no
+prior read-only profile. Use a separate generated installation per profile:
+the run **consumes and revokes** the one create-only authorization.
+
+The runner generates its own bounded AVC/PCM/SRT source (no user source
+path argument), refuses wrong admin approval/container/expired requests,
+executes the real installed wizard preparation code through an internal
+generated-test consent seam (the product GUI is unchanged), checks DPAPI
+and exact hash-only Docker provisioning artifacts, and starts the actual
+retained Companion read-only worker. It uses actual ordinary browser API
+Connect/scan routes, current native file observation and canonical source
+selection. It then executes the real installed candidate wizard preparation,
+provisions the actual ordinary catalog signed responder, and launches the
+exact retained Manager apphost using `candidate-open ... ordinary`. It
+checks authenticated isolated admission, exact Start, progress and signed
+terminal staging-only receipt, external witness and clean contained stop.
+The normal catalog is unchanged by candidate staging. Finally it exercises
+Disconnect/reconnect and revocation, rejects stale selection and reconnect,
+and stops the retained worker. Existing source and ordinary settings remain
+unchanged. Native staging output and bounded evidence are retained for
+review, never imported, archived, or deleted.
+
+The test-only prep assembly is not a product CLI or browser approval path.
+No live installation, media folder, credential, synthetic echo responder
+or arbitrary Docker command is an eligible input.

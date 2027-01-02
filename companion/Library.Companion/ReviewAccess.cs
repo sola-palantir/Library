@@ -59,6 +59,27 @@ public static class ReviewAccess
         using (var output = WindowsPublication.Open(destinationScope, "api-profile.partial")) { JsonSerializer.Serialize(output, profile, ExecutionContract.Json); WindowsPublication.Publish(destinationScope, output, "api-profile.json"); }
         Console.WriteLine("Authorization files created. Nothing was connected or installed. Configure only the selected isolated API after reviewing api-profile.json.");
     }
+    // Installed Manager only, after its explicit local GUI consent.
+    // No public callback/CLI that can bypass the existing console approval.
+    // The token never leaves this local credential preparation as plaintext.
+    internal sealed record InstalledCredential(ReviewConnectionProfile Profile,byte[] ProtectedBytes);
+    internal static InstalledCredential PrepareInstalledCredential(ReviewAccessRequest request,DateTimeOffset issuedUtc,string accessId)
+    {
+        if(!OperatingSystem.IsWindows()||request.Days is <1 or >7||issuedUtc.Offset!=TimeSpan.Zero||
+            issuedUtc>DateTimeOffset.UtcNow||DateTimeOffset.UtcNow-issuedUtc>TimeSpan.FromMinutes(10)||
+            !Guid.TryParseExact(accessId,"N",out var id)||id==Guid.Empty||id.ToString("N")!=accessId)
+            throw new ArgumentException("Current explicitly approved local credential period required.");
+        using var folder=new Scope(request.Folder);using var tools=new Scope(request.ToolsRoot);
+        using var binary=tools.Read("bin/ffprobe.exe");
+        if(Convert.ToHexStringLower(SHA256.HashData(binary))!=NativeMediaProcessor.FfprobeSha256)
+            throw new IOException("Exact verified FFprobe required.");
+        var token=Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var profile=new ReviewConnectionProfile(accessId,folder.Root,request.ApiOrigin,
+            DerivedMedia.Digest(token),issuedUtc,issuedUtc.AddDays(request.Days));profile.Validate();
+        var plaintext=JsonSerializer.SerializeToUtf8Bytes(new ReviewAccessBundle(profile,tools.Root,token),ExecutionContract.Json);
+        try{return new(profile,Protect(plaintext));}
+        finally{CryptographicOperations.ZeroMemory(plaintext);}
+    }
     internal static ReviewAccessBundle Read(string directory)
     {
         using var scope = new Scope(directory); using var input = scope.Read("worker-access.dpapi");

@@ -271,7 +271,7 @@ internal static class InstalledRecoveryLauncher
     internal static int RunContainedWorkspace(RecoveryPinnedNamespace pinned,RecoveryPinnedNamespace.DirectoryPin homePin,
         RecoveryPinnedNamespace.DirectoryPin parentPin,StateStore store,RecoveryPinnedNamespace.Identity leaseIdentity,
         string releaseRoot,string workspace,Artifact[] artifacts,string[] historical,string parent,string planPath,
-        string planSha,int port,DateTimeOffset approvalExpiry,Action assertFresh,ManagedCandidateAppPlan? candidatePlan=null,CandidateSupervisorStartup? candidateStartup=null)
+        string planSha,int port,DateTimeOffset approvalExpiry,Action assertFresh,ManagedCandidateAppPlan? candidatePlan=null,CandidateSupervisorStartup? candidateStartup=null,Action<string>? onReady=null,Func<bool>? operatorStop=null)
     {
         bool fullTitle=candidatePlan is not null;
         Require(fullTitle==(candidateStartup is not null),"exact installed candidate supervisor context required");
@@ -306,9 +306,9 @@ internal static class InstalledRecoveryLauncher
         Console.CancelKeyPress+=handler;
         try
         {
-            _=ObserveOperatorInput(stop);
+            if(operatorStop is null)_=ObserveOperatorInput(stop);
             Console.WriteLine("Starting isolated "+label+" workspace at "+url);
-            if(stop.Task.IsCompleted)return 2;
+            if(stop.Task.IsCompleted||operatorStop?.Invoke()==true)return 2;
             var image=pinned.VerifiedLaunchImage(executable);
             using var child=RecoveryContainedProcess.Start(image.Lexical,working,
                 [fullTitle?"--supervised-candidate":"--supervised-recovery","--urls",url],EnvironmentFor(parent,planPath,planSha,runtime,fullTitle,fullTitle?store.Installation.Port:null),image.Native,
@@ -334,8 +334,9 @@ internal static class InstalledRecoveryLauncher
                     pinned.AssertAll();
                 }
                 Console.WriteLine((fullTitle?"Candidate":"Recovery")+" workspace ready at "+url);
+                if(operatorStop?.Invoke()!=true)onReady?.Invoke(url);
                 var nextCheck=DateTimeOffset.UtcNow;
-                while(!child.Exited&&!stop.Task.IsCompleted&&DateTimeOffset.UtcNow<approvalExpiry)
+                while(!child.Exited&&!stop.Task.IsCompleted&&operatorStop?.Invoke()!=true&&DateTimeOffset.UtcNow<approvalExpiry)
                 {
                     if(DateTimeOffset.UtcNow>=nextCheck)
                     {

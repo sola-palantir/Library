@@ -255,8 +255,12 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
     internal FileStream OpenSupervisorRead(string name)
     {
         ValidateComponent(name);
+        const string prefix="candidate-currency-authority-";
+        bool ordinaryAuthority=name.StartsWith(prefix,StringComparison.Ordinal)&&name.EndsWith(".json",StringComparison.Ordinal)&&
+            name.Length==prefix.Length+32+5&&Guid.TryParseExact(name[prefix.Length..^5],"N",out var authorityId)&&
+            authorityId!=Guid.Empty&&name==prefix+authorityId.ToString("N")+".json";
         Require(name is "installation.json" or "release.json" or "Library.Manager.exe" or "Library.Api.exe" or "candidate-currency-authority.json"||
-            name.Length==13&&name.EndsWith(".json",StringComparison.Ordinal)&&name[..8].All(char.IsAsciiDigit),
+            ordinaryAuthority||name.Length==13&&name.EndsWith(".json",StringComparison.Ordinal)&&name[..8].All(char.IsAsciiDigit),
             "unexpected installed supervisor evidence filename");
         AssertDirectories();string physical=Child(parent.Path,name);
         var handle=OpenNative(physical,GenericRead,ShareRead,OpenExisting,FileFlags);

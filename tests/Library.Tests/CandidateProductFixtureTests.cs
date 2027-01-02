@@ -31,6 +31,23 @@ public sealed class CandidateProductFixtureTests
         Assert.Null(CandidateQueueFixture.CreateIfRequested(options,"Production"));
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch.Parent));
     }
+    [Fact]
+    public void HistoricalQueueReviewIdentifierRequiresBothInstalledAndCatalogBoundContext()
+    {
+        using var scratch=new Scratch();
+        var store=NativeCandidateQueueStore.Create(Path.Combine(scratch.Parent,"review-queue.sqlite"));
+        var exact=ManagedCandidateAppSession.QueueInstanceIdForView(store,true,true);
+        Assert.Equal(store.InstanceId,exact);
+        Assert.True(Guid.TryParseExact(exact,"N",out var value)&&value!=Guid.Empty&&exact==value.ToString("N"));
+        foreach(var context in new[]{(false,false),(true,false),(false,true)})
+        {
+            var absent=ManagedCandidateAppSession.QueueInstanceIdForView(store,context.Item1,context.Item2);
+            Assert.Null(absent);
+            Assert.Equal("{\"queueInstanceId\":null}",ExecutionContract.Serialize(new{queueInstanceId=absent}));
+        }
+        Assert.Equal("{\"queueInstanceId\":\""+store.InstanceId+"\"}",
+            ExecutionContract.Serialize(new{queueInstanceId=exact}));
+    }
     [Theory]
     [InlineData("http://0.0.0.0:5080")]
     [InlineData("http://localhost:5080")]

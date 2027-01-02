@@ -4,6 +4,8 @@ import {
   type APIRequestContext,
   type Page,
 } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 
 // Actual product routes and durable controls; no native dispatch, real media,
 // or production catalog. One explicitly invented browser-presentation test
@@ -850,6 +852,9 @@ test("installed candidate workspace accepts only catalog-bound strict authority 
     approvedPlanSha256: planSha,
     catalogSelectionSha256: missingSelection ? null : selectionSha,
     installedQualificationOnly: missingSelection ? null : true,
+    catalogAuthorityScope: missingSelection
+      ? null
+      : "generated-installed-catalog-currency-v1",
     catalogAuthoritySha256: missingSelection ? null : "e".repeat(64),
     catalogAuthorityExpiresUtc: missingSelection
       ? null
@@ -982,6 +987,197 @@ test("installed candidate workspace accepts only catalog-bound strict authority 
         "/api/native-candidates",
         "/api/native-candidates/" + id + "/start",
       ].includes(r.path),
+    ),
+  ).toBe(true);
+});
+
+// Invented installed qualification projection of server-accepted staging
+// evidence. Browser verifies export shape only; no native receipt is issued.
+test("installed staging review export rechecks exact accepted historical identifiers and never mutates queue", async ({
+  page,
+}) => {
+  test.skip(enabled, "Separate invented installed staging review projection");
+  const hash = "a".repeat(64),
+    id = "b".repeat(32),
+    planSha = "c".repeat(64),
+    selectionSha = "d".repeat(64),
+    queueId = "1".repeat(32);
+  const profile = "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
+  const now = Date.now(),
+    issued = new Date(now - 60000).toISOString(),
+    until = new Date(now + 3600000).toISOString();
+  const command = {
+    sourceReview: {
+      review: {
+        source: {
+          rootId: "source",
+          relativePath: "invented-staging-review.mkv",
+          observation: { bytes: 1000, ticks: 1, identity: "1:2:3" },
+          sha256: hash,
+        },
+        sourceAssetId: 1,
+        sourceCopyId: 1,
+        originalLanguages: ["eng"],
+        tracks: [{ index: 1, language: "eng", role: "main" }],
+        confirmSourceComplete: true,
+      },
+      algorithm: "avc-unspecified-colour-reviewed-pps-whole-title-v2",
+    },
+    sourceProofSha256: hash,
+    jobId: id,
+    targetRootId: "stage",
+    profile,
+    confirmFullTitle: true,
+  };
+  let complete = false,
+    receiptSha = "e".repeat(64),
+    changeOnRead = false,
+    qualification = true;
+  const receipt = () => ({
+    version: 1,
+    pairingSha256: hash,
+    authorizationSha256: hash,
+    sessionId: id,
+    signedReceiptSha256: receiptSha,
+    proposalSha256: hash,
+    nativeResultSha256: hash,
+    candidate: {
+      rootId: "stage",
+      relativePath: "reviewed-pps-nvenc-cq24-" + id + ".mkv",
+      observation: { bytes: 500, ticks: 2, identity: "4:5:6" },
+      sha256: "f".repeat(64),
+    },
+    acceptedUtc: new Date(now).toISOString(),
+    archiveEligible: false,
+    executable: false,
+  });
+  const view = () => ({
+    mode: "managed-native",
+    label: "Invented staging review browser projection only",
+    controlToken: hash,
+    scope: "admin-reviewed-strict-full-title-v1",
+    approvedFromUtc: issued,
+    approvedUntilUtc: until,
+    approvedPlanSha256: planSha,
+    catalogSelectionSha256: selectionSha,
+    queueInstanceId: queueId,
+    installedQualificationOnly: qualification,
+    catalogAuthorityScope: qualification
+      ? "generated-installed-catalog-currency-v1"
+      : "installed-catalog-currency-v1",
+    catalogAuthoritySha256: hash,
+    catalogAuthorityExpiresUtc: until,
+    jobs: [
+      {
+        jobId: id,
+        sourceLabel: "Invented catalog candidate",
+        sourceSha256: hash,
+        commandSha256: hash,
+        sourceProofSha256: hash,
+        profile,
+        command,
+        snapshot: {
+          state: {
+            jobId: id,
+            status: complete ? "candidate-completed" : "running",
+            revision: complete ? 3 : 2,
+            commandSha256: hash,
+            approvalId: id,
+            grantId: id,
+            workerId: id,
+            approvalSha256: hash,
+            grantSha256: hash,
+          },
+          claim: {
+            jobId: id,
+            claimId: id,
+            commandSha256: hash,
+            claimedUtc: issued,
+            expiresUtc: until,
+            command,
+          },
+          completedCandidate: complete ? receipt() : null,
+        },
+        launchAllowed: false,
+        launchPending: false,
+      },
+    ],
+  });
+  const calls: { path: string; method: string }[] = [];
+  await page.route("**/api/**", async (route) => {
+    const req = route.request(),
+      path = new URL(req.url()).pathname;
+    calls.push({ path, method: req.method() });
+    if (req.method() !== "GET")
+      return route.fulfill({
+        status: 403,
+        json: { error: "No mutation permitted" },
+      });
+    if (path === "/api/execution")
+      return route.fulfill({
+        json: {
+          workspaceMode: "candidate",
+          backend: "windows-worker",
+          candidateQueueEnabled: true,
+          workerConnected: false,
+          localExecution: false,
+          mediaTransfer: false,
+        },
+      });
+    if (path === "/api/native-candidates") {
+      if (changeOnRead) {
+        changeOnRead = false;
+        receiptSha = "7".repeat(64);
+      }
+      return route.fulfill({ json: view() });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await navigate(page);
+  await expect(page.getByTestId("candidate-workspace-shell")).toBeVisible();
+  const exportBox = page.getByTestId("staging-review-export");
+  await expect(exportBox).toHaveCount(0);
+  complete = true;
+  await page.getByRole("button", { name: "Refresh candidate queue" }).click();
+  await expect(exportBox).toContainText("demonstration only");
+  const download = exportBox.getByRole("button", {
+    name: "Download staging review JSON",
+  });
+  const expected = () =>
+    JSON.stringify({
+      version: 1,
+      queueInstanceId: queueId,
+      jobId: id,
+      commandSha256: hash,
+      signedReceiptSha256: receiptSha,
+      approvedCandidatePlanSha256: planSha,
+      catalogSelectionSha256: selectionSha,
+    });
+  const sha = () => createHash("sha256").update(expected()).digest("hex");
+  await expect(exportBox).toContainText(sha());
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  changeOnRead = true;
+  await download.click();
+  await expect(page.getByRole("alert")).toContainText("Download refused");
+  expect(downloads).toBe(0);
+  await expect(exportBox).toContainText(sha());
+  const event = page.waitForEvent("download");
+  await download.click();
+  const file = await event;
+  expect(await readFile((await file.path())!, "utf8")).toBe(expected());
+  expect(file.suggestedFilename()).toContain(sha());
+  expect(downloads).toBe(1);
+  // Separate ordinary authority projection, not a claimed native operation.
+  qualification = false;
+  await navigate(page);
+  await expect(exportBox).toContainText("independent promotion review");
+  await expect(exportBox).not.toContainText("demonstration only");
+  expect(
+    calls.every(
+      (c) =>
+        c.method === "GET" &&
+        ["/api/execution", "/api/native-candidates"].includes(c.path),
     ),
   ).toBe(true);
 });

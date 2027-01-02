@@ -1,0 +1,39 @@
+name: Qualify disposable ordinary catalog authority
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: library-ordinary-catalog-authority-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ordinary-container-authority:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - name: Build exact local disposable ordinary API image (no push)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="library-ordinary-authority-qualification:$(git rev-parse HEAD)"
+          docker build --tag "$tag" .
+          image="$(docker image inspect --format '{{.Id}}' "$tag")"
+          echo "AUTHORITY_FIXTURE_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "AUTHORITY_FIXTURE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Real ordinary catalog scan, trusted exec, signed verification and restart refusal
+        shell: bash
+        run: dotnet run --project tests/Library.OrdinaryAuthorityQualification -c Release -- "$AUTHORITY_FIXTURE_IMAGE"
+      - name: Remove only exact generated image tag
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${AUTHORITY_FIXTURE_TAG:-}" ]; then docker image rm "$AUTHORITY_FIXTURE_TAG" || true; fi

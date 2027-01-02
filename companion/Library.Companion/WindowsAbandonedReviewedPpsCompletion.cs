@@ -32,6 +32,7 @@ public sealed partial class WindowsHevcUnspecifiedOutputInspector
         var historical=pinned.Review;
         var command=historical.HistoricalCommand;
         var stage=pinned.Stage;var state=pinned.State;
+        NativeCandidatePathBudget.ValidateWorkerPaths(state.Root,stage.Root);
         string prefix=ReviewedPpsCandidatePolicy.JournalPrefix+command.JobId+".recovery-";
         string intentName=prefix+"intent.json",verifiedName=prefix+"verified.json",completedName=prefix+"completed.json";
         string partialName=historical.Candidate.RelativePath,finalName=ReviewedPpsCandidatePolicy.Destination(command);

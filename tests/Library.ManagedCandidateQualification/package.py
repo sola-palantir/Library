@@ -70,9 +70,17 @@ def main():
     parser.add_argument('--expected-commit', required=True)
     parser.add_argument('--expected-tree')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--release-version', help='Paired preview bundle version for installed ordinary qualification')
+    parser.add_argument('--release-manifest-sha256', help='Paired exact preview release manifest SHA-256')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.expected_commit):
         parser.error('Exact 40-character source commit required.')
+    if (args.release_version is None) != (args.release_manifest_sha256 is None):
+        parser.error('Paired release version and exact manifest SHA-256 are both required.')
+    if args.release_version is not None and (
+            not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+', args.release_version) or
+            not re.fullmatch(r'[0-9a-f]{64}', args.release_manifest_sha256) or set(args.release_manifest_sha256) == {'0'}):
+        parser.error('Exact preview release version and nonzero lowercase manifest SHA-256 required.')
     root = Path(__file__).resolve().parents[2]
     commit, tree = git(root, 'rev-parse', 'HEAD'), git(root, 'rev-parse', 'HEAD^{tree}')
     if commit != args.expected_commit or (args.expected_tree and tree != args.expected_tree):
@@ -108,7 +116,9 @@ def main():
         package.mkdir()
         provenance = temp / 'QualificationProvenance.cs'
         provenance.write_text(f'// Exact tracked package source.\ninternal static class QualificationProvenance {{\n'
-                              f'    internal const string Commit = "{commit}";\n    internal const string Tree = "{tree}";\n}}\n', encoding='utf-8')
+                              f'    internal const string Commit = "{commit}";\n    internal const string Tree = "{tree}";\n'
+                              f'    internal const string InstalledReleaseVersion = "{args.release_version or ""}";\n'
+                              f'    internal const string InstalledReleaseManifestSha256 = "{args.release_manifest_sha256 or ""}";\n}}\n', encoding='utf-8')
         projects = [
             ('api', 'server/Library.Api/Library.Api.csproj', 'Library.Api', True),
             ('manager', 'deploy/Library.Manager/Library.Manager.csproj', 'Library.Manager', False),
@@ -120,6 +130,8 @@ def main():
             destination = package / directory
             command = ['dotnet', 'publish', str(checkout / project), '-c', 'Release', '-r', 'win-x64',
                        '--self-contained', 'true', '-o', str(destination), '-m:1', '-nr:false', '-p:UseSharedCompilation=false']
+            if args.release_version is not None:
+                command.append('-p:Version=' + args.release_version)
             single_file = directory in {'manager', 'companion'}
             if single_file:
                 command += ['-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:EnableCompressionInSingleFile=false']
@@ -138,8 +150,8 @@ def main():
         if not (www / 'index.html').is_file() or not any((www / 'assets').glob('*.js')):
             raise SystemExit('Actual built React static assets missing.')
         shutil.copyfile(checkout / 'LICENSE', package / 'LICENSE-Library.txt')
-        for name in ('README.md', 'qualify-managed-app.ps1', 'qualify-managed-recovery-refusal.ps1'):
-            shutil.copyfile(checkout / 'tests/Library.ManagedCandidateQualification' / name, package / name)
+        for script_name in ('README.md', 'qualify-managed-app.ps1', 'qualify-managed-recovery-refusal.ps1', 'qualify-installed-review-access.ps1'):
+            shutil.copyfile(checkout / 'tests/Library.ManagedCandidateQualification' / script_name, package / script_name)
         shutil.copyfile(provenance, package / 'QualificationProvenance.cs')
         files = []
         for path in sorted(package.rglob('*')):
@@ -151,6 +163,8 @@ def main():
             raise SystemExit('Windows case-colliding package paths are not permitted.')
         manifest = {'scope': 'invented-only managed native candidate qualification plus separately admin-reviewed isolated staging recovery and refusal qualification; never install or use production media/catalog',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'node': node,
+                    'installed_release_version': args.release_version,
+                    'installed_release_manifest_sha256': args.release_manifest_sha256,
                     'target': 'disposable Windows x64 self-contained .NET 10',
                     'private_runtimes': runtimes, 'files': files}
         (package / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')

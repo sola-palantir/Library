@@ -71,6 +71,8 @@ export type CandidateSnapshot = {
   };
   claim?: {
     claimId: string;
+    jobId?: string;
+    commandSha256?: string;
     claimedUtc: string;
     expiresUtc: string;
     command: CandidateCommand;
@@ -153,8 +155,10 @@ export type CandidateQueueView = {
   approvedUntilUtc?: string | null;
   approvedPlanSha256?: string | null;
   catalogSelectionSha256?: string | null;
+  queueInstanceId?: string | null;
   installedQualificationOnly?: boolean | null;
   catalogAuthoritySha256?: string | null;
+  catalogAuthorityScope?: string | null;
   catalogAuthorityExpiresUtc?: string | null;
   recovery?: CandidateRecovery;
 };
@@ -505,8 +509,10 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       value.scope != null ||
       value.approvedPlanSha256 != null ||
       value.catalogSelectionSha256 != null ||
+      value.queueInstanceId != null ||
       value.installedQualificationOnly != null ||
       value.catalogAuthoritySha256 != null ||
+      value.catalogAuthorityScope != null ||
       value.catalogAuthorityExpiresUtc != null ||
       value.approvedFromUtc != null ||
       value.approvedUntilUtc != null ||
@@ -546,7 +552,13 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
   const authorityUntil = utcMilliseconds(value.catalogAuthorityExpiresUtc);
   if (value.catalogSelectionSha256 != null) {
     if (
-      value.installedQualificationOnly !== true ||
+      !(
+        (value.installedQualificationOnly === true &&
+          value.catalogAuthorityScope ===
+            "generated-installed-catalog-currency-v1") ||
+        (value.installedQualificationOnly === false &&
+          value.catalogAuthorityScope === "installed-catalog-currency-v1")
+      ) ||
       !digestShape(value.catalogAuthoritySha256) ||
       authorityUntil === null ||
       from === null ||
@@ -560,9 +572,15 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
   } else if (
     value.installedQualificationOnly != null ||
     value.catalogAuthoritySha256 != null ||
+    value.catalogAuthorityScope != null ||
     value.catalogAuthorityExpiresUtc != null
   )
     throw new Error("Unexpected installed catalog authority.");
+  if (
+    value.queueInstanceId != null &&
+    (!idShape(value.queueInstanceId) || value.catalogSelectionSha256 == null)
+  )
+    throw new Error("Unexpected installed queue identity.");
   const ids = new Set<string>();
   for (const row of value.jobs) {
     if (
@@ -656,7 +674,11 @@ export function isInstalledCandidateView(view: CandidateQueueView): boolean {
     view.jobs.length === 1 &&
     digestShape(view.approvedPlanSha256) &&
     digestShape(view.catalogSelectionSha256) &&
-    view.installedQualificationOnly === true &&
+    ((view.installedQualificationOnly === true &&
+      view.catalogAuthorityScope ===
+        "generated-installed-catalog-currency-v1") ||
+      (view.installedQualificationOnly === false &&
+        view.catalogAuthorityScope === "installed-catalog-currency-v1")) &&
     digestShape(view.catalogAuthoritySha256) &&
     utcMilliseconds(view.catalogAuthorityExpiresUtc) !== null
   );
@@ -738,7 +760,9 @@ export function fullTitleApprovalActive(
     from <= now &&
     now < until &&
     (view.catalogSelectionSha256 == null ||
-      (view.installedQualificationOnly === true &&
+      ((view.catalogAuthorityScope ===
+        "generated-installed-catalog-currency-v1" ||
+        view.catalogAuthorityScope === "installed-catalog-currency-v1") &&
         authorityUntil !== null &&
         now < authorityUntil))
   );
@@ -838,6 +862,100 @@ export function completedCandidate(snapshot: CandidateSnapshot) {
     typeof receipt.acceptedUtc === "string" &&
     Number.isFinite(Date.parse(receipt.acceptedUtc))
   );
+}
+
+// Historical identifiers ONLY. Server-authenticated accepted staging receipt
+// evidence is necessary; this JSON is not a receipt, approval or authority.
+export type StagingReview = {
+  version: 1;
+  queueInstanceId: string;
+  jobId: string;
+  commandSha256: string;
+  signedReceiptSha256: string;
+  approvedCandidatePlanSha256: string;
+  catalogSelectionSha256: string;
+};
+export function stagingReview(view: CandidateQueueView): StagingReview | null {
+  if (
+    !isInstalledCandidateView(view) ||
+    !idShape(view.queueInstanceId) ||
+    !digestShape(view.approvedPlanSha256) ||
+    !digestShape(view.catalogSelectionSha256)
+  )
+    return null;
+  const job = view.jobs[0],
+    snapshot = job.snapshot,
+    receipt = snapshot.completedCandidate;
+  const candidate = receipt?.candidate;
+  const claim = snapshot.claim;
+  const source = job.command.sourceReview.review.source;
+  const prefix =
+    job.profile === "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1"
+      ? "reviewed-pps-nvenc-cq24"
+      : "reviewed-pps-rf20";
+  if (
+    !completedCandidate(snapshot) ||
+    !receipt ||
+    !candidate ||
+    !idShape(job.jobId) ||
+    !digestShape(job.commandSha256) ||
+    snapshot.state.jobId !== job.jobId ||
+    snapshot.state.commandSha256 !== job.commandSha256 ||
+    job.command.jobId !== job.jobId ||
+    job.command.profile !== job.profile ||
+    candidate.rootId !== job.command.targetRootId ||
+    candidate.relativePath !== prefix + "-" + job.jobId + ".mkv" ||
+    candidate.sha256 === source.sha256 ||
+    candidate.observation.bytes > source.observation.bytes ||
+    !claim ||
+    !idShape(claim.claimId) ||
+    claim.jobId !== job.jobId ||
+    claim.commandSha256 !== job.commandSha256 ||
+    JSON.stringify(claim.command) !== JSON.stringify(job.command) ||
+    typeof candidate.observation.identity !== "string" ||
+    !candidate.observation.identity ||
+    candidate.observation.identity.toLowerCase() ===
+      source.observation.identity.toLowerCase() ||
+    !finitePositive(candidate.observation.ticks) ||
+    !Number.isInteger(candidate.observation.ticks) ||
+    !idShape(receipt.sessionId) ||
+    utcMilliseconds(receipt.acceptedUtc) === null ||
+    snapshot.quarantinedResult != null ||
+    snapshot.reviewReason != null ||
+    job.launchAllowed === true ||
+    job.launchPending === true
+  )
+    return null;
+  return {
+    version: 1,
+    queueInstanceId: view.queueInstanceId,
+    jobId: job.jobId,
+    commandSha256: job.commandSha256,
+    signedReceiptSha256: receipt.signedReceiptSha256,
+    approvedCandidatePlanSha256: view.approvedPlanSha256,
+    catalogSelectionSha256: view.catalogSelectionSha256,
+  };
+}
+export function stagingReviewJson(review: StagingReview): string {
+  // Exact known ordered camelCase schema; no original source/paths, key,
+  // receipt JSON, authority token or other data can be included.
+  return JSON.stringify({
+    version: 1,
+    queueInstanceId: review.queueInstanceId,
+    jobId: review.jobId,
+    commandSha256: review.commandSha256,
+    signedReceiptSha256: review.signedReceiptSha256,
+    approvedCandidatePlanSha256: review.approvedCandidatePlanSha256,
+    catalogSelectionSha256: review.catalogSelectionSha256,
+  });
+}
+export async function stagingReviewSha256(json: string): Promise<string> {
+  return Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(json)),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 const statuses: Record<string, [string, string]> = {

@@ -14,6 +14,9 @@ import {
   encodeDuration,
   parseCandidateQueue,
   isInstalledCandidateView,
+  stagingReview,
+  stagingReviewJson,
+  stagingReviewSha256,
   receiptVerificationView,
   canRecoverCandidate,
   recoveryRequest,
@@ -878,6 +881,7 @@ test("installed candidate workspace requires the exact catalog selection digest;
     ...standalone,
     catalogSelectionSha256: "c".repeat(64),
     installedQualificationOnly: true,
+    catalogAuthorityScope: "generated-installed-catalog-currency-v1",
     catalogAuthoritySha256: "d".repeat(64),
     catalogAuthorityExpiresUtc: "2027-01-01T00:10:00Z",
   };
@@ -898,6 +902,22 @@ test("installed candidate workspace requires the exact catalog selection digest;
     false,
   );
   assert.equal(isInstalledCandidateView(parseCandidateQueue(installed)), true);
+  assert.equal(
+    isInstalledCandidateView(
+      parseCandidateQueue({
+        ...installed,
+        installedQualificationOnly: false,
+        catalogAuthorityScope: "installed-catalog-currency-v1",
+      }),
+    ),
+    true,
+  );
+  assert.throws(() =>
+    parseCandidateQueue({ ...installed, installedQualificationOnly: false }),
+  );
+  assert.throws(() =>
+    parseCandidateQueue({ ...installed, catalogAuthorityScope: "unknown" }),
+  );
   for (const selection of ["", "invalid", "0".repeat(64), 12])
     assert.throws(() =>
       parseCandidateQueue({ ...installed, catalogSelectionSha256: selection }),
@@ -909,6 +929,7 @@ test("installed candidate workspace requires the exact catalog selection digest;
         catalogSelectionSha256: null,
         installedQualificationOnly: null,
         catalogAuthoritySha256: null,
+        catalogAuthorityScope: null,
         catalogAuthorityExpiresUtc: null,
       }),
     ),
@@ -1116,5 +1137,122 @@ test("recovery rejects approval windows beyond twelve hours and observations bey
   for (const sequence of [-1, 0, 1.5, 32769, Number.MAX_SAFE_INTEGER])
     assert.throws(() =>
       parseCandidateQueue({ ...view, recovery: { ...active, sequence } }),
+    );
+});
+
+// Invented historical installed candidate projection, never native receipt authority.
+test("staging review exports only exact accepted installed catalog-bound receipt identifiers", async () => {
+  const old = fixture(),
+    job = old.jobs[0];
+  const receipt = {
+    version: 1,
+    pairingSha256: hash,
+    authorizationSha256: hash,
+    sessionId: id,
+    signedReceiptSha256: "e".repeat(64),
+    proposalSha256: hash,
+    nativeResultSha256: hash,
+    candidate: {
+      rootId: "stage",
+      relativePath: "reviewed-pps-nvenc-cq24-" + id + ".mkv",
+      observation: { bytes: 500, ticks: 2, identity: "4:5:6" },
+      sha256: "f".repeat(64),
+    },
+    acceptedUtc: "2027-01-01T00:08:00Z",
+    archiveEligible: false,
+    executable: false,
+  };
+  const snapshot: CandidateSnapshot = {
+    ...state("candidate-completed"),
+    claim: {
+      jobId: id,
+      commandSha256: hash,
+      claimId: id,
+      claimedUtc: "2027-01-01T00:00:00Z",
+      expiresUtc: "2027-01-01T00:30:00Z",
+      command: job.command,
+    },
+    completedCandidate: receipt,
+  };
+  const installed: CandidateQueueView = {
+    ...old,
+    mode: "managed-native",
+    scope: fullTitleScope,
+    approvedFromUtc: "2027-01-01T00:00:00Z",
+    approvedUntilUtc: "2027-01-01T01:00:00Z",
+    approvedPlanSha256: hash,
+    catalogSelectionSha256: "c".repeat(64),
+    queueInstanceId: "9".repeat(32),
+    installedQualificationOnly: false,
+    catalogAuthorityScope: "installed-catalog-currency-v1",
+    catalogAuthoritySha256: "d".repeat(64),
+    catalogAuthorityExpiresUtc: "2027-01-01T00:10:00Z",
+    jobs: [{ ...job, snapshot, launchAllowed: false, launchPending: false }],
+  };
+  const record = stagingReview(parseCandidateQueue(installed))!;
+  const expected = {
+    version: 1,
+    queueInstanceId: "9".repeat(32),
+    jobId: id,
+    commandSha256: hash,
+    signedReceiptSha256: "e".repeat(64),
+    approvedCandidatePlanSha256: hash,
+    catalogSelectionSha256: "c".repeat(64),
+  };
+  assert.deepEqual(record, expected);
+  const json = stagingReviewJson(record);
+  assert.equal(json, JSON.stringify(expected));
+  assert.match(await stagingReviewSha256(json), /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(json, /relativePath|secret|key|token|receiptJson/i);
+  assert.equal(
+    stagingReview(parseCandidateQueue({ ...installed, queueInstanceId: null })),
+    null,
+  );
+  assert.throws(() =>
+    parseCandidateQueue({ ...installed, queueInstanceId: "invalid" }),
+  );
+  assert.throws(() => parseCandidateQueue({ ...old, queueInstanceId: id }));
+  assert.ok(
+    stagingReview(
+      parseCandidateQueue({
+        ...installed,
+        installedQualificationOnly: true,
+        catalogAuthorityScope: "generated-installed-catalog-currency-v1",
+      }),
+    ),
+  );
+  for (const bad of [
+    { ...snapshot, state: { ...snapshot.state, status: "running" } },
+    { ...snapshot, completedCandidate: null },
+    { ...snapshot, claim: null },
+    {
+      ...snapshot,
+      claim: { ...snapshot.claim!, commandSha256: "f".repeat(64) },
+    },
+    { ...snapshot, reviewReason: "operator-uncertain" },
+    { ...snapshot, completedCandidate: { ...receipt, executable: true } },
+    { ...snapshot, completedCandidate: { ...receipt, archiveEligible: true } },
+    { ...snapshot, completedCandidate: { ...receipt, sessionId: "invalid" } },
+    {
+      ...snapshot,
+      completedCandidate: {
+        ...receipt,
+        candidate: { ...receipt.candidate, relativePath: "wrong.mkv" },
+      },
+    },
+    {
+      ...snapshot,
+      completedCandidate: {
+        ...receipt,
+        candidate: { ...receipt.candidate, sha256: hash },
+      },
+    },
+  ])
+    assert.equal(
+      stagingReview({
+        ...installed,
+        jobs: [{ ...installed.jobs[0], snapshot: bad }],
+      }),
+      null,
     );
 });
