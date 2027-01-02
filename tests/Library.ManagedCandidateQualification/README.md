@@ -393,3 +393,33 @@ refuse without mutation, then the actual private administrative registration
 must produce one exact readback audit. The standalone Python export-restore
 CLI's exact retained-image verification also requires actual Docker
 qualification when separately used.
+
+### Actual rendered ordinary catalog qualification (optional additional gate)
+
+Use the same fresh generated paired Windows/Docker rehearsal as above with
+either `-Promote -RenderedBrowser` or `-CancelPromotion -RenderedBrowser`.
+Requires Node 24 and installed Google Chrome. The exact manifest contains a
+test-only browser actor and its locked Playwright Core dependency, but no
+browser executable, user browser profile, credentials, product endpoints or
+new application authority. A fresh headless Chrome context connects only to
+the exact generated loopback catalog or candidate-workspace port. No request
+interception or synthetic server responses are used.
+
+The actor uses the rendered Media review source picker, saved native scan
+inspection, explicit language/role/completeness review, profile choice and
+actual exact selection download. The existing independent native source proof
+and local consent seam consume those downloaded bytes. The actual rendered
+Start action replaces (does not duplicate) the successful direct test HTTP
+request. The actual rendered terminal staging-review download is independently
+matched against the signed receipt and stopped witness. The normal React
+promotion approval similarly replaces the positive direct HTTP request;
+the foreground local native publication/import or no-start cancellation
+consents and independent verification remain mandatory. Actual completed or
+cancelled browser display is read-only. Negative direct API checks remain
+separate, and there is no retry of a successful browser action.
+
+The wrapper requires five independently hashed PNGs (selection, Start
+approval, candidate terminal, promotion approved, terminal registered/cancelled),
+both exact downloaded JSON digests, and mutation counts of 2, 1, 0, 1, 0.
+All content is invented. The browser closes; restored catalog remains paused
+and is not started. This mode never qualifies user media or production.
