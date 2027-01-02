@@ -60,7 +60,7 @@ jobs:
           global-json-file: global.json
       - run: dotnet publish companion/Library.Companion -c Release -r win-x64 --self-contained false
       # Compilation and synthetic tests only: no pairing, COM calls, device discovery, supplied media or optical writes.
-      - run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~DeploymentTests|FullyQualifiedName~OnlineUpdateTests|FullyQualifiedName~WindowsRecoveryControllerScopeTests|FullyQualifiedName~InstalledRecoveryLauncherTests|FullyQualifiedName~RecoveryWorkspaceHostTests|FullyQualifiedName~CandidateWorkspaceHostTests|FullyQualifiedName~InstalledCandidateLauncherTests|FullyQualifiedName~CatalogCurrencyTests|FullyQualifiedName~InstalledCatalogCurrencyAuthorityTests"
+      - run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~DeploymentTests|FullyQualifiedName~OnlineUpdateTests|FullyQualifiedName~WindowsRecoveryControllerScopeTests|FullyQualifiedName~InstalledRecoveryLauncherTests|FullyQualifiedName~RecoveryWorkspaceHostTests|FullyQualifiedName~CandidateWorkspaceHostTests|FullyQualifiedName~InstalledCandidateLauncherTests|FullyQualifiedName~CatalogCurrencyTests|FullyQualifiedName~InstalledCatalogCurrencyAuthorityTests|FullyQualifiedName~DockerCatalogAuthorityProvisionerTests"
       - name: Native NTFS mutable controller and witness leaf A/B
         run: dotnet test tests/Library.Tests -c Release --filter "FullyQualifiedName~WindowsMutableControllerPin" --logger "console;verbosity=detailed"
       - name: Parse installed recovery rehearsal (no execution on hosted Windows)

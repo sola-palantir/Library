@@ -8,26 +8,51 @@ using System.Text.Json.Serialization;
 
 namespace Library.Execution;
 
-// Separately provisioned, exact generated qualification installation only.
-// An ordinary existing install or browser cannot mint this authority. The
-// responder private key remains in the isolated generated catalog service.
+// Separately provisioned exact installed catalog authority. Generated fixture
+// and trusted ordinary container scopes are distinct; browser input cannot
+// mint either authority. Responder private key remains inside its catalog service.
 public sealed record InstalledCatalogCurrencyAuthority(int Version,string Scope,string InstallationId,
     string ManifestSha256,string CatalogInstanceId,string GenerationId,string PlanSha256,string SelectionSha256,
-    string FixtureEvidenceSha256,string ResponderPublicKeySpki,DateTimeOffset IssuedUtc,DateTimeOffset ExpiresUtc);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? FixtureEvidenceSha256,
+    string ResponderPublicKeySpki,DateTimeOffset IssuedUtc,DateTimeOffset ExpiresUtc,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ContainerId=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? VolumeName=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ImageId=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? JobId=null);
 public sealed record InstalledCatalogCurrencyChallenge(int Version,string AuthoritySha256,string PlanSha256,
-    string SelectionSha256,string SelectionJson,string Nonce,DateTimeOffset RequestedUtc);
+    string SelectionSha256,string SelectionJson,string Nonce,DateTimeOffset RequestedUtc,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? JobId=null);
 public sealed record InstalledCatalogCurrencyProof(int Version,string AuthoritySha256,string PlanSha256,
     string SelectionSha256,string CatalogInstanceId,string GenerationId,string ChallengeSha256,
-    string Nonce,DateTimeOffset RespondedUtc);
+    string Nonce,DateTimeOffset RespondedUtc,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? JobId=null);
 public sealed record InstalledCatalogCurrencySignedProof(InstalledCatalogCurrencyProof Proof,string Signature);
+
+// Sent only by the trusted fixed Docker-admin command on private stdin.
+// Exact engine identity/volume/image are attested by the installed Manager;
+// the Linux application has no Docker daemon access and checks the actual
+// process hostname and per-process instance additionally.
+public sealed record InstalledCatalogCurrencyProvisionRequest(int Version,string Scope,string InstallationId,
+    string ManifestSha256,string ContainerId,string VolumeName,string ImageId,string JobId,string GenerationId,
+    string PlanSha256,string SelectionSha256,string SelectionJson,DateTimeOffset PlanExpiresUtc);
+public sealed record InstalledCatalogCurrencyInstance(int Version,string Scope,string CatalogInstanceId,string ContainerHostname);
 
 public static class InstalledCatalogCurrency
 {
     public const string Scope="generated-installed-catalog-currency-v1";
+    public const string OrdinaryScope="installed-catalog-currency-v1";
+    public const string InstancePath="/api/media/candidate-selection/native-instance";
     public const string AuthorityFile="candidate-currency-authority.json";
+    public static string AuthorityFileName(string jobId,bool ordinary)
+    {
+        if(!ordinary)return AuthorityFile;
+        Require(Id(jobId),"canonical ordinary candidate job identity required");
+        return "candidate-currency-authority-"+jobId+".json";
+    }
     public const string Path="/api/media/candidate-selection/verify-native";
     public const int MaximumAuthorityBytes=8192;
     public const int MaximumRequestBytes=2*CatalogCandidateSelectionContract.MaximumBytes+4096;
+    public const int MaximumProvisionBytes=MaximumRequestBytes;
     const int MaximumProofBytes=8192;
     static readonly UTF8Encoding Utf8=new(false,true);
     static readonly JsonSerializerOptions Strict=new(ExecutionContract.Json){PropertyNameCaseInsensitive=false,
@@ -37,6 +62,43 @@ public static class InstalledCatalogCurrency
     public static string Digest<T>(T x)=>NativeReceiptRoundtrip.Digest(x);
     static bool Hash(string? x)=>x is {Length:64}&&x.All(c=>"0123456789abcdef".Contains(c))&&x.Any(c=>c!='0');
     static bool Id(string? x)=>Guid.TryParseExact(x,"N",out var g)&&g!=Guid.Empty&&x==g.ToString("N");
+    static bool Volume(string? value,string installation)
+    {
+        string prefix="library-"+installation+"-";
+        return value is not null&&value.Length==prefix.Length+32+5&&value.StartsWith(prefix,StringComparison.Ordinal)&&value.EndsWith("-data",StringComparison.Ordinal)&&
+            Id(value[prefix.Length..^5]);
+    }
+    public static void ValidateInstance(InstalledCatalogCurrencyInstance instance,string containerId)
+    {
+        Require(instance is not null&&instance.Version==1&&instance.Scope==OrdinaryScope&&Id(instance.CatalogInstanceId)&&
+            Hash(containerId)&&instance.ContainerHostname==containerId[..12],"actual ordinary catalog process instance differs");
+    }
+    public static void ValidateProvisionRequest(InstalledCatalogCurrencyProvisionRequest request,string installationId,
+        string manifestSha256,string containerId,string volumeName,string imageId,DateTimeOffset now)
+    {
+        Require(request is not null&&request.Version==1&&request.Scope==OrdinaryScope&&Id(installationId)&&Hash(manifestSha256)&&
+            Hash(containerId)&&Volume(volumeName,installationId)&&imageId is {Length:71}&&imageId.StartsWith("sha256:",StringComparison.Ordinal)&&Hash(imageId[7..])&&
+            request.InstallationId==installationId&&request.ManifestSha256==manifestSha256&&request.ContainerId==containerId&&
+            request.VolumeName==volumeName&&request.ImageId==imageId&&Id(request.JobId)&&Id(request.GenerationId)&&
+            Hash(request.PlanSha256)&&Hash(request.SelectionSha256)&&request.PlanExpiresUtc.Offset==TimeSpan.Zero&&now.Offset==TimeSpan.Zero&&
+            request.PlanExpiresUtc>now&&request.PlanExpiresUtc-now<=TimeSpan.FromHours(24)&&
+            request.SelectionJson is {Length:>0 and <=CatalogCandidateSelectionContract.MaximumBytes}&&
+            Utf8.GetByteCount(ExecutionContract.Serialize(request))<=MaximumProvisionBytes,
+            "bounded exact trusted ordinary container/plan provision request");
+        _=CatalogCandidateSelectionContract.ReadApproved(Utf8.GetBytes(request.SelectionJson),request.SelectionSha256);
+    }
+    public static InstalledCatalogCurrencyAuthority CreateOrdinaryAuthority(InstalledCatalogCurrencyProvisionRequest request,
+        InstalledCatalogCurrencyInstance instance,string responderPublicKeySpki,DateTimeOffset now)
+    {
+        ValidateProvisionRequest(request,request.InstallationId,request.ManifestSha256,request.ContainerId,request.VolumeName,request.ImageId,now);
+        ValidateInstance(instance,request.ContainerId);
+        var expires=request.PlanExpiresUtc<now.AddMinutes(10)?request.PlanExpiresUtc:now.AddMinutes(10);
+        var result=new InstalledCatalogCurrencyAuthority(1,OrdinaryScope,request.InstallationId,request.ManifestSha256,instance.CatalogInstanceId,
+            request.GenerationId,request.PlanSha256,request.SelectionSha256,null,responderPublicKeySpki,now,expires,
+            request.ContainerId,request.VolumeName,request.ImageId,request.JobId);
+        Validate(result,Digest(result),request.InstallationId,request.ManifestSha256,request.PlanSha256,request.SelectionSha256,now);
+        return result;
+    }
     static byte[] Key(string x)
     {
         Require(x is {Length:>0 and <=180},"bounded installed responder key");
@@ -61,13 +123,16 @@ public static class InstalledCatalogCurrency
     public static void Validate(InstalledCatalogCurrencyAuthority authority,string independentlyApprovedSha256,
         string installationId,string manifestSha256,string planSha256,string selectionSha256,DateTimeOffset now)
     {
-        Require(authority.Version==1&&authority.Scope==Scope&&Id(authority.InstallationId)&&Id(authority.CatalogInstanceId)&&Id(authority.GenerationId)&&
+        Require(authority.Version==1&&Id(authority.InstallationId)&&Id(authority.CatalogInstanceId)&&Id(authority.GenerationId)&&
+            (authority.Scope==Scope&&Hash(authority.FixtureEvidenceSha256)&&authority.ContainerId is null&&authority.VolumeName is null&&authority.ImageId is null&&authority.JobId is null||
+             authority.Scope==OrdinaryScope&&authority.FixtureEvidenceSha256 is null&&Hash(authority.ContainerId)&&Volume(authority.VolumeName,authority.InstallationId)&&
+                authority.ImageId is {Length:71} image&&image.StartsWith("sha256:",StringComparison.Ordinal)&&Hash(image[7..])&&Id(authority.JobId))&&
             authority.InstallationId==installationId&&Hash(manifestSha256)&&authority.ManifestSha256==manifestSha256&&
-            Hash(authority.FixtureEvidenceSha256)&&Hash(planSha256)&&authority.PlanSha256==planSha256&&Hash(selectionSha256)&&authority.SelectionSha256==selectionSha256&&
+            Hash(planSha256)&&authority.PlanSha256==planSha256&&Hash(selectionSha256)&&authority.SelectionSha256==selectionSha256&&
             Hash(independentlyApprovedSha256)&&Digest(authority)==independentlyApprovedSha256&&
             authority.IssuedUtc.Offset==TimeSpan.Zero&&authority.ExpiresUtc.Offset==TimeSpan.Zero&&now.Offset==TimeSpan.Zero&&
             authority.IssuedUtc<=now&&now<authority.ExpiresUtc&&authority.ExpiresUtc-authority.IssuedUtc<=TimeSpan.FromMinutes(10),
-            "exact independently reviewed generated installation, manifest, generation and plan required");
+            "exact independently reviewed installation, manifest, generation and plan required");
         _=Key(authority.ResponderPublicKeySpki);
     }
     public static InstalledCatalogCurrencyChallenge Challenge(InstalledCatalogCurrencyAuthority authority,string authoritySha256,
@@ -76,7 +141,7 @@ public static class InstalledCatalogCurrency
         Validate(authority,authoritySha256,authority.InstallationId,authority.ManifestSha256,authority.PlanSha256,authority.SelectionSha256,now);
         _=CatalogCandidateSelectionContract.ReadApproved(selectionBytes,authority.SelectionSha256);
         var request=new InstalledCatalogCurrencyChallenge(1,authoritySha256,authority.PlanSha256,authority.SelectionSha256,
-            Utf8.GetString(selectionBytes),Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),now);
+            Utf8.GetString(selectionBytes),Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),now,authority.JobId);
         ValidateChallenge(authority,authoritySha256,request,now);
         return request;
     }
@@ -85,7 +150,7 @@ public static class InstalledCatalogCurrency
     {
         Validate(authority,authoritySha256,authority.InstallationId,authority.ManifestSha256,authority.PlanSha256,authority.SelectionSha256,now);
         Require(request.Version==1&&request.AuthoritySha256==authoritySha256&&request.PlanSha256==authority.PlanSha256&&
-            request.SelectionSha256==authority.SelectionSha256&&Hash(request.Nonce)&&request.RequestedUtc.Offset==TimeSpan.Zero&&
+            request.SelectionSha256==authority.SelectionSha256&&request.JobId==authority.JobId&&Hash(request.Nonce)&&request.RequestedUtc.Offset==TimeSpan.Zero&&
             request.RequestedUtc<=now&&now-request.RequestedUtc<=TimeSpan.FromSeconds(15)&&
             request.SelectionJson is {Length:>0 and <=CatalogCandidateSelectionContract.MaximumBytes}&&
             Utf8.GetByteCount(ExecutionContract.Serialize(request))<=MaximumRequestBytes,
@@ -103,7 +168,7 @@ public static class InstalledCatalogCurrency
             ExecutionContract.Serialize(actual.Selection)==request.SelectionJson&&Digest(actual.Selection)==request.SelectionSha256,
             "the current native catalog row/scan differs from the exact approved selection");
         return new(1,authoritySha256,authority.PlanSha256,authority.SelectionSha256,authority.CatalogInstanceId,
-            authority.GenerationId,Digest(request),request.Nonce,now);
+            authority.GenerationId,Digest(request),request.Nonce,now,authority.JobId);
     }
     public static void Verify(InstalledCatalogCurrencyAuthority authority,string authoritySha256,
         InstalledCatalogCurrencyChallenge expected,InstalledCatalogCurrencySignedProof signed,DateTimeOffset now)
@@ -112,7 +177,7 @@ public static class InstalledCatalogCurrency
         var p=signed.Proof;
         Require(p is not null&&p.Version==1&&p.AuthoritySha256==authoritySha256&&p.PlanSha256==authority.PlanSha256&&
             p.SelectionSha256==authority.SelectionSha256&&p.CatalogInstanceId==authority.CatalogInstanceId&&p.GenerationId==authority.GenerationId&&
-            p.ChallengeSha256==Digest(expected)&&p.Nonce==expected.Nonce&&p.RespondedUtc.Offset==TimeSpan.Zero&&
+            p.ChallengeSha256==Digest(expected)&&p.JobId==authority.JobId&&p.Nonce==expected.Nonce&&p.RespondedUtc.Offset==TimeSpan.Zero&&
             expected.RequestedUtc<=p.RespondedUtc&&p.RespondedUtc<=now&&signed.Signature is {Length:88},
             "signed proof does not bind the fresh challenge and current installed catalog");
         byte[] signature;

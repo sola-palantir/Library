@@ -123,7 +123,13 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
                 plan.CompanionExecutable==Path.Combine(releasePath,"recovery-workspace","companion","Library.Companion.exe")&&
                 plan.CatalogSelectionSha256 is not null&&ManagedCandidateAppPlanContract.IsFullTitle(plan),
                 "exact catalog-bound retained native plan required");
-            authorityFile=configuration.OpenSupervisorRead(InstalledCatalogCurrency.AuthorityFile);
+            // Filename is derived from exact approved job and authenticated startup
+            // scope after verifying the actual retained Manager peer. Never
+            // accept a file path from the browser or startup text.
+            using var scopeDoc=JsonDocument.Parse(startup.CatalogAuthorityJson,new JsonDocumentOptions{AllowDuplicateProperties=false,MaxDepth=16});
+            string scope=Field(scopeDoc.RootElement,"scope");
+            Require(scope is InstalledCatalogCurrency.Scope or InstalledCatalogCurrency.OrdinaryScope,"installed authority scope");
+            authorityFile=configuration.OpenSupervisorRead(InstalledCatalogCurrency.AuthorityFileName(plan.Command.JobId,scope==InstalledCatalogCurrency.OrdinaryScope));
             Require(Hash(authorityFile,InstalledCatalogCurrency.MaximumAuthorityBytes)==startup.CatalogAuthoritySha256,
                 "exact independently provisioned authority file differs");
             var authorityBytes=new byte[checked((int)authorityFile.Length)];authorityFile.ReadExactly(authorityBytes);authorityFile.Position=0;
@@ -131,6 +137,10 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
                 "private frame authority differs from pinned installation authority");
             Authority=InstalledCatalogCurrency.Read(authorityBytes,startup.CatalogAuthoritySha256,startup.InstallationId,
                 startup.ManifestSha256,startup.PlanSha256,plan.CatalogSelectionSha256!,DateTimeOffset.UtcNow);
+            Require(Authority.Scope!=InstalledCatalogCurrency.OrdinaryScope||Authority.JobId==plan.Command.JobId,
+                "ordinary authority differs from exact reviewed job");
+            Require(SetHandleInformation(lease,1,0)&&GetHandleInformation(lease,out uint leaseFlags)&&(leaseFlags&1)==0,
+                "prevent descendant inheritance of the authenticated lease handle");
             eventNames=events.ParentNames().Order(StringComparer.Ordinal).ToArray();
             Require(eventNames.Length is >0 and <=4096,"bounded installation Ready journal required");
             eventHashes=new string[eventNames.Length];
@@ -148,6 +158,10 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
                     Require(Field(state,"phase")=="Ready"&&Field(candidate,"directory")==startup.ReleaseDirectory&&
                         Field(candidate,"manifestSha256")==startup.ManifestSha256&&Field(candidate,"version")==ReleaseInfo.Version,
                         "exact current Ready release required");
+                    if(Authority.Scope==InstalledCatalogCurrency.OrdinaryScope)
+                        Require(Field(candidate,"volume")==Authority.VolumeName&&Field(candidate,"imageId")==Authority.ImageId&&
+                            Field(candidate,"container").StartsWith("library-"+startup.InstallationId+"-",StringComparison.Ordinal),
+                            "ordinary authority differs from exact current Ready catalog resource lineage");
                 }
             }
             AssertLive();
@@ -214,6 +228,8 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
     }
     [StructLayout(LayoutKind.Sequential)] struct NativeInfo
     { public uint Attributes;public System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow; }
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]static extern bool GetHandleInformation(SafeFileHandle h,out uint flags);
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]static extern bool SetHandleInformation(SafeFileHandle h,uint mask,uint flags);
     [DllImport("kernel32.dll",SetLastError=true)]static extern IntPtr GetStdHandle(int n);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]static extern bool PeekNamedPipe(SafeFileHandle h,IntPtr buffer,uint bytes,IntPtr read,out uint available,IntPtr left);
     [DllImport("kernel32.dll",SetLastError=true)]static extern SafeFileHandle OpenProcess(uint rights,[MarshalAs(UnmanagedType.Bool)]bool inherit,uint pid);

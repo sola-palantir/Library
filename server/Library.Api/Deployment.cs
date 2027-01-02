@@ -27,7 +27,7 @@ public static class Deployment
         if (Native.fsync(fd) != 0) throw new IOException("Deployment directory fsync failed.");
     }
     public static async Task<int> Active(Catalog db) => await db.Jobs.CountAsync(j => j.Status == "running" || j.Status == "auditing") + await db.ProcessingLeases.CountAsync();
-    public static async Task<object> Readiness(Catalog db, LibraryOptions options)
+    public static async Task<object> Readiness(Catalog db, LibraryOptions options,ReadOnlyConnection? connection=null)
     {
         if (CatalogSchema.Version != ReleaseInfo.CatalogSchema) throw new InvalidOperationException("Release/catalog schema mismatch.");
         await db.Database.OpenConnectionAsync();
@@ -43,22 +43,22 @@ public static class Deployment
         finally { await db.Database.CloseConnectionAsync(); }
         return new { ready = true, version = ReleaseInfo.Version, protocol = ReleaseInfo.Protocol, deploymentProtocol = ReleaseInfo.DeploymentProtocol,
             catalogSchema = CatalogSchema.Version, mode = ReleaseInfo.Mode, paused = Paused(options), activeJobs = await Active(db),
-            production = false, pairing = false, readOnlyAccessConfigured = options.ReadOnlyConnection != null, backend = options.ExecutionBackend };
+            production = false, pairing = false, readOnlyAccessConfigured = connection?.Configured??(options.ReadOnlyConnection != null), backend = options.ExecutionBackend };
     }
     public static void MapDeployment(this WebApplication app)
     {
-        app.MapGet("/api/deployment/readiness", (Catalog db, LibraryOptions o) => Readiness(db, o));
-        app.MapPost("/api/deployment/quiesce", async (Catalog db, LibraryOptions o) =>
+        app.MapGet("/api/deployment/readiness", (Catalog db, LibraryOptions o,ReadOnlyConnection connection) => Readiness(db, o,connection));
+        app.MapPost("/api/deployment/quiesce", async (Catalog db, LibraryOptions o,ReadOnlyConnection connection) =>
         {
             if (ExecutionMode.IsLocal(o)) throw new InvalidOperationException("Managed updates require the Windows control plane; Linux jobs need a separate maintenance procedure.");
-            Pause(o); return Results.Ok(await Readiness(db, o));
+            Pause(o); return Results.Ok(await Readiness(db, o,connection));
         });
-        app.MapPost("/api/deployment/resume", async (Catalog db, LibraryOptions o) =>
+        app.MapPost("/api/deployment/resume", async (Catalog db, LibraryOptions o,ReadOnlyConnection connection) =>
         {
             if (ExecutionMode.IsLocal(o) || await Active(db) != 0) throw new InvalidOperationException("Active or unreconciled work prevents resume.");
-            await Readiness(db, o);
+            await Readiness(db, o,connection);
             // Only our maintenance marker is removed. No catalog, media or journal deletion.
-            File.Delete(Marker(o)); return Results.Ok(await Readiness(db, o));
+            File.Delete(Marker(o)); return Results.Ok(await Readiness(db, o,connection));
         });
     }
 

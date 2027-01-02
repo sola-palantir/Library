@@ -286,18 +286,20 @@ public static class ReadOnlyReviewEndpoints
         app.MapPost("/api/review-connection/connect", async (ReviewFolderRequest request, ReadOnlyConnection connection, ReadOnlyReview review, CancellationToken ct) => { await connection.Connect(request.Folder, ct); return connection.Status(review.Connected); });
         app.MapPost("/api/review-connection/disconnect", async (ReadOnlyConnection connection, ReadOnlyReview review, CancellationToken ct) => { await connection.Disconnect(false, ct); await review.CancelConnection(ct); return connection.Status(false); });
         app.MapPost("/api/review-connection/revoke", async (ReadOnlyConnection connection, ReadOnlyReview review, CancellationToken ct) => { await connection.Disconnect(true, ct); await review.CancelConnection(ct); return connection.Status(false); });
-        app.MapGet("/api/review-connection/worker", (HttpContext http, ReadOnlyConnection connection) => {
+        app.MapGet("/api/review-connection/worker", async (HttpContext http, ReadOnlyConnection connection,CancellationToken ct) => {
             http.Response.Headers.CacheControl = "no-store";
             if (!connection.Configured) return Results.NotFound();
-            if (!connection.Authorize($"{http.Request.Scheme}://{http.Request.Host}", http.Request.Headers.Authorization.ToString())) return Results.Unauthorized();
+            if (!await connection.AuthorizeWorkerAsync($"{http.Request.Scheme}://{http.Request.Host}", http.Request.Headers.Authorization.ToString(),ct)) return Results.Unauthorized();
             return Results.Ok(connection.Lease);
         });
         var group = app.MapGroup("/api/review-worker");
         group.AddEndpointFilter(async (context, next) => {
             var http = context.HttpContext; var options = http.RequestServices.GetRequiredService<LibraryOptions>();
+            var connection=http.RequestServices.GetRequiredService<ReadOnlyConnection>();
             var grant = http.RequestServices.GetRequiredService<ReadOnlyReview>().CurrentGrant;
-            if (options.ExecutionBackend != ExecutionMode.Windows || (options.ReviewSession == null && options.ReadOnlyConnection == null)) return Results.NotFound();
-            if (grant == null || !grant.Authorize($"{http.Request.Scheme}://{http.Request.Host}", http.Request.Headers.Authorization.ToString(), DateTimeOffset.UtcNow) || (options.ReadOnlyConnection != null && http.Request.Headers["X-Library-Review-Session"] != grant.SessionId)) return Results.Unauthorized();
+            bool remembered=connection.Configured;
+            if (options.ExecutionBackend != ExecutionMode.Windows || (options.ReviewSession == null && !remembered)) return Results.NotFound();
+            if (grant == null || !grant.Authorize($"{http.Request.Scheme}://{http.Request.Host}", http.Request.Headers.Authorization.ToString(), DateTimeOffset.UtcNow) || (remembered && http.Request.Headers["X-Library-Review-Session"] != grant.SessionId)) return Results.Unauthorized();
             http.Response.Headers.CacheControl = "no-store";
             return await next(context);
         });

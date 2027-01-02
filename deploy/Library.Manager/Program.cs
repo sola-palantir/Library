@@ -5,17 +5,28 @@ namespace Library.Manager;
 
 public static class Program
 {
+    [STAThread]
     public static int Main(string[] args)
     {
+        if(args.SequenceEqual(new[]{"review-access-wizard"}))
+        {
+            if(!OperatingSystem.IsWindows())return 2;
+            return InstalledReviewAccessWizard.Run();
+        }
+        if(args.Length==0||args.SequenceEqual(new[]{"candidate-wizard"}))
+        {
+            if(!OperatingSystem.IsWindows())return 2;
+            return InstalledCandidateWizard.Run();
+        }
         if(args.Length>0&&args[0] is "candidate-session" or "candidate-recovery-session")
             return ManagedCandidateSession.RunAsync(args).GetAwaiter().GetResult();
         if(args.Length>0&&args[0]=="candidate-open")
         {
             try
             {
-                if(args.Length!=6||!int.TryParse(args[4],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var port))
-                    throw new ArgumentException("Exact candidate-open arguments and separately approved generated catalog authority digest required.");
-                return InstalledCandidateLauncher.Run(args[1],args[2],args[3],port,args[5]);
+                if(args.Length is not (6 or 7)||args.Length==7&&args[6]!="ordinary"||!int.TryParse(args[4],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var port))
+                    throw new ArgumentException("Exact candidate-open arguments and separately approved installed catalog authority digest required.");
+                return InstalledCandidateLauncher.Run(args[1],args[2],args[3],port,args[5],args.Length==7);
             }
             catch(RecoveryLaunchNativeException error)
             {Console.Error.WriteLine($"Installed candidate workspace native stage {error.Operation}, code {error.NativeCode}; no automatic retry.");return 2;}

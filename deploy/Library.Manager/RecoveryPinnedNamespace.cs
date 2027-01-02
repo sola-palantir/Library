@@ -213,6 +213,115 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
         Require(CreateDirectoryW(Child(parent.Physical,name),IntPtr.Zero),"fresh runtime directory creation failed");
         AssertDirectory(parent);
     }
+    // Only the trusted local Manager writes a public per-job ordinary
+    // authority receipt. Exact physical directory and CREATE_NEW; there is
+    // no overwrite or generic path writer. The private key stays in Docker.
+    internal FileStream CreateOrdinaryCatalogAuthority(DirectoryPin installation,string jobId,byte[] bytes,string approvedSha)
+    {
+        Require(bytes is {Length:>0 and <=Library.Execution.InstalledCatalogCurrency.MaximumAuthorityBytes}&&
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))==approvedSha,"exact bounded returned public authority");
+        AssertDirectory(installation);
+        var owner=PinDirectory(Child(installation.Lexical,"configuration"));
+        Require(owner.Physical==Child(installation.Physical,"configuration"),"exact installed configuration namespace");
+        string name=Library.Execution.InstalledCatalogCurrency.AuthorityFileName(jobId,true);
+        Component(name);AssertDirectory(owner);
+        string physical=Child(owner.Physical,name),lexical=Child(owner.Lexical,name);
+        var handle=CreateFileW(physical,0xC0000000,0,IntPtr.Zero,1,0x80200000,IntPtr.Zero);
+        if(handle.IsInvalid){handle.Dispose();throw Error();}
+        Identity identity;
+        using(var file=new FileStream(handle,FileAccess.ReadWrite))
+        {
+            var info=Info(file.SafeFileHandle);identity=Id(info);
+            Require((info.Attributes&0x410)==0&&info.Links==1&&identity.Volume==owner.Id.Volume&&PathOf(file.SafeFileHandle)==physical,
+                "created exact single-link authority file identity");
+            file.Write(bytes);file.Flush(true);file.Position=0;
+            Require(file.Length==bytes.Length&&Bundle.Hash(file)==approvedSha&&Id(Info(file.SafeFileHandle))==identity&&PathOf(file.SafeFileHandle)==physical,
+                "public authority exact write/readback differs");
+        }
+        var held=PinFile(lexical,approvedSha,bytes.Length);
+        Require(Id(Info(held.SafeFileHandle))==identity,"created authority file was replaced");
+        AssertDirectory(owner);return held;
+    }
+
+    // Only a newly created fixed credential workspace can be written.
+    // Direct CREATE_NEW + flushed readback avoids a rename under held
+    // strict directory handles; an interrupted file is never adopted.
+    internal const string ReviewCredentialPrefix="library-review-access-";
+    internal DirectoryPin CreateReviewCredentialRoot(DirectoryPin scratch,string id)
+    {
+        Require(Guid.TryParseExact(id,"N",out var parsed)&&parsed!=Guid.Empty&&parsed.ToString("N")==id,"canonical credential identifier");
+        AssertDirectory(scratch);string name=ReviewCredentialPrefix+id;
+        Require(CreateDirectoryW(Child(scratch.Physical,name),IntPtr.Zero),"fresh review credential directory creation failed");
+        var owner=PinDirectory(Child(scratch.Lexical,name));AssertDirectory(scratch);
+        Require(owner.Physical==Child(scratch.Physical,name)&&Names(owner).Length==0,"fresh exact empty credential directory");
+        return owner;
+    }
+    static bool ReviewCredential(DirectoryPin owner)
+    {
+        string name=Path.GetFileName(owner.Lexical);
+        return name.StartsWith(ReviewCredentialPrefix,StringComparison.Ordinal)&&
+            Guid.TryParseExact(name[ReviewCredentialPrefix.Length..],"N",out var id)&&id!=Guid.Empty&&name==ReviewCredentialPrefix+id.ToString("N");
+    }
+    internal FileStream CreateReviewWorkerLease(DirectoryPin owner)
+    {
+        Require(ReviewCredential(owner)&&Names(owner).Length==0,"fresh exact credential lease required");
+        string physical=Child(owner.Physical,"worker.lock");
+        var handle=CreateFileW(physical,0xC0000000,0,IntPtr.Zero,1,0x80200000,IntPtr.Zero);
+        if(handle.IsInvalid){handle.Dispose();throw Error();}
+        var file=new FileStream(handle,FileAccess.ReadWrite);
+        try{AssertReviewWorkerLease(owner,file);return file;}catch{file.Dispose();throw;}
+    }
+    internal void AssertReviewWorkerLease(DirectoryPin owner,FileStream file)
+    {
+        AssertDirectory(owner);
+        var info=Info(file.SafeFileHandle);
+        Require(ReviewCredential(owner)&&file.CanRead&&file.CanWrite&&(info.Attributes&0x410)==0&&info.Links==1&&
+            Id(info).Volume==owner.Id.Volume&&PathOf(file.SafeFileHandle)==Child(owner.Physical,"worker.lock"),"exact held review worker lock required");
+    }
+    internal FileStream CreateReviewCredentialFile(DirectoryPin owner,FileStream lease,string name,byte[] bytes)
+    {
+        AssertReviewWorkerLease(owner,lease);
+        string[] names=["worker.lock","worker-access.dpapi","api-profile.json","review-access-provision.json"];
+        int index=Array.IndexOf(names,name);
+        Require(index>=1&&Names(owner).ToHashSet(StringComparer.Ordinal).SetEquals(names.Take(index))&&
+            bytes is {Length:>0}&&bytes.Length<=(index==1?32768:8192),"fixed exact credential file sequence and byte budget required");
+        string sha=Convert.ToHexStringLower(SHA256.HashData(bytes));string physical=Child(owner.Physical,name),lexical=Child(owner.Lexical,name);
+        var handle=CreateFileW(physical,0xC0000000,0,IntPtr.Zero,1,0x80200000,IntPtr.Zero);
+        if(handle.IsInvalid){handle.Dispose();throw Error();}
+        Identity identity;
+        using(var file=new FileStream(handle,FileAccess.ReadWrite))
+        {
+            var info=Info(file.SafeFileHandle);identity=Id(info);
+            Require((info.Attributes&0x410)==0&&info.Links==1&&identity.Volume==owner.Id.Volume&&PathOf(file.SafeFileHandle)==physical,"exact created credential identity");
+            file.Write(bytes);file.Flush(true);file.Position=0;
+            Require(file.Length==bytes.Length&&Bundle.Hash(file)==sha&&Id(Info(file.SafeFileHandle))==identity&&PathOf(file.SafeFileHandle)==physical,"exact credential readback differs");
+        }
+        var held=PinFile(lexical,sha,bytes.Length);
+        Require(Id(Info(held.SafeFileHandle))==identity,"created credential file replaced");
+        AssertReviewWorkerLease(owner,lease);return held;
+    }
+
+    // Local wizard may create only the exact fresh candidate metadata
+    // skeleton. No arbitrary recursive directory creation or adoption.
+    internal DirectoryPin CreateCandidateSkeleton(DirectoryPin scratch,string id)
+    {
+        Require(Guid.TryParseExact(id,"N",out var parsed)&&parsed!=Guid.Empty&&parsed.ToString("N")==id,
+            "canonical fresh candidate identifier");
+        DirectoryPin ChildNew(DirectoryPin parent,string name)
+        {
+            Component(name);AssertDirectory(parent);
+            Require(CreateDirectoryW(Child(parent.Physical,name),IntPtr.Zero),"fresh candidate directory creation failed");
+            AssertDirectory(parent);
+            var created=PinDirectory(Child(parent.Lexical,name));
+            Require(created.Physical==Child(parent.Physical,name)&&Names(created).Length==0,"new exact empty candidate directory");
+            return created;
+        }
+        var root=ChildNew(scratch,Library.Execution.ManagedCandidateAppPlanContract.FullTitleParentPrefix+id);
+        var invocation=ChildNew(root,"invocation");
+        _=ChildNew(invocation,"receipt-worker-stage");_=ChildNew(invocation,"receipt-worker-state");
+        return root;
+    }
+
     // Compare actual inventory (including directory entries) with every
     // exactly listed fixed-subtree artifact; unlisted DLL/config/static
     // assets, links, case aliases or empty directories fail closed.

@@ -95,4 +95,26 @@ public sealed class InstalledCatalogCurrencyAuthorityTests
         Assert.Throws<InvalidDataException>(()=>InstalledCatalogCurrency.Observation(authority,sha,challenge,
             selection with {SelectionJson=selection.SelectionJson+" "},now));
     }
+    [Fact]
+    public void OrdinaryOnlyFieldsDoNotChangeHistoricalGeneratedAuthorityChallengeOrProofShape()
+    {
+        var selected=Fixture();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var now=DateTimeOffset.UtcNow;var generated=Authority(selected,key,now);
+        using(var body=JsonDocument.Parse(J(generated)))
+            Assert.Equal(new[]{"version","scope","installationId","manifestSha256","catalogInstanceId","generationId","planSha256",
+                "selectionSha256","fixtureEvidenceSha256","responderPublicKeySpki","issuedUtc","expiresUtc"},
+                body.RootElement.EnumerateObject().Select(x=>x.Name).ToArray());
+        var challenge=InstalledCatalogCurrency.Challenge(generated,Digest(generated),Encoding.UTF8.GetBytes(selected.SelectionJson),now);
+        var proof=InstalledCatalogCurrency.Observation(generated,Digest(generated),challenge,selected,now);
+        Assert.DoesNotContain("jobId",J(challenge));Assert.DoesNotContain("jobId",J(proof));
+        var altered=generated with{JobId=Id()};
+        Assert.Throws<InvalidDataException>(()=>InstalledCatalogCurrency.Validate(altered,Digest(altered),altered.InstallationId,altered.ManifestSha256,
+            altered.PlanSha256,altered.SelectionSha256,now));
+        var job=Id();
+        Assert.Equal(InstalledCatalogCurrency.AuthorityFile,InstalledCatalogCurrency.AuthorityFileName(job,false));
+        Assert.Equal("candidate-currency-authority-"+job+".json",InstalledCatalogCurrency.AuthorityFileName(job,true));
+        Assert.Throws<InvalidDataException>(()=>InstalledCatalogCurrency.AuthorityFileName("../wrong",true));
+        static string Digest<T>(T value)=>InstalledCatalogCurrency.Digest(value);
+    }
+
 }

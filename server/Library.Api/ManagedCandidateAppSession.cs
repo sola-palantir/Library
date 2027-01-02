@@ -62,7 +62,7 @@ internal sealed class ManagedCandidateAppSession
         now=DateTimeOffset.UtcNow;
         if(fullTitle)_=ManagedCandidateAppPlanContract.Remaining(plan,now);
         var expiry=fullTitle ? plan.ApprovedUntilUtc!.Value : now.AddHours(1);
-        if(candidateSupervisor is not null&&candidateSupervisor.Authority.ExpiresUtc<expiry)expiry=candidateSupervisor.Authority.ExpiresUtc;
+        if(candidateSupervisor?.Authority.Scope==InstalledCatalogCurrency.Scope&&candidateSupervisor.Authority.ExpiresUtc<expiry)expiry=candidateSupervisor.Authority.ExpiresUtc;
         Require(expiry>now,"Managed approved plan lifetime expired.");
         var fixture=Path.GetDirectoryName(plan.InvocationPath)!;
         Require(Directory.EnumerateFileSystemEntries(parent).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{path,fixture}),
@@ -79,16 +79,23 @@ internal sealed class ManagedCandidateAppSession
         store.Admit(plan.Command,cap,grant,approval,now);
         return new(store,plan,path,sha,cap,grant,approval,supervisorCatalogPort,candidateSupervisor);
     }
+    // Historical queue identifier is available only to the authenticated
+    // installed catalog-bound workspace. It is not an approval or receipt.
+    internal static string? QueueInstanceIdForView(NativeCandidateQueueStore store,bool catalogBound,bool installedSupervisor)
+        =>catalogBound&&installedSupervisor?store.InstanceId:null;
     internal object View(string token)
     {
         lock(gate)
         {
             var rows=Store.ListReviews();
             bool fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
-            return new {mode="managed-native",label=candidateSupervisor is not null?"Generated installed catalog candidate qualification only (staging only)":fullTitle?"Administrator-reviewed strict full-title candidate (isolated staging only)":"Actual generated managed native qualification (staging only)",controlToken=token,
+            return new {mode="managed-native",label=candidateSupervisor?.Authority.Scope==InstalledCatalogCurrency.Scope?"Generated installed catalog candidate qualification only (staging only)":candidateSupervisor is not null?"Installed administrator-reviewed strict candidate (staging only)":fullTitle?"Administrator-reviewed strict full-title candidate (isolated staging only)":"Actual generated managed native qualification (staging only)",controlToken=token,
                 scope=plan.Scope,approvedFromUtc=plan.ApprovedFromUtc,approvedUntilUtc=plan.ApprovedUntilUtc,
                 approvedPlanSha256=fullTitle?planSha:null,catalogSelectionSha256=plan.CatalogSelectionSha256,
-                installedQualificationOnly=candidateSupervisor is not null?(bool?)true:null,
+                queueInstanceId=QueueInstanceIdForView(Store,fullTitle&&plan.CatalogSelectionSha256 is not null,
+                    candidateSupervisor is not null&&supervisedCatalogPort is not null),
+                installedQualificationOnly=candidateSupervisor is not null?(bool?)(candidateSupervisor.Authority.Scope==InstalledCatalogCurrency.Scope):null,
+                catalogAuthorityScope=candidateSupervisor?.Authority.Scope,
                 catalogAuthoritySha256=candidateSupervisor?.Startup.CatalogAuthoritySha256,
                 catalogAuthorityExpiresUtc=candidateSupervisor?.Authority.ExpiresUtc,
                 launchPending=pending,failureCategory,childDiagnostics,

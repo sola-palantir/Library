@@ -8,6 +8,8 @@ if (args.SequenceEqual(new[]{"--version"}))
 {
     Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return;
 }
+if(args.FirstOrDefault()=="--admin-review-access") { Environment.ExitCode=await OrdinaryReviewAccessAdmin.Command(args);return; }
+if(args.FirstOrDefault()=="--admin-candidate-authority") { Environment.ExitCode=await OrdinaryCatalogAuthorityAdmin.Command(args);return; }
 bool supervisedRecovery=args.Contains("--supervised-recovery",StringComparer.Ordinal);
 bool supervisedCandidate=args.Contains("--supervised-candidate",StringComparer.Ordinal);
 bool supervisedWorkspace=supervisedRecovery||supervisedCandidate;
@@ -63,6 +65,7 @@ builder.Services.AddSingleton<Storage>();
 builder.Services.AddSingleton<UpdateDiscovery>();
 builder.Services.AddSingleton<MediaInspectionService>();
 builder.Services.AddSingleton<ReadOnlyReview>();
+builder.Services.AddSingleton<OrdinaryCatalogAuthorityService>();
 builder.Services.AddSingleton<ReadOnlyConnection>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ReadOnlyReview>());
 builder.Services.AddSingleton<SampleRemuxService>();
@@ -118,6 +121,7 @@ app.MapGet("/api/health", () => new { status = "ok", version = Library.Execution
 app.MapDeployment();
 app.MapGet("/api/updates", (string? channel, UpdateDiscovery discovery) => discovery.Check(channel ?? "preview"));
 app.MapReadOnlyReview();
+app.MapOrdinaryCatalogAuthority();
 app.MapCandidateQueueFixture(candidateQueue);
 app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, workspaceMode = "catalog", candidateQueueEnabled = candidateQueue is not null, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
 app.MapGet("/api/settings", async (Catalog db) => new { preferences = await db.Settings.SingleAsync(), roots = storage.Roots.Select(r => new { r.Id, r.Label, r.ContainerPath, r.WindowsPath, r.Role, online = ExecutionMode.IsLocal(options) && Directory.Exists(r.ContainerPath) }) });
