@@ -113,6 +113,70 @@ internal static partial class NativeReceiptQualification
         }
         finally{if(!child.HasExited){child.Kill(entireProcessTree:true);child.WaitForExit(5000);}}
     }
+    // Generated fixture diagnostics only. Never persist the full HTTP view (it
+    // contains a control token), command, native paths, or unclassified output.
+    static string? ReviewAllowed(JsonElement value,string key,params string[] allowed)
+        =>value.ValueKind==JsonValueKind.Object&&value.TryGetProperty(key,out var field)&&
+            field.ValueKind==JsonValueKind.String&&field.GetString() is string candidate&&allowed.Contains(candidate,StringComparer.Ordinal)
+            ?candidate:null;
+    static long? ReviewNumber(JsonElement value,string key)
+        =>value.ValueKind==JsonValueKind.Object&&value.TryGetProperty(key,out var field)&&
+            field.ValueKind==JsonValueKind.Number&&field.TryGetInt64(out long number)?number:null;
+    static bool? ReviewBoolean(JsonElement value,string key)
+        =>value.ValueKind==JsonValueKind.Object&&value.TryGetProperty(key,out var field)&&
+            field.ValueKind is JsonValueKind.True or JsonValueKind.False?field.GetBoolean():null;
+    static JsonElement ReviewField(JsonElement value,string key)
+        =>value.ValueKind==JsonValueKind.Object&&value.TryGetProperty(key,out var field)?field:default;
+    static object ReviewFailureView(JsonElement view,JsonElement snapshot)
+    {
+        var state=ReviewField(snapshot,"state");
+        var progress=ReviewField(snapshot,"progress");
+        var diagnostic=ReviewField(view,"childDiagnostics");
+        var events=ReviewField(diagnostic,"classifiedEvents");
+        string[] allowedPhases=["local-invocation-preflight","write-hello","receive-start-frame","decode-start-schema",
+            "validate-start-binding","recheck-start-inputs","native-execution","recheck-native-result","receive-receipt-challenge",
+            "validate-receipt-challenge","native-receipt-reproof","write-signed-receipt","receive-finish"];
+        string[] allowedCategories=["end-of-stream","cancelled","invalid-data","invalid-json","io","cryptographic","argument","win32","other"];
+        string[] classified=events.ValueKind==JsonValueKind.Array?events.EnumerateArray().Take(16)
+            .Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()!)
+            .Where(x=>allowedPhases.Any(p=>allowedCategories.Any(c=>x==$"dispatch-child phase={p} category={c}"))).ToArray():[];
+        return new {
+            launchPending=ReviewBoolean(view,"launchPending"),
+            failureCategory=ReviewAllowed(view,"failureCategory","cancelled-or-stopped","proof-or-contract-refused","manager-launch-refused","native-io-refused","managed-candidate-refused"),
+            status=ReviewAllowed(state,"status","queued","running","cancel-requested","review-required","candidate-completed"),
+            revision=ReviewNumber(state,"revision"),
+            reviewReason=ReviewAllowed(snapshot,"reviewReason","disconnected","cancelled","expired","heartbeat-timeout"),
+            phase=ReviewAllowed(progress,"phase","hashing-source","preflight-inventory","preflight-frames","preflight-packets","encoding",
+                "verify-inventory","verify-frames","verify-packets","verify-dts-packets","verify-dts-frames","verify-decode","verify-hashes","publishing","reconciling","candidate-ready"),
+            sequence=ReviewNumber(progress,"sequence"),completedMilestones=ReviewNumber(progress,"completedMilestones"),
+            candidateBytes=ReviewNumber(progress,"candidateBytes"),
+            childDiagnostics=new {present=diagnostic.ValueKind==JsonValueKind.Object,exitCode=ReviewNumber(diagnostic,"exitCode"),
+                stderrBytesObserved=ReviewNumber(diagnostic,"stderrBytesObserved"),stderrTruncated=ReviewBoolean(diagnostic,"stderrTruncated"),classifiedEvents=classified}
+        };
+    }
+    static async Task<object> ReviewManagerOutput(Task<byte[]> captured)
+    {
+        // The existing bounded capture rejects oversize output. Only retain
+        // byte count and fixed marker/categories; raw strings never leave
+        // process memory, including exception messages and local paths.
+        try
+        {
+            var bytes=await captured.WaitAsync(TimeSpan.FromSeconds(5));
+            string content=Utf8.GetString(bytes);
+            string[] markers=["Candidate workspace ready","Candidate workspace closed","Win32Exception","PathTooLongException",
+                "IOException","InvalidDataException","InvalidOperationException","OperationCanceledException","UnauthorizedAccessException"];
+            return new {captured=true,bytes=bytes.Length,classifiedMarkers=markers.Where(x=>content.Contains(x,StringComparison.Ordinal)).ToArray()};
+        }
+        catch {return new {captured=false,bytes=(int?)null,classifiedMarkers=Array.Empty<string>()};}
+    }
+    static void VerifyReviewFailureSanitization()
+    {
+        const string secret="fixture-secret-must-not-be-persisted";
+        using var doc=JsonDocument.Parse("""{"controlToken":"fixture-secret-must-not-be-persisted","failureCategory":"native-io-refused","launchPending":false,"childDiagnostics":{"exitCode":1,"classifiedEvents":["dispatch-child phase=native-execution category=win32","fixture-secret-must-not-be-persisted"]},"jobs":[{"snapshot":{"state":{"status":"review-required","revision":6},"reviewReason":"disconnected","progress":{"phase":"preflight-packets","sequence":4,"unexpected":"fixture-secret-must-not-be-persisted"}}}]}""");
+        string safe=ExecutionContract.Serialize(ReviewFailureView(doc.RootElement,doc.RootElement.GetProperty("jobs")[0].GetProperty("snapshot")));
+        Require(!safe.Contains(secret,StringComparison.Ordinal)&&safe.Contains("native-io-refused",StringComparison.Ordinal)&&
+            safe.Contains("dispatch-child phase=native-execution category=win32",StringComparison.Ordinal),"Generated failure diagnostic sanitization differs.");
+    }
     static async Task RefuseReviewAdmin(VerifiedOwnedCatalogContainer owned,Installation installation,Release release,
         InstalledReviewAccessProvisionRequest request,string approvedSha,CancellationToken ct)
     {
@@ -140,6 +204,7 @@ internal static partial class NativeReceiptQualification
     {
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Windows x64 invented installed qualification only.");
         Require(args.Length==6&&args[5] is "CPU" or "GPU","Usage: --qualify-installed-review-access <invented installation> <manifest SHA> <tools root> <fresh named scratch> CPU|GPU");
+        VerifyReviewFailureSanitization();
         string home=Absolute(args[1]),approvedManifest=args[2],tools=Absolute(args[3]),scratch=Absolute(args[4]);
         string candidateProfile=args[5]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu;
         Require(home==args[1]&&tools==args[3]&&scratch==args[4]&&ReviewNamed(scratch,"library-installed-review-access-ci-"),"Exact named generated scratch required.");
@@ -372,19 +437,21 @@ internal static partial class NativeReceiptQualification
         var errTask=ReviewBounded(child.StandardError.BaseStream,16384,ct);
         using var client=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false})
             {BaseAddress=new Uri($"http://127.0.0.1:{approved.Port}"),Timeout=TimeSpan.FromSeconds(10)};
-        async Task<(HttpStatusCode Code,JsonElement Body)> Http(HttpMethod method,string path,object? body=null,string? token=null)
+        async Task<(HttpStatusCode Code,JsonElement Body)> Http(HttpMethod method,string path,object? body=null,string? token=null,CancellationToken? requestToken=null)
         {
             using var request=new HttpRequestMessage(method,path);
             if(body is not null){request.Content=new StringContent(ExecutionContract.Serialize(body),Utf8);
                 request.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");}
             if(token is not null)request.Headers.TryAddWithoutValidation("X-Qualification-Control",token);
-            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
-            using var stream=await response.Content.ReadAsStreamAsync(ct);var raw=await ReviewBounded(stream,2*1024*1024,ct);
+            var requestCancellation=requestToken??ct;
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,requestCancellation);
+            using var stream=await response.Content.ReadAsStreamAsync(requestCancellation);var raw=await ReviewBounded(stream,2*1024*1024,requestCancellation);
             JsonElement j=default;if(raw.Length>0)
             {try{using var doc=JsonDocument.Parse(raw);j=doc.RootElement.Clone();}catch(JsonException)when(!response.IsSuccessStatusCode){}}
             return(response.StatusCode,j);
         }
         var observed=new List<object>();
+        object? failureObservation=null;bool failed=false;
         try
         {
             JsonElement view=default;var readyDeadline=Stopwatch.StartNew();
@@ -419,6 +486,7 @@ internal static partial class NativeReceiptQualification
                 Require(!child.HasExited,"Actual retained Manager stopped during bounded generated native candidate.");
                 var current=await Http(HttpMethod.Get,"/api/native-candidates");Require(current.Code==HttpStatusCode.OK,"Ordinary candidate state unavailable.");
                 snapshot=current.Body.GetProperty("jobs")[0].GetProperty("snapshot");
+                failureObservation=ReviewFailureView(current.Body,snapshot);
                 status=snapshot.GetProperty("state").GetProperty("status").GetString()!;
                 if(observed.Count<2048&&snapshot.TryGetProperty("progress",out var progress)&&progress.ValueKind==JsonValueKind.Object)
                     observed.Add(new{status,progress=progress.Clone()});
@@ -456,12 +524,64 @@ internal static partial class NativeReceiptQualification
                 queueInstanceId=instance,witnessSha256=Hash(witnessFile),terminalReceiptSha256=receiptSha,candidate=staged,
                 profile,actualProgress=observed,cleanContainedStop=true,sourceUnchanged=true,archiveEligible=false,executable=false},ExecutionContract.Json);
         }
+        catch
+        {
+            failed=true;
+            // Read-only final diagnostics: status can become review-required
+            // before the native child diagnostics are finalized. A bounded
+            // independent wait must not change the original failure.
+            try
+            {
+                using var diagnosticDeadline=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                while(!child.HasExited)
+                {
+                    var latest=await Http(HttpMethod.Get,"/api/native-candidates",requestToken:diagnosticDeadline.Token);
+                    if(latest.Code!=HttpStatusCode.OK)break;
+                    var latestSnapshot=latest.Body.GetProperty("jobs")[0].GetProperty("snapshot");
+                    failureObservation=ReviewFailureView(latest.Body,latestSnapshot);
+                    // launchPending is already cleared when the native claim
+                    // starts; wait only on a failed reviewed claim for the
+                    // finalized child diagnostics, never extend a live run.
+                    if(ReviewAllowed(ReviewField(latestSnapshot,"state"),"status","review-required")==null||
+                        (ReviewBoolean(latest.Body,"launchPending")==false&&ReviewField(latest.Body,"childDiagnostics").ValueKind==JsonValueKind.Object))break;
+                    await Task.Delay(200,diagnosticDeadline.Token);
+                }
+            }
+            catch {/* diagnostic capture cannot change qualification outcome */}
+            throw;
+        }
         finally
         {
-            if(!child.HasExited)
+            try
             {
-                try{child.StandardInput.Close();}catch{}
-                if(!child.WaitForExit(65000)){child.Kill(entireProcessTree:true);child.WaitForExit(5000);}
+                if(!child.HasExited)
+                {
+                    try{child.StandardInput.Close();}catch{}
+                    if(!child.WaitForExit(65000)){child.Kill(entireProcessTree:true);child.WaitForExit(5000);}
+                }
+            }
+            finally
+            {
+                if(failed)
+                {
+                    try
+                    {
+                        string intended=Path.Combine(workerState,ReviewedPpsCandidateContract.JournalPrefix+plan.Command.JobId+".candidate-intent.json");
+                        string temporary=intended+".journal.partial";
+                        string partial=Path.Combine(stage,ReviewedPpsCandidateContract.Destination(plan.Command)+".partial");
+                        bool? sourceUnchanged=null;
+                        try{sourceUnchanged=Same(sourceFiles,Files(source));}catch{/* still retain bounded diagnostic evidence */}
+                        WriteNew(Path.Combine(scratch,"ordinary-candidate-failure.json"),ExecutionContract.Serialize(new {
+                            passed=false,syntheticOnly=true,sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,
+                            observation=failureObservation,managerExitCode=child.HasExited?child.ExitCode:(int?)null,
+                            managerStderr=await ReviewManagerOutput(errTask),managerStdout=await ReviewManagerOutput(outTask),
+                            intentPathLength=intended.Length,temporaryIntentPathLength=temporary.Length,partialPathLength=partial.Length,
+                            intentExists=File.Exists(intended),temporaryIntentExists=File.Exists(temporary),partialExists=File.Exists(partial),
+                            sourceUnchanged,automaticRetry=false
+                        }));
+                    }
+                    catch {/* never report success or hide the original refusal */}
+                }
             }
         }
     }
