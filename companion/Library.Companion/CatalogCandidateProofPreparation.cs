@@ -22,16 +22,6 @@ internal static class CatalogCandidateProofPreparation
     static async Task<string> Hash(FileStream file,CancellationToken ct)
     {file.Position=0;string sha=Convert.ToHexStringLower(await SHA256.HashDataAsync(file,ct));file.Position=0;return sha;}
     static string Sha(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
-    static void WriteNew(Scope scope,string physical,string name,byte[] bytes)
-    {
-        Require(bytes.Length is >0 and <=131072&&ManagedCandidateDispatchWorker.Physical(scope)==physical);
-        using var file=WindowsPublication.Open(scope,name);
-        WindowsPublication.AssertReserved(scope,name,file);
-        Require(ManagedCandidateDispatchWorker.Physical(scope)==physical);
-        file.Write(bytes);file.Flush(true);
-        WindowsPublication.AssertReserved(scope,name,file);
-        Require(ManagedCandidateDispatchWorker.Physical(scope)==physical&&file.Length==bytes.Length);
-    }
     internal static async Task<int> RunAsync(string[] args)
     {
         if(args.Length!=8||args[0]!="candidate-prove-catalog"||!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)
@@ -53,24 +43,18 @@ internal static class CatalogCandidateProofPreparation
             string companion=ManagedCandidateAppPlanContract.Absolute(Environment.ProcessPath??throw new InvalidDataException("Installed companion apphost required."));
             Require(Path.GetFileName(companion)=="Library.Companion.exe"&&Path.GetFileName(Path.GetDirectoryName(companion)!)=="companion");
             string package=Path.GetDirectoryName(Path.GetDirectoryName(companion)!)!;
-            using var parentScope=new Scope(parent);using var invocationScope=new Scope(invocationDirectory);
+            // Metadata-only namespace pin begins before the source proof,
+            // holds the NTFS root/ancestors and exact existing children until
+            // all bounded metadata writes are independently read back.
+            using var metadata=new CatalogProofMetadataScope(parent);
             using var sourceScope=new Scope(sourceRoot);using var toolsScope=new Scope(toolsRoot);using var packageScope=new Scope(package);
-            var distinct=new[]{parentScope,sourceScope,toolsScope,packageScope};
-            var physical=distinct.Select(ManagedCandidateDispatchWorker.Physical).ToArray();
-            for(int i=0;i<distinct.Length;i++)for(int j=i+1;j<distinct.Length;j++)Require(!Overlaps(distinct[i].Root,distinct[j].Root)&&!Overlaps(physical[i],physical[j]));
-            string invocationPhysical=ManagedCandidateDispatchWorker.Physical(invocationScope);
-            Require(invocationPhysical==physical[0]+"\\invocation"&&!ManagedCandidateAppPlanContract.SameOrUnder(selectionPath,parent));
-            using var stageScope=new Scope(stage);using var stateScope=new Scope(state);
-            Require(ManagedCandidateDispatchWorker.Physical(stageScope)==invocationPhysical+"\\receipt-worker-stage"&&
-                ManagedCandidateDispatchWorker.Physical(stateScope)==invocationPhysical+"\\receipt-worker-state");
-            void Fresh()
-            {
-                Require(ManagedCandidateDispatchWorker.Physical(parentScope)==physical[0]&&ManagedCandidateDispatchWorker.Physical(invocationScope)==invocationPhysical&&
-                    Directory.EnumerateFileSystemEntries(parent).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{invocationDirectory})&&
-                    Directory.EnumerateFileSystemEntries(invocationDirectory).ToHashSet(StringComparer.Ordinal).SetEquals(new[]{stage,state})&&
-                    !Directory.EnumerateFileSystemEntries(stage).Any()&&!Directory.EnumerateFileSystemEntries(state).Any());
-            }
-            Fresh();var config=new WindowsWorkerConfiguration(state,[new("source",sourceRoot,"source"),new("stage",stage,"staging")]);
+            string[] distinct=[parent,sourceRoot,toolsRoot,package];
+            string[] physical=[metadata.ParentPhysical,ManagedCandidateDispatchWorker.Physical(sourceScope),
+                ManagedCandidateDispatchWorker.Physical(toolsScope),ManagedCandidateDispatchWorker.Physical(packageScope)];
+            for(int i=0;i<distinct.Length;i++)for(int j=i+1;j<distinct.Length;j++)Require(!Overlaps(distinct[i],distinct[j])&&!Overlaps(physical[i],physical[j]));
+            Require(!ManagedCandidateAppPlanContract.SameOrUnder(selectionPath,parent));
+            metadata.RequireOutside(selectionFile);
+            metadata.AssertFresh();var config=new WindowsWorkerConfiguration(state,[new("source",sourceRoot,"source"),new("stage",stage,"staging")]);
             WindowsMediaWorker.ValidateRoots(config);
             using var original=sourceScope.Read(selection.RelativePath);
             var observation=WindowsPublication.Observe(original,true);
@@ -91,15 +75,17 @@ internal static class CatalogCandidateProofPreparation
             ManagedCandidateAppPlanContract.ValidateCatalogSelection(selectionBytes,selectionSha,command,sourceRoot);
             Require(WindowsPublication.Observe(original,true)==observation&&await Hash(original,deadline.Token)==sourceSha&&
                 WindowsPublication.Observe(original,true)==observation&&Read(selectionFile).AsSpan().SequenceEqual(selectionBytes));
-            Fresh();deadline.Token.ThrowIfCancellationRequested();
+            Require(ManagedCandidateDispatchWorker.Physical(sourceScope)==physical[1]&&ManagedCandidateDispatchWorker.Physical(toolsScope)==physical[2]&&
+                ManagedCandidateDispatchWorker.Physical(packageScope)==physical[3]);
+            metadata.RequireOutside(selectionFile);metadata.AssertFresh();deadline.Token.ThrowIfCancellationRequested();
             var invocation=new NativeReceiptLocalInvocation(config,command,toolsRoot);
             byte[] invocationBytes=Encoding.UTF8.GetBytes(ExecutionContract.Serialize(invocation));
             string invocationPath=Path.Combine(invocationDirectory,"receipt-invocation.json"),invocationBytesSha=Sha(invocationBytes),commandSha=ReviewedPpsCandidateContract.Digest(command);
             string invocationSha=NativeReceiptRoundtrip.Digest(new{algorithm=InvocationAlgorithm,sourceCommit=commit,tree,invocationPath,invocationBytesSha256=invocationBytesSha,commandSha256=commandSha});
-            WriteNew(invocationScope,invocationPhysical,ManagedCandidateAppPlanContract.CatalogSelectionName,selectionBytes);
-            WriteNew(invocationScope,invocationPhysical,ManagedCandidateAppPlanContract.FullTitleProofName,proofBytes);
-            WriteNew(invocationScope,invocationPhysical,"receipt-invocation.json",invocationBytes);
-            Require(!Directory.EnumerateFileSystemEntries(stage).Any()&&!Directory.EnumerateFileSystemEntries(state).Any());
+            metadata.WriteNew(ManagedCandidateAppPlanContract.CatalogSelectionName,selectionBytes);
+            metadata.WriteNew(ManagedCandidateAppPlanContract.FullTitleProofName,proofBytes);
+            metadata.WriteNew("receipt-invocation.json",invocationBytes);
+            metadata.AssertComplete();
             Console.WriteLine(ExecutionContract.Serialize(new{algorithm="catalog-native-readonly-proof-preparation-v1",selectionSha256=selectionSha,sourceSha256=sourceSha,sourceProofSha256=proofSha,
                 invocationBytesSha256=invocationBytesSha,invocationSha256=invocationSha,commandSha256=commandSha,jobId=command.JobId,profile=command.Profile,wholeTitleProofPerformed=true,planApproved=false,executable=false,archiveEligible=false}));
             return 0;

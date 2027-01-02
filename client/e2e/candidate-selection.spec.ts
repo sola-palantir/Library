@@ -82,12 +82,48 @@ test("native catalog selection handoff binds exact source, tracks, profile and c
   const requests: { path: string; body: any }[] = [];
   let blocked = false,
     stale = false,
+    verifyStale = false,
+    verifyChanged = false,
     canonical = "",
     digest = "";
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() !== "GET") {
       requests.push({ path, body: route.request().postDataJSON() });
+      if (path === "/api/media/candidate-selection/verify") {
+        const body = route.request().postDataJSON();
+        if (verifyStale)
+          return route.fulfill({
+            status: 409,
+            json: { error: "Catalog source selection changed" },
+          });
+        if (body.selectionJson !== canonical || body.selectionSha256 !== digest)
+          return route.fulfill({
+            status: 409,
+            json: { error: "Exact selection mismatch" },
+          });
+        const selection = JSON.parse(canonical);
+        if (verifyChanged) {
+          selection.nativeRootMappingIdentity = "c".repeat(64);
+          const changed = JSON.stringify(selection);
+          return route.fulfill({
+            json: {
+              selection,
+              selectionJson: changed,
+              selectionSha256: createHash("sha256")
+                .update(changed)
+                .digest("hex"),
+            },
+          });
+        }
+        return route.fulfill({
+          json: {
+            selection,
+            selectionJson: canonical,
+            selectionSha256: digest,
+          },
+        });
+      }
       if (path !== "/api/media/candidate-selection")
         return route.fulfill({
           status: 403,
@@ -132,7 +168,22 @@ test("native catalog selection handoff binds exact source, tracks, profile and c
         backend: "windows-worker",
         candidateQueueEnabled: false,
       };
-    else if (path === "/api/catalog") result = { items: [row], total: 1 };
+    else if (path === "/api/catalog")
+      result = {
+        items: [
+          row,
+          {
+            ...row,
+            copy: {
+              ...row.copy,
+              id: 5,
+              role: "library",
+              relativePath: "library-copy.mkv",
+            },
+          },
+        ],
+        total: 2,
+      };
     else if (path === "/api/settings") result = { roots: [], preferences: {} };
     else if (
       ["/api/jobs", "/api/discs", "/api/review-scan/jobs"].includes(path)
@@ -156,6 +207,8 @@ test("native catalog selection handoff binds exact source, tracks, profile and c
         maxFiles: 8,
       };
     else if (path === "/api/review-scan/copies/4") result = { probe, evidence };
+    else if (path === "/api/review-scan/copies/5")
+      result = { probe, evidence: { ...evidence, copyId: 5 } };
     return route.fulfill({ json: result });
   });
   await page.goto("/");
@@ -202,11 +255,38 @@ test("native catalog selection handoff binds exact source, tracks, profile and c
       expectedScanId: scanId,
     },
   });
+  let downloads = 0;
+  page.on("download", () => downloads++);
   const fileEvent = page.waitForEvent("download");
   await download.click();
   const file = await fileEvent;
   expect(await readFile((await file.path())!, "utf8")).toBe(canonical);
   expect(file.suggestedFilename()).toContain(digest);
+  expect(requests[1]).toEqual({
+    path: "/api/media/candidate-selection/verify",
+    body: { selectionJson: canonical, selectionSha256: digest },
+  });
+  verifyStale = true;
+  await download.click();
+  await expect(card.getByRole("alert")).toContainText(
+    "Selection export refused",
+  );
+  await expect(result).toHaveCount(0);
+  await expect(complete).not.toBeChecked();
+  expect(downloads).toBe(1);
+  verifyStale = false;
+  await complete.check();
+  await prepare.click();
+  await expect(result).toContainText("Whole-title proof required");
+  verifyChanged = true;
+  await download.click();
+  await expect(card.getByRole("alert")).toContainText(
+    "Selection export refused",
+  );
+  await expect(result).toHaveCount(0);
+  expect(downloads).toBe(1);
+  verifyChanged = false;
+
   await card
     .getByLabel("Full-title profile")
     .selectOption("protected-reviewed-pps-v2-1080-rf20-slow-v1");
@@ -233,7 +313,20 @@ test("native catalog selection handoff binds exact source, tracks, profile and c
   await expect(complete).not.toBeChecked();
   await page.getByLabel("Catalog file (current page)").selectOption("");
   await expect(card).toHaveCount(0);
+  await page.getByLabel("Catalog file (current page)").selectOption("5");
+  await page
+    .getByRole("button", { name: "Inspect read-only", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Technical inventory", exact: true }),
+  ).toBeVisible();
+  await expect(card).toHaveCount(0);
   expect(
-    requests.every((r) => r.path === "/api/media/candidate-selection"),
+    requests.every((r) =>
+      [
+        "/api/media/candidate-selection",
+        "/api/media/candidate-selection/verify",
+      ].includes(r.path),
+    ),
   ).toBe(true);
 });

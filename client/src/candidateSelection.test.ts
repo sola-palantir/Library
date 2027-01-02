@@ -121,6 +121,19 @@ async function wrap(value: ReturnType<typeof selection>) {
 
 test("only exact native cached source observation and current completed review creates a selection request", () => {
   assert.ok(nativeSelectionEvidence(evidence, row));
+  const libraryRow = { ...row, copy: { ...row.copy, role: "library" } };
+  assert.equal(nativeSelectionEvidence(evidence, libraryRow), null);
+  assert.equal(
+    selectionRequest(
+      libraryRow,
+      evidence,
+      review,
+      "jpn",
+      candidateGpuProfile,
+      true,
+    ),
+    null,
+  );
   for (const changed of [
     { ...evidence, origin: "synthetic" },
     { ...evidence, cached: false },

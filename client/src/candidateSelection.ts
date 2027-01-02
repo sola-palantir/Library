@@ -90,6 +90,7 @@ export function nativeSelectionEvidence(
 ): NativeSelectionEvidence | null {
   if (
     !row ||
+    row.copy.role !== "source" ||
     !object(value) ||
     value.origin !== "native-read-only-scan" ||
     value.copyId !== row.copy.id ||
@@ -119,7 +120,7 @@ export function selectionRequest(
     !evidence.candidateSelectionAvailable ||
     !nativeSelectionEvidence(evidence, row) ||
     review?.status !== "preview-ready" ||
-    !["source", "library"].includes(row.copy.role) ||
+    row.copy.role !== "source" ||
     ![candidateCpuProfile, candidateGpuProfile].includes(profile)
   )
     return null;

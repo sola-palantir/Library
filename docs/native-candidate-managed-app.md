@@ -568,7 +568,35 @@ source, proof, invocation, command, job, and selection digests, with
 leaves no executable authority; never repair or retry over an incomplete parent.
 
 Independently review the new source SHA, proof, exact command/profile and
-retained selection; then use the existing explicit preparation arguments with
+retained selection. Before plan approval, revalidate the **same** canonical
+selection against the ordinary installed catalog's current read-only API.
+Use the known local installation URL (here port 5088 is an example), not a
+URL supplied by a selection file:
+
+```powershell
+$canonical = [IO.File]::ReadAllText($selectionJson)
+$review = @{ selectionJson = $canonical; selectionSha256 = $reviewedSelectionSha } |
+    ConvertTo-Json -Compress
+$current = Invoke-RestMethod -Method Post `
+    -Uri 'http://127.0.0.1:5088/api/media/candidate-selection/verify' `
+    -ContentType 'application/json' -Body $review -MaximumRedirection 0
+if ($current.selectionJson -cne $canonical -or
+    $current.selectionSha256 -cne $reviewedSelectionSha) {
+    throw 'Catalog selection changed; prepare a fresh selection and proof.'
+}
+```
+
+A non-success response, changed canonical bytes or digest, or unavailable
+catalog must stop the catalog-connected approval workflow. The browser also
+revalidates before downloading, but an exported file is only a snapshot:
+offline native proof and plan preparation prove exact source/command identity,
+not ongoing catalog currency. A subsequent catalog edit can invalidate the
+handoff again. Neither offline preparation nor this operator-side check is
+sufficient permission to start an integrated job; the separately qualified
+installed launcher must revalidate at actual admission and immediately before
+claim. No integrated activation is available in this preparation release.
+
+After successful current-catalog verification, use the existing explicit preparation arguments with
 `candidate-prepare-catalog` instead of `candidate-prepare-full-title`, adding
 one final argument: `$reviewedSelectionSha`. The plan now contains
 `catalogSelectionSha256`; Manager/API/Companion reread the canonical bound

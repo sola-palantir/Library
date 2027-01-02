@@ -65,18 +65,61 @@ export function CandidateSelectionReview({
       if (generation.current === epoch) setBusy(false);
     }
   }
-  function download() {
-    if (!draft || draft.selection.eligibility !== "whole-title-proof-required")
+  async function download() {
+    if (
+      !draft ||
+      !request ||
+      busy ||
+      draft.selection.eligibility !== "whole-title-proof-required"
+    )
       return;
-    const href = URL.createObjectURL(
-      new Blob([draft.selectionJson], { type: "application/json" }),
-    );
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.download =
-      "library-candidate-selection-" + draft.selectionSha256 + ".json";
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(href), 0);
+    const exact = draft;
+    const epoch = ++generation.current;
+    setBusy(true);
+    setError("");
+    try {
+      // The prepared intent can grow stale even while this page remains open.
+      // Revalidate the exact canonical bytes immediately before any download.
+      const raw = await api<unknown>("/media/candidate-selection/verify", {
+        selectionJson: exact.selectionJson,
+        selectionSha256: exact.selectionSha256,
+      });
+      const verified = await parseSelectionResponse(
+        raw,
+        request,
+        row,
+        evidence,
+      );
+      if (
+        verified.selection.eligibility !== "whole-title-proof-required" ||
+        verified.selectionJson !== exact.selectionJson ||
+        verified.selectionSha256 !== exact.selectionSha256
+      )
+        throw new Error(
+          "Catalog source selection changed; inspect and review a new exact selection.",
+        );
+      if (generation.current !== epoch) return;
+      const href = URL.createObjectURL(
+        new Blob([verified.selectionJson], { type: "application/json" }),
+      );
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download =
+        "library-candidate-selection-" + verified.selectionSha256 + ".json";
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(href), 0);
+    } catch (e) {
+      if (generation.current !== epoch) return;
+      setDraft(null);
+      setComplete(false);
+      setError(
+        "Selection export refused: " +
+          (e as Error).message +
+          " Review and prepare a new exact selection.",
+      );
+    } finally {
+      if (generation.current === epoch) setBusy(false);
+    }
   }
   return (
     <section className="media-card" data-testid="candidate-selection-review">
@@ -186,7 +229,9 @@ export function CandidateSelectionReview({
           </p>
           {draft.selection.eligibility === "whole-title-proof-required" && (
             <>
-              <button onClick={download}>Download exact selection JSON</button>
+              <button disabled={busy} onClick={() => void download()}>
+                Download exact selection JSON
+              </button>
               <p className="muted">
                 Next: the administrator reviews the exact selection digest and
                 performs read-only native proof with the installed Companion.
