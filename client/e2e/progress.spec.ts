@@ -18,7 +18,13 @@ test("measured progress, repeated actions, recovery, errors and reduced motion",
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/jobs" && unavailable) return route.abort();
     let result: unknown = {};
-    if (path === "/api/catalog") result = { total: 0, items: [] };
+    if (path === "/api/execution")
+      result = {
+        workspaceMode: "catalog",
+        backend: "linux-local",
+        candidateQueueEnabled: false,
+      };
+    else if (path === "/api/catalog") result = { total: 0, items: [] };
     else if (path === "/api/settings") result = { roots: [], preferences: {} };
     else if (path === "/api/discs") result = [];
     else if (path === "/api/summary")

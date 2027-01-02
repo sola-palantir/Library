@@ -82,7 +82,21 @@ public sealed class InstalledRecoveryLauncherTests
         Directory.Move(Path.Combine(scratch.Root,"ancestor"),Path.Combine(scratch.Root,"released"));
     }
 
-    static string PowerShellPath()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"System32","WindowsPowerShell","v1.0","powershell.exe");
+    static string DotnetPath()
+    {
+        // Resolve the SDK host already used by the test runner. The fixture is
+        // invoked directly as managed code, not through PowerShell cmdlets.
+        string? supplied=Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+        if(supplied is not null&&Path.IsPathFullyQualified(supplied)&&File.Exists(supplied))return supplied;
+        foreach(string? directory in new[]{Environment.GetEnvironmentVariable("DOTNET_ROOT")}.Concat(
+            (Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator)))
+        {
+            if(string.IsNullOrEmpty(directory)||!Path.IsPathFullyQualified(directory))continue;
+            string path=Path.Combine(directory,"dotnet.exe");if(File.Exists(path))return path;
+        }
+        throw new InvalidOperationException("Pinned test SDK host unavailable.");
+    }
+    static string FixtureDll()=>Path.Combine(AppContext.BaseDirectory,"Library.ContainmentFixture.dll");
     static Dictionary<string,string> TestEnv(Scratch scratch)
     {
         string win=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
@@ -108,8 +122,8 @@ public sealed class InstalledRecoveryLauncherTests
     {
         if(!OperatingSystem.IsWindows())return;
         using var scratch=new Scratch();
-        using var child=RecoveryContainedProcess.Start(PowerShellPath(),scratch.Root,
-            ["-NoProfile","-NonInteractive","-Command","if([Console]::ReadLine() -ceq 'stop'){exit 0}else{exit 7}"],TestEnv(scratch));
+        using var child=RecoveryContainedProcess.Start(DotnetPath(),AppContext.BaseDirectory,
+            [FixtureDll(),"stop"],TestEnv(scratch));
         Assert.False(child.Exited);Assert.False(child.NoActiveChildren());
         child.RequestStop();
         Assert.True(child.Wait(TimeSpan.FromSeconds(30)));Assert.Equal(0,child.ExitCode);
@@ -121,14 +135,12 @@ public sealed class InstalledRecoveryLauncherTests
         if(!OperatingSystem.IsWindows())return;
         using var scratch=new Scratch();
         string marker=Path.Combine(scratch.Root,"invented-child-id.txt");
-        // Invented fixed child only; no media, package or installation use.
-        string script="$s=New-Object System.Diagnostics.ProcessStartInfo;"+
-            "$s.FileName='"+PowerShellPath().Replace("'","''")+"';$s.UseShellExecute=$false;"+
-            "$s.Arguments='-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120';"+
-            "$p=[System.Diagnostics.Process]::Start($s);[IO.File]::WriteAllText('"+marker.Replace("'","''")+"',[string]$p.Id);exit 0";
-        using var child=RecoveryContainedProcess.Start(PowerShellPath(),scratch.Root,
-            ["-NoProfile","-NonInteractive","-Command",script],TestEnv(scratch));
-        Assert.True(child.Wait(TimeSpan.FromSeconds(30)));Assert.Equal(0,child.ExitCode);
+        // Direct managed fixture avoids shell startup/cmdlet delays. It writes
+        // the actual descendant PID and exits without waiting for the sleeper.
+        using var child=RecoveryContainedProcess.Start(DotnetPath(),AppContext.BaseDirectory,
+            [FixtureDll(),"spawn",marker],TestEnv(scratch));
+        Assert.True(child.Wait(TimeSpan.FromSeconds(30)),"Fixed fixture root did not exit within its deadline; marker present: "+File.Exists(marker));
+        Assert.Equal(0,child.ExitCode);
         Assert.False(child.NoActiveChildren()); // API-like root exited, descendant still lives
         int pid=int.Parse(File.ReadAllText(marker),System.Globalization.CultureInfo.InvariantCulture);
         using var descendant=Process.GetProcessById(pid);

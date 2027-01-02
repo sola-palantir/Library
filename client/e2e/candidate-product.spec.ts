@@ -678,6 +678,10 @@ test("invented recovery projection separates verification, cancellation and reco
         ...(await actual.json()),
         workspaceMode: "recovery",
         candidateQueueEnabled: true,
+        backend: "windows-worker",
+        localExecution: false,
+        mediaTransfer: false,
+        workerConnected: false,
       },
     });
   });

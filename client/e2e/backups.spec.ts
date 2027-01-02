@@ -9,7 +9,13 @@ test("backup workspace keeps season gaps explicit and records only reviewed plan
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     let result: unknown = {};
-    if (url.pathname === "/api/catalog")
+    if (url.pathname === "/api/execution")
+      result = {
+        workspaceMode: "catalog",
+        backend: "linux-local",
+        candidateQueueEnabled: false,
+      };
+    else if (url.pathname === "/api/catalog")
       result = {
         total: 1,
         items: [
