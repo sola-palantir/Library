@@ -459,8 +459,8 @@ production native worker capability is added.
    from independently reviewed evidence:
 
 ```powershell
-$home = '<Ready installation home>'
-$release = Join-Path $home '<exact current releases/uuid directory from status>'
+$pilotHome = '<Ready installation home>'
+$release = Join-Path $pilotHome '<exact current releases/uuid directory from status>'
 $recovery = Join-Path $release 'recovery-workspace'
 $companion = Join-Path $recovery 'companion/Library.Companion.exe'
 $recoveryManager = Join-Path $recovery 'manager/Library.Manager.exe'
@@ -484,7 +484,7 @@ with no existing recovery markers.
    distinct from the catalog port:
 
 ```powershell
-& $recoveryManager recovery-open $home $plan '<approved plan SHA-256>' 5110
+& $recoveryManager recovery-open $pilotHome $plan '<approved plan SHA-256>' 5110
 ```
 
 Use the localhost address reported ready by the Manager, then select
