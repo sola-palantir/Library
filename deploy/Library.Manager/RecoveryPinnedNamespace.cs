@@ -123,8 +123,31 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
             Same(PathOf(handle),Child(owner.Physical,"manager.lock")),"installation lease is not the exact pinned existing file");
         return identity;
     }
-    internal string PhysicalFile(string lexical)
-    {Require(files.TryGetValue(lexical,out var x),"artifact not pinned");return x.Physical;}
+    internal sealed record LaunchImage(string Lexical,string Native);
+    static string NativePathOf(SafeFileHandle handle)
+    {
+        // QueryFullProcessImageNameW(PROCESS_NAME_NATIVE) reports this same
+        // NT device namespace for the actual suspended image, not its DOS alias.
+        var name=new StringBuilder(32768);uint count=GetFinalPathNameByHandleW(handle,name,(uint)name.Capacity,2);
+        Require(count>0&&count<name.Capacity&&name.ToString().StartsWith(@"\Device\",StringComparison.Ordinal),"native image path unavailable");
+        return name.ToString();
+    }
+    internal LaunchImage VerifiedLaunchImage(string lexical)
+    {
+        // CreateProcessW refuses a Volume-GUID application name (87). The
+        // only allowed DOS launch spelling is the canonical alias of the
+        // already-held exact file, independently reopened under pinned
+        // ancestors. Never accept a fallback path or caller-supplied alias.
+        Require(files.TryGetValue(lexical,out var pin),"launch artifact not pinned");
+        var owner=PinDirectory(Path.GetDirectoryName(lexical)!);AssertDirectory(owner);
+        var info=Info(pin.Stream.SafeFileHandle);
+        Require((info.Attributes&0x410)==0&&info.Links==1&&Id(info)==pin.Id&&Same(PathOf(pin.Stream.SafeFileHandle),pin.Physical),"launch artifact identity changed");
+        using var dos=Open(lexical,0x80000000,0x00200000);
+        var check=Info(dos);string native=NativePathOf(pin.Stream.SafeFileHandle);
+        Require((check.Attributes&0x410)==0&&check.Links==1&&Id(check)==pin.Id&&Same(PathOf(dos),pin.Physical)&&
+            Same(NativePathOf(dos),native),"launch alias does not resolve to held artifact");
+        return new(lexical,native);
+    }
     internal string[] Names(DirectoryPin dir)
     {
         AssertDirectory(dir);

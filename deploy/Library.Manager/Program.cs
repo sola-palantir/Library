@@ -17,6 +17,8 @@ public static class Program
                     throw new ArgumentException("Exact recovery-open arguments required.");
                 return InstalledRecoveryLauncher.Run(args[1],args[2],args[3],port);
             }
+            catch(RecoveryLaunchNativeException e)
+            {Console.Error.WriteLine($"Installed recovery workspace refused at {e.Operation} (Win32 {e.NativeCode}); no automatic retry.");return 2;}
             catch(Exception){Console.Error.WriteLine("Installed recovery workspace refused; no automatic retry.");return 2;}
         }
         try

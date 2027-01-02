@@ -261,8 +261,10 @@ internal static class InstalledRecoveryLauncher
             _=ObserveOperatorInput(stop);
             Console.WriteLine("Starting isolated recovery workspace at "+url);
             if(stop.Task.IsCompleted)return 2;
-            using var child=RecoveryContainedProcess.Start(pinned.PhysicalFile(executable),working,
-                ["--supervised-recovery","--urls",url],EnvironmentFor(parent,planPath,planSha,runtime));
+            var image=pinned.VerifiedLaunchImage(executable);
+            using var child=RecoveryContainedProcess.Start(image.Lexical,working,
+                ["--supervised-recovery","--urls",url],EnvironmentFor(parent,planPath,planSha,runtime),image.Native,
+                ()=>Require(pinned.VerifiedLaunchImage(executable)==image,"exact launch alias changed while child suspended"));
             bool ready=Ready(child,port,planSha,stop.Task,plan.ApprovedUntilUtc).GetAwaiter().GetResult();
             if(ready)
             {
@@ -290,7 +292,7 @@ internal static class InstalledRecoveryLauncher
             var end=DateTimeOffset.UtcNow.AddSeconds(5);
             while(!child.NoActiveChildren()&&DateTimeOffset.UtcNow<end)Thread.Sleep(50);
             if(!ready||child.ExitCode!=0||!child.NoActiveChildren())
-            {Console.Error.WriteLine("Recovery workspace refused or stopped uncertain; retained for review.");return 3;}
+            {Console.Error.WriteLine("Recovery workspace refused or stopped uncertain; retained for review. Child exit: "+child.ExitCode+".");return 3;}
             pinned.PinInventory(workspace,artifacts);pinned.AssertAll(rehash:true);
             Require(pinned.AssertLease(homePin,store.HeldLease)==leaseIdentity,"installation maintenance lease changed");
             Console.WriteLine("Recovery workspace closed; staged-only evidence retained.");return 0;

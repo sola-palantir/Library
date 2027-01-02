@@ -174,7 +174,17 @@ try{
  Check ((Inventory (Join-Path $testHome 'events')) -ceq $journalBefore) 'Existing recovery controller attempt cannot be relaunched'
  @{passed=$checks;inventedRefusalOnly=$true;baselineVersion=$old.version;candidateVersion=$new.version;commit=$new.sourceCommit;tree=$new.sourceTree;manifestSha256=$ApprovedCandidateManifestSha256;recoveryPlanSha256=$prepared.planSha256;normalCatalogUntouchedByRecovery=$true;archiveEligible=$false;realMediaTouched=$false;production=$false;deploymentEvidence=(Join-Path $deployment 'result.json')}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'installed-recovery-result.json') -Encoding utf8
 }finally{
- if($null -ne $process){if(!$process.HasExited){try{$process.StandardInput.Close()}catch{};if(!$process.WaitForExit(50000)){$process.Kill($true);[void]$process.WaitForExit(10000)}};$process.Dispose()}
+ if($null -ne $process){
+  if(!$process.HasExited){try{$process.StandardInput.Close()}catch{};if(!$process.WaitForExit(50000)){$process.Kill($true);[void]$process.WaitForExit(10000)}}
+  # The native Manager emits only fixed bounded phase/Win32/exit categories;
+  # child output remains sunk. Preserve diagnostics even when admission fails.
+  if($process.HasExited){
+   if($null -ne $stdout -and $stdout.IsCompletedSuccessfully){$log=$stdout.Result;if($log.Length -le 16384){$log|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'recovery-manager-stdout.log') -Encoding utf8}}
+   if($null -ne $stderr -and $stderr.IsCompletedSuccessfully){$log=$stderr.Result;if($log.Length -le 16384){$log|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'recovery-manager-stderr.log') -Encoding utf8}}
+   @{exitCode=$process.ExitCode}|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'recovery-manager-exit.json') -Encoding utf8
+  }
+  $process.Dispose()
+ }
  # Only the synthetic test home recorded by this runner; never use a global
  # Docker restart or stop unrelated containers. Retain volumes and evidence.
  if(Test-Path -LiteralPath (Join-Path $testHome 'installation.json')){

@@ -130,6 +130,35 @@ public sealed class InstalledRecoveryLauncherTests
         Assert.True(SpinWait.SpinUntil(child.NoActiveChildren,TimeSpan.FromSeconds(5)));
     }
     [Fact]
+    public void WindowsPinnedApphostUsesVerifiedDosAliasAndChecksActualSuspendedImage()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var scratch=new Scratch();string package=Path.Combine(scratch.Root,"package");Directory.CreateDirectory(package);
+        // Exercise a real framework-dependent apphost, not PowerShell or a
+        // fake process. Production self-contained package is tested separately
+        // by the installed Windows rehearsal using the same launch method.
+        string[] names=["Library.ContainmentFixture.exe","Library.ContainmentFixture.dll","Library.ContainmentFixture.runtimeconfig.json","Library.ContainmentFixture.deps.json"];
+        foreach(string name in names)File.Copy(Path.Combine(AppContext.BaseDirectory,name),Path.Combine(package,name));
+        var artifacts=names.Select(name=>{string file=Path.Combine(package,name);return new Artifact(name,new FileInfo(file).Length,Bundle.HashFile(file));}).ToArray();
+        using var pinned=new RecoveryPinnedNamespace();pinned.PinInventory(package,artifacts);
+        string app=Path.Combine(package,names[0]);var image=pinned.VerifiedLaunchImage(app);
+        Assert.Equal(app,image.Lexical);Assert.StartsWith(@"\Device\",image.Native);
+        string cwd=pinned.PinDirectory(package).Physical;
+        var env=TestEnv(scratch);env["DOTNET_ROOT"]=Path.GetDirectoryName(DotnetPath())!;env["DOTNET_ROOT_X64"]=env["DOTNET_ROOT"];
+        string marker=Path.Combine(scratch.Root,"must-not-execute.txt");bool checkedAlias=false;
+        Assert.Throws<IOException>(()=>RecoveryContainedProcess.Start(image.Lexical,cwd,["spawn",marker],env,image.Native+"-wrong",()=>checkedAlias=true));
+        Assert.False(checkedAlias);Assert.False(File.Exists(marker)); // mismatch refused before resume
+        using(var child=RecoveryContainedProcess.Start(image.Lexical,cwd,["stop"],env,image.Native,()=>{
+            Assert.Equal(image,pinned.VerifiedLaunchImage(app));checkedAlias=true;
+        }))
+        {
+            Assert.True(checkedAlias);Assert.False(child.Exited);child.RequestStop();
+            Assert.True(child.Wait(TimeSpan.FromSeconds(30)));Assert.Equal(0,child.ExitCode);
+            Assert.True(SpinWait.SpinUntil(child.NoActiveChildren,TimeSpan.FromSeconds(5)));
+        }
+        pinned.AssertAll(rehash:true);Assert.False(File.Exists(marker));
+    }
+    [Fact]
     public void WindowsPrivateJobCloseTerminatesSurvivingDescendant()
     {
         if(!OperatingSystem.IsWindows())return;

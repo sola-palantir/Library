@@ -8,6 +8,11 @@ namespace Library.Manager;
 // KILL_ON_JOB_CLOSE is configured before CreateProcess; the exact child is
 // created suspended and assigned before it can execute. No breakaway flags,
 // shell, network listener, arbitrary inherited handles or background service.
+internal sealed class RecoveryLaunchNativeException(string operation,int nativeCode):IOException("Native recovery launch refused.")
+{
+    internal string Operation {get;}=operation;
+    internal int NativeCode {get;}=nativeCode;
+}
 internal sealed class RecoveryContainedProcess : IDisposable
 {
     readonly SafeFileHandle job,process;
@@ -16,6 +21,8 @@ internal sealed class RecoveryContainedProcess : IDisposable
     bool disposed;
     static IOException Failed(string operation)=>new("Recovery workspace process refused: "+operation+".");
     static void Require(bool ok,string message){if(!ok)throw Failed(message);}
+    static void RequireNative(bool ok,string operation)
+    {if(!ok)throw new RecoveryLaunchNativeException(operation,Marshal.GetLastPInvokeError());}
     RecoveryContainedProcess(SafeFileHandle job,SafeFileHandle process,FileStream input,int processId)
         =>(this.job,this.process,this.input,ProcessId)=(job,process,input,processId);
 
@@ -34,43 +41,45 @@ internal sealed class RecoveryContainedProcess : IDisposable
         return b.Append('\\',slashes*2).Append('"').ToString();
     }
     internal static RecoveryContainedProcess Start(string executable,string workingDirectory,
-        string[] arguments,IReadOnlyDictionary<string,string> environment)
+        string[] arguments,IReadOnlyDictionary<string,string> environment,
+        string? expectedNativeImage=null,Action? assertLaunchAlias=null)
     {
+        Require((expectedNativeImage is null)==(assertLaunchAlias is null),"paired image and alias validation required");
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Windows x64 recovery containment required.");
         var job=CreateJobObjectW(IntPtr.Zero,null);
-        if(job.IsInvalid){job.Dispose();throw Failed("private job creation");}
+        if(job.IsInvalid){int native=Marshal.GetLastPInvokeError();job.Dispose();throw new RecoveryLaunchNativeException("create-private-job",native);}
         SafeFileHandle? process=null,thread=null,reader=null,writer=null,nul=null;
         IntPtr attributes=IntPtr.Zero,handles=IntPtr.Zero,jobs=IntPtr.Zero,env=IntPtr.Zero;
         bool attributesInitialized=false,assigned=false;
         try
         {
             var limits=new ExtendedLimits{Basic=new BasicLimits{LimitFlags=0x00002000}}; // KILL_ON_JOB_CLOSE
-            Require(SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf<ExtendedLimits>()),"kill-on-close job policy");
+            RequireNative(SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf<ExtendedLimits>()),"set-private-job-policy");
             var security=new SecurityAttributes{Length=Marshal.SizeOf<SecurityAttributes>(),Inherit=1};
-            Require(CreatePipe(out reader,out writer,ref security,4096),"private stop pipe");
-            Require(SetHandleInformation(writer,1,0),"non-inheritable controller pipe end");
+            RequireNative(CreatePipe(out reader,out writer,ref security,4096),"create-stop-pipe");
+            RequireNative(SetHandleInformation(writer,1,0),"protect-controller-pipe");
             // Do not inherit a terminal handle or raw diagnostics from media
             // tools. API readiness is separately checked by the foreground Manager.
             nul=CreateFileW("NUL",0x40000000,3,ref security,3,0,IntPtr.Zero);
-            Require(!nul.IsInvalid,"bounded child output sink");
+            RequireNative(!nul.IsInvalid,"open-output-sink");
             nuint bytes=0;_=InitializeProcThreadAttributeList(IntPtr.Zero,2,0,ref bytes);
             Require(bytes>0&&bytes<=65536,"explicit inherited handle list size");
             attributes=Marshal.AllocHGlobal(checked((int)bytes));
-            Require(InitializeProcThreadAttributeList(attributes,2,0,ref bytes),"explicit inherited handle list");
+            RequireNative(InitializeProcThreadAttributeList(attributes,2,0,ref bytes),"initialize-child-attributes");
             attributesInitialized=true;
             handles=Marshal.AllocHGlobal(IntPtr.Size*2);
             Marshal.WriteIntPtr(handles,0,reader.DangerousGetHandle());
             Marshal.WriteIntPtr(handles,IntPtr.Size,nul.DangerousGetHandle());
-            Require(UpdateProcThreadAttribute(attributes,0,(UIntPtr)0x00020002,handles,(nuint)(IntPtr.Size*2),IntPtr.Zero,IntPtr.Zero),
-                "explicit child handle inheritance");
+            RequireNative(UpdateProcThreadAttribute(attributes,0,(UIntPtr)0x00020002,handles,(nuint)(IntPtr.Size*2),IntPtr.Zero,IntPtr.Zero),
+                "set-child-handle-list");
             // Assign at creation, not merely after CreateProcess returns:
             // abrupt Manager death in the suspended-create/assign window
             // must not leave even a suspended uncontained child. Windows 10+
             // job-list attribute failure refuses launch; no fallback.
             jobs=Marshal.AllocHGlobal(IntPtr.Size);
             Marshal.WriteIntPtr(jobs,job.DangerousGetHandle());
-            Require(UpdateProcThreadAttribute(attributes,0,(UIntPtr)0x0002000D,jobs,(nuint)IntPtr.Size,IntPtr.Zero,IntPtr.Zero),
-                "atomic child job assignment attribute");
+            RequireNative(UpdateProcThreadAttribute(attributes,0,(UIntPtr)0x0002000D,jobs,(nuint)IntPtr.Size,IntPtr.Zero,IntPtr.Zero),
+                "set-child-job-list");
             var startup=new StartupInfoEx{Startup=new StartupInfo{
                 Size=Marshal.SizeOf<StartupInfoEx>(),Flags=0x100,StdInput=reader.DangerousGetHandle(),
                 StdOutput=nul.DangerousGetHandle(),StdError=nul.DangerousGetHandle()},Attributes=attributes};
@@ -83,16 +92,30 @@ internal sealed class RecoveryContainedProcess : IDisposable
             env=Marshal.StringToHGlobalUni(block);
             var line=new StringBuilder(string.Join(' ',new[]{executable}.Concat(arguments).Select(Quote)));
             Require(line.Length<=32766,"bounded exact child command");
-            Require(CreateProcessW(executable,line,IntPtr.Zero,IntPtr.Zero,true,0x08080404,env,workingDirectory,ref startup,out var child),
-                "suspended exact recovery UI creation"); // NO_WINDOW | EXTENDED_STARTUPINFO | UNICODE_ENVIRONMENT | SUSPENDED
+            RequireNative(CreateProcessW(executable,line,IntPtr.Zero,IntPtr.Zero,true,0x08080404,env,workingDirectory,ref startup,out var child),
+                "create-suspended-child"); // NO_WINDOW | EXTENDED_STARTUPINFO | UNICODE_ENVIRONMENT | SUSPENDED
             process=new SafeFileHandle(child.Process,true);thread=new SafeFileHandle(child.Thread,true);
-            Require(IsProcessInJob(process,job,out bool contained)&&contained,"exact child containment confirmation");
+            RequireNative(IsProcessInJob(process,job,out bool contained),"query-child-job");
+            Require(contained,"exact child containment confirmation");
             assigned=true;
+            if(expectedNativeImage is not null)
+            {
+                // Check the actual image selected by the OS before any user
+                // code executes. A DOS alias remap must never authorize a
+                // different executable. On mismatch, the private job closes
+                // with the child still suspended; no fallback/retry.
+                var image=new StringBuilder(32768);uint length=(uint)image.Capacity;
+                RequireNative(QueryFullProcessImageNameW(process,1,image,ref length),"query-suspended-image");
+                Require(length>0&&length<image.Capacity&&image.ToString().Equals(expectedNativeImage,StringComparison.Ordinal),"suspended image differs from held native artifact");
+                assertLaunchAlias!();
+            }
             reader.Dispose();reader=null;nul.Dispose();nul=null;
             var stream=new FileStream(writer,FileAccess.Write,4096,false);writer=null;
             try
             {
-                Require(ResumeThread(thread)==1,"suspended child resume");
+                uint suspension=ResumeThread(thread);
+                RequireNative(suspension!=uint.MaxValue,"resume-suspended-child");
+                Require(suspension==1,"suspended child resume");
                 thread.Dispose();thread=null;
                 var result=new RecoveryContainedProcess(job,process,stream,checked((int)child.ProcessId));
                 process=null;return result;
@@ -203,6 +226,8 @@ internal sealed class RecoveryContainedProcess : IDisposable
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)]
     static extern bool CreateProcessW(string application,StringBuilder command,IntPtr processAttributes,IntPtr threadAttributes,
         [MarshalAs(UnmanagedType.Bool)] bool inherit,uint flags,IntPtr environment,string directory,ref StartupInfoEx startup,out ProcessInformation result);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool QueryFullProcessImageNameW(SafeFileHandle process,uint flags,StringBuilder name,ref uint size);
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(SafeFileHandle thread);
     [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(SafeFileHandle handle,uint milliseconds);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]
