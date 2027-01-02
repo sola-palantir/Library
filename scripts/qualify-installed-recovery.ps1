@@ -57,7 +57,7 @@ foreach($port in @($CatalogPort,$RestorePort,$RecoveryPort)){
  try{$listener.Start()}finally{$listener.Stop()}
 }
 New-Item -ItemType Directory -Path $EvidenceRoot | Out-Null
-$deployment=Join-Path $EvidenceRoot 'deployment';$home=Join-Path $deployment 'installation'
+$deployment=Join-Path $EvidenceRoot 'deployment';$testHome=Join-Path $deployment 'installation'
 $manager=Join-Path $CandidateBundle 'manager/Library.Manager.exe'
 $catalogUrl="http://127.0.0.1:$CatalogPort";$recoveryUrl="http://127.0.0.1:$RecoveryPort"
 $checks=[Collections.Generic.List[string]]::new();$process=$null;$stdout=$null;$stderr=$null
@@ -80,16 +80,16 @@ try{
  # uses only the new evidence child and stops only its owned test containers.
  & (Join-Path $PSScriptRoot 'qualify-deployment.ps1') -BundleA $BaselineBundle -BundleB $CandidateBundle -EvidenceRoot $deployment -Port $CatalogPort -RestorePort $RestorePort | Out-File -LiteralPath (Join-Path $EvidenceRoot 'deployment-output.log') -Encoding utf8
  Require (Test-Path -LiteralPath (Join-Path $deployment 'result.json')) 'Exact isolated upgrade/restore qualification did not complete'
- $state=State $home
+ $state=State $testHome
  Check ($state.phase -ceq 'Ready' -and $state.candidate.version -ceq $new.version -and $state.previous.version -ceq $old.version -and $state.candidate.manifestSha256 -ceq $ApprovedCandidateManifestSha256 -and $state.candidate.volume -ne $state.previous.volume) 'Ready exact new retained release; old volume preserved'
- Invoke-Manager @('start',$home)
+ Invoke-Manager @('start',$testHome)
  $ready=Invoke-RestMethod "$catalogUrl/api/deployment/readiness"
  $execution=Invoke-RestMethod "$catalogUrl/api/execution"
  Check ($ready.ready -and !$ready.production -and !$ready.pairing -and !$execution.candidateQueueEnabled -and (Invoke-RestMethod "$catalogUrl/api/settings").preferences.seedRetentionDays -eq 23) 'Normal catalog and settings retained; candidate execution disabled'
  $normalQueue=Invoke-WebRequest "$catalogUrl/api/native-candidates" -SkipHttpErrorCheck
  Check ($normalQueue.StatusCode -eq 404) 'Normal native queue remains unavailable'
- $journalBefore=Inventory (Join-Path $home 'events');$workerBefore=Inventory (Join-Path $home 'worker-state');$configurationBefore=Inventory (Join-Path $home 'configuration')
- $release=Join-Path $home ([string]$state.candidate.directory)
+ $journalBefore=Inventory (Join-Path $testHome 'events');$workerBefore=Inventory (Join-Path $testHome 'worker-state');$configurationBefore=Inventory (Join-Path $testHome 'configuration')
+ $release=Join-Path $testHome ([string]$state.candidate.directory)
  $workspace=Join-Path $release 'recovery-workspace'
  $recoveryManager=Join-Path $workspace 'manager/Library.Manager.exe'
  # Existing exact-head qualification preparer is used only for deliberately
@@ -100,12 +100,12 @@ try{
  Require ($LASTEXITCODE -eq 0) 'Generated refusal plan preparation failed'
  $prepared=$prep|ConvertFrom-Json
  Check ($prepared.inventedRefusalOnly -eq $true -and (Sha $prepared.planPath) -ceq $prepared.planSha256) 'Exact generated refusal plan points at installed apphosts'
- Invoke-Manager @('recovery-open',$home,$prepared.planPath,('e'*64),"$RecoveryPort") $true $recoveryManager
- Invoke-Manager @('recovery-open',$home,$prepared.planPath,$prepared.planSha256,"$CatalogPort") $true $recoveryManager
+ Invoke-Manager @('recovery-open',$testHome,$prepared.planPath,('e'*64),"$RecoveryPort") $true $recoveryManager
+ Invoke-Manager @('recovery-open',$testHome,$prepared.planPath,$prepared.planSha256,"$CatalogPort") $true $recoveryManager
  Check (!(Test-Path -LiteralPath (Join-Path $prepared.parent 'recovery-controller-state'))) 'Wrong digest and normal catalog port refused before claim'
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=$recoveryManager;$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
- foreach($arg in @('recovery-open',$home,[string]$prepared.planPath,[string]$prepared.planSha256,[string]$RecoveryPort)){[void]$start.ArgumentList.Add($arg)}
+ foreach($arg in @('recovery-open',$testHome,[string]$prepared.planPath,[string]$prepared.planSha256,[string]$RecoveryPort)){[void]$start.ArgumentList.Add($arg)}
  $process=[Diagnostics.Process]::Start($start);$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
  $view=$null
  for($i=0;$i -lt 240;$i++){
@@ -127,7 +127,7 @@ try{
  Check (!(Test-Path -LiteralPath (Join-Path $prepared.parent 'catalog'))) 'Dedicated Recovery host never creates ordinary catalog state'
  # The foreground Manager owns the existing maintenance lock; no real
  # update, backup or stop can proceed concurrently with native recovery.
- Invoke-Manager @('backup',$home) $true
+ Invoke-Manager @('backup',$testHome) $true
  Check ((Invoke-RestMethod "$catalogUrl/api/deployment/readiness").ready -and (Invoke-RestMethod "$catalogUrl/api/settings").preferences.seedRetentionDays -eq 23) 'Catalog remains healthy while foreground recovery lease blocks backup'
  $route="$recoveryUrl/api/native-candidates/$($view.recovery.jobId)/recover"
  $body=@{expectedRevision=$view.recovery.revision;commandSha256=$view.recovery.commandSha256;recoveryPlanSha256=$view.recovery.recoveryPlanSha256}
@@ -166,19 +166,19 @@ try{
  try{[void](Invoke-WebRequest "$recoveryUrl/api/health" -TimeoutSec 2 -SkipHttpErrorCheck)}catch{$listenerClosed=$true}
  Check $listenerClosed 'Separate recovery listener stopped'
 
- Check ((Inventory (Join-Path $home 'events')) -ceq $journalBefore -and (Inventory (Join-Path $home 'worker-state')) -ceq $workerBefore -and (Inventory (Join-Path $home 'configuration')) -ceq $configurationBefore -and (State $home).candidate.volume -ceq $state.candidate.volume) 'Normal update journal/configuration/worker state and catalog volume unchanged by recovery'
+ Check ((Inventory (Join-Path $testHome 'events')) -ceq $journalBefore -and (Inventory (Join-Path $testHome 'worker-state')) -ceq $workerBefore -and (Inventory (Join-Path $testHome 'configuration')) -ceq $configurationBefore -and (State $testHome).candidate.volume -ceq $state.candidate.volume) 'Normal update journal/configuration/worker state and catalog volume unchanged by recovery'
  Check ((Invoke-RestMethod "$catalogUrl/api/settings").preferences.seedRetentionDays -eq 23 -and (Invoke-RestMethod "$catalogUrl/api/deployment/readiness").ready) 'Normal catalog remains available after recovery shutdown'
- Invoke-Manager @('status',$home)
+ Invoke-Manager @('status',$testHome)
  $checks.Add('Ordinary Manager lease available again after clean shutdown')
- Invoke-Manager @('recovery-open',$home,$prepared.planPath,$prepared.planSha256,"$RecoveryPort") $true $recoveryManager
- Check ((Inventory (Join-Path $home 'events')) -ceq $journalBefore) 'Existing recovery controller attempt cannot be relaunched'
+ Invoke-Manager @('recovery-open',$testHome,$prepared.planPath,$prepared.planSha256,"$RecoveryPort") $true $recoveryManager
+ Check ((Inventory (Join-Path $testHome 'events')) -ceq $journalBefore) 'Existing recovery controller attempt cannot be relaunched'
  @{passed=$checks;inventedRefusalOnly=$true;baselineVersion=$old.version;candidateVersion=$new.version;commit=$new.sourceCommit;tree=$new.sourceTree;manifestSha256=$ApprovedCandidateManifestSha256;recoveryPlanSha256=$prepared.planSha256;normalCatalogUntouchedByRecovery=$true;archiveEligible=$false;realMediaTouched=$false;production=$false;deploymentEvidence=(Join-Path $deployment 'result.json')}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'installed-recovery-result.json') -Encoding utf8
 }finally{
  if($null -ne $process){if(!$process.HasExited){try{$process.StandardInput.Close()}catch{};if(!$process.WaitForExit(50000)){$process.Kill($true);[void]$process.WaitForExit(10000)}};$process.Dispose()}
  # Only the synthetic test home recorded by this runner; never use a global
  # Docker restart or stop unrelated containers. Retain volumes and evidence.
- if(Test-Path -LiteralPath (Join-Path $home 'installation.json')){
-  $id=(Get-Content -LiteralPath (Join-Path $home 'installation.json') -Raw|ConvertFrom-Json).id
+ if(Test-Path -LiteralPath (Join-Path $testHome 'installation.json')){
+  $id=(Get-Content -LiteralPath (Join-Path $testHome 'installation.json') -Raw|ConvertFrom-Json).id
   Require ($id -cmatch '^[a-f0-9]{32}$') 'Unexpected test installation identifier'
   $containers=& docker container ls --all --filter "label=com.library.install=$id" --format '{{.Names}}'
   foreach($container in $containers){if($container){& docker stop --time 30 $container|Out-Null}}
