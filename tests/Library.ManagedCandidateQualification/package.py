@@ -152,6 +152,20 @@ def main():
         shutil.copyfile(checkout / 'LICENSE', package / 'LICENSE-Library.txt')
         for script_name in ('README.md', 'qualify-managed-app.ps1', 'qualify-managed-recovery-refusal.ps1', 'qualify-installed-review-access.ps1', 'qualify-catalog-promotion.ps1'):
             shutil.copyfile(checkout / 'tests/Library.ManagedCandidateQualification' / script_name, package / script_name)
+        # Optional generated-only actual Chrome actor; copy the sole pure-JS
+        # automation dependency from this exact locked npm ci. No browser
+        # binary, user profile, credentials, or network interceptor bundled.
+        browser = package / 'browser'
+        browser.mkdir()
+        shutil.copyfile(checkout / 'tests/Library.ManagedCandidateQualification/qualify-installed-rendered.cjs',
+                        browser / 'qualify-installed-rendered.cjs')
+        core = client / 'node_modules' / 'playwright-core'
+        lock = json.loads((client / 'package-lock.json').read_text(encoding='utf-8'))
+        if json.loads((core / 'package.json').read_text(encoding='utf-8'))['version'] != lock['packages']['node_modules/playwright-core']['version']:
+            raise SystemExit('Exact locked browser actor dependency differs.')
+        if any(p.is_symlink() for p in core.rglob('*')):
+            raise SystemExit('Browser actor dependency symlinks refused.')
+        shutil.copytree(core, browser / 'node_modules' / 'playwright-core')
         shutil.copyfile(provenance, package / 'QualificationProvenance.cs')
         files = []
         for path in sorted(package.rglob('*')):

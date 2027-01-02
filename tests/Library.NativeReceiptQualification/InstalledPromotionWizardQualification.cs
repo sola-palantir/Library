@@ -45,7 +45,7 @@ internal static partial class NativeReceiptQualification
     }
 
     static async Task<JsonElement> QualifyOrdinaryPromotionFromCandidate(string manager,string scratch,string source,
-        Dictionary<string,string> sourceFiles,long copyId,JsonElement native,JsonElement beforeCatalog,string expectedReviewAccessSha,HttpClient client,CancellationToken ct,bool cancelBeforeStart=false)
+        Dictionary<string,string> sourceFiles,long copyId,JsonElement native,JsonElement beforeCatalog,string expectedReviewAccessSha,HttpClient client,CancellationToken ct,bool cancelBeforeStart=false,bool rendered=false)
     {
         if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException("Windows invented installed promotion only.");
         Require(Environment.Is64BitProcess&&
@@ -63,7 +63,9 @@ internal static partial class NativeReceiptQualification
             "Exact actual staging-review projection differs.");
         CatalogStagingReviewContract.MatchPlan(stagingReview,plan);
         string reviewPath=Path.Combine(scratch,CatalogStagingReviewContract.FileName(reviewSha));
-        WriteNew(reviewPath,ExecutionContract.Serialize(stagingReview));Require(Hash(reviewPath)==reviewSha,"Retained exact exported staging review differs.");
+        if(rendered)File.Copy(Path.Combine(scratch,"rendered-staging-review.json"),reviewPath,overwrite:false);
+        else WriteNew(reviewPath,ExecutionContract.Serialize(stagingReview));
+        Require(Hash(reviewPath)==reviewSha,"Retained exact exported staging review differs.");
         string stage=Path.Combine(parent,"invocation","receipt-worker-stage"),workerState=Path.Combine(parent,"invocation","receipt-worker-state");
         string controller=Path.Combine(parent,"controller-state"),witness=Path.Combine(parent,"admin-witness");
         var stageFiles=Files(stage);var workerFiles=Files(workerState);var controllerFiles=Files(controller);var witnessFiles=Files(witness);
@@ -113,7 +115,7 @@ internal static partial class NativeReceiptQualification
             return CatalogPromotionProvisionContract.Parse<T>(raw,maximum);
         }
         CatalogPromotionAdminReview? review=null;CatalogPromotionProvisionAuthority? authority=null;CatalogPromotionAdminReceipt? receipt=null;
-        JsonElement browserApproval=default;bool wrongDigestRefused=false,duplicateApprovalRefused=false,notRegisteredBeforeImport=false,directOrdinaryCompletionRefused=false;
+        JsonElement browserApproval=default,renderedApproval=default,renderedOutcome=default;bool wrongDigestRefused=false,duplicateApprovalRefused=false,notRegisteredBeforeImport=false,directOrdinaryCompletionRefused=false;
         Require((await Http(HttpMethod.Get,route)).Code==HttpStatusCode.NotFound,"Ordinary promotion must not be enabled before exact local provision.");
         async Task RefuseUnsupported(string destination,string evidence)
         {
@@ -167,11 +169,23 @@ internal static partial class NativeReceiptQualification
                     !view.GetRawText().Contains(review.PublisherPublicKeySpki,StringComparison.Ordinal),
                     "Actual browser projection is not exact reviewed plan or leaked local path/key.");
                 wrongDigestRefused=Http(HttpMethod.Post,route+"/approve",new{planSha256=new string('f',64),expectedRevision=0}).GetAwaiter().GetResult().Code==HttpStatusCode.Conflict;
-                var approved=Http(HttpMethod.Post,route+"/approve",new{planSha256=review.PlanSha256,expectedRevision=0}).GetAwaiter().GetResult();
-                Require(wrongDigestRefused&&approved.Code==HttpStatusCode.OK&&Text(approved.Body,"status")=="approved"&&
-                    approved.Body.GetProperty("revision").GetInt32()==1&&!approved.Body.GetProperty("approvalAllowed").GetBoolean(),
+                if(rendered)
+                {
+                    renderedApproval=RenderedBrowser(scratch,"promotion-approve",client.BaseAddress!.Port,new{copyId,
+                        planSha=review.PlanSha256,destination=review.Plan.LibraryRootId+" / "+review.Plan.Destination},ct).GetAwaiter().GetResult();
+                    Require(renderedApproval.GetProperty("approved").GetBoolean()&&renderedApproval.GetProperty("mutationCount").GetInt32()==1,
+                        "Actual rendered promotion approval refused.");
+                    browserApproval=Get(route).GetAwaiter().GetResult();
+                }
+                else
+                {
+                    var approved=Http(HttpMethod.Post,route+"/approve",new{planSha256=review.PlanSha256,expectedRevision=0}).GetAwaiter().GetResult();
+                    Require(approved.Code==HttpStatusCode.OK,"Exact separate ordinary HTTP approval refused.");
+                    browserApproval=approved.Body;
+                }
+                Require(wrongDigestRefused&&Text(browserApproval,"status")=="approved"&&
+                    browserApproval.GetProperty("revision").GetInt32()==1&&!browserApproval.GetProperty("approvalAllowed").GetBoolean(),
                     "Exact actual separate ordinary browser approval refused.");
-                browserApproval=approved.Body;
                 duplicateApprovalRefused=Http(HttpMethod.Post,route+"/approve",new{planSha256=review.PlanSha256,expectedRevision=0}).GetAwaiter().GetResult().Code==HttpStatusCode.Conflict;
                 Require(duplicateApprovalRefused&&!Directory.EnumerateFileSystemEntries(library).Any(),"Duplicate approval accepted or copy started before local consent.");
                 return !cancelBeforeStart; // Separate actual local decline; ephemeral publisher is discarded.
@@ -288,13 +302,20 @@ internal static partial class NativeReceiptQualification
                 !after.GetProperty("processingLeases").EnumerateArray().Any()&&!after.GetProperty("derivedAssets").EnumerateArray().Any(),
                 "Replay and start refusal must not mutate durable audit, reservations, or derived copies.");
             Untouched();
+            if(rendered)
+            {
+                renderedOutcome=await RenderedBrowser(scratch,"promotion-cancelled",client.BaseAddress!.Port,new{copyId,
+                    planSha=review.PlanSha256,destination=review.Plan.LibraryRootId+" / "+review.Plan.Destination},ct);
+                Require(renderedOutcome.GetProperty("cancelled").GetBoolean()&&renderedOutcome.GetProperty("mutationCount").GetInt32()==0,
+                    "Rendered cancellation disposition differs.");
+            }
             return JsonSerializer.SerializeToElement(new{
                 passed=true,syntheticOnly=true,actualOrdinaryCatalog=true,actualPromotionWizard=true,actualProtectedProvision=true,
                 longDestinationRefusedBeforeApproval=true,longEvidenceParentRefusedBeforeApproval=true,
                 projectedLongDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(longLibrary),projectedLongEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(longMetadata),
                 projectedSupportedDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(library),projectedSupportedEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(metadata),
                 actualLongestEvidencePathCharacters=Directory.EnumerateFiles(Workspace(),"*",SearchOption.AllDirectories).Max(x=>x.Length),
-                actualBrowserApprovalHttp=true,actualCancelWizard=true,actualNoStartCancellation=true,localPublicationDeclined=true,
+                actualBrowserApprovalHttp=true,renderedApproval=rendered?renderedApproval:(JsonElement?)null,renderedOutcome=rendered?renderedOutcome:(JsonElement?)null,actualCancelWizard=true,actualNoStartCancellation=true,localPublicationDeclined=true,
                 exactSourceReservationReleased=true,immutableTombstone=true,maintenanceReady=true,actualNativePublication=false,actualSignedImport=false,
                 historicalReplayIdentical=true,repeatedWizardRefused,startRefused,wrongDigestRefused,duplicateApprovalRefused,
                 sourceUnchanged=true,stageUnchanged=true,historicalWorkerUnchanged=true,controllerUnchanged=true,witnessUnchanged=true,
@@ -364,13 +385,21 @@ internal static partial class NativeReceiptQualification
         // Actual generic archive/copy guards may not create a new draft.
         Require((await Http(HttpMethod.Post,"/api/backups/preview",new{name="invented",copyIds=new[]{completed.OutputCopyId},capacityBytes=50000000000L,reserveBytes=1000000000L})).Code==HttpStatusCode.Conflict,
             "Promoted candidate became archive eligible.");
+        if(rendered)
+        {
+            renderedOutcome=await RenderedBrowser(scratch,"promotion-completed",client.BaseAddress!.Port,new{copyId,
+                planSha=review.PlanSha256,destination=review.Plan.LibraryRootId+" / "+review.Plan.Destination,
+                outputAssetId=completed.OutputAssetId,outputCopyId=completed.OutputCopyId},ct);
+            Require(renderedOutcome.GetProperty("registered").GetBoolean()&&renderedOutcome.GetProperty("mutationCount").GetInt32()==0,
+                "Rendered registration disposition differs.");
+        }
         return JsonSerializer.SerializeToElement(new{
             passed=true,syntheticOnly=true,actualOrdinaryCatalog=true,actualPromotionWizard=true,actualProtectedProvision=true,
             longDestinationRefusedBeforeApproval=true,longEvidenceParentRefusedBeforeApproval=true,
             projectedLongDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(longLibrary),projectedLongEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(longMetadata),
             projectedSupportedDestinationCharacters=CatalogPromotionPathBudget.LongestDestinationPathCharacters(library),projectedSupportedEvidenceCharacters=CatalogPromotionPathBudget.LongestEvidencePathCharacters(metadata),
             actualLongestEvidencePathCharacters=Directory.EnumerateFiles(Workspace(),"*",SearchOption.AllDirectories).Max(x=>x.Length),
-            actualBrowserApprovalHttp=true,actualNativeAdmission=true,sameReviewGeneration=true,actualNativePublication=true,actualSignedImport=true,actualDerivedAudit=true,actualPrivateAdminCompletion=true,directOrdinaryCompletionRefused,notRegisteredBeforeImport,
+            actualBrowserApprovalHttp=true,renderedApproval=rendered?renderedApproval:(JsonElement?)null,renderedOutcome=rendered?renderedOutcome:(JsonElement?)null,actualNativeAdmission=true,sameReviewGeneration=true,actualNativePublication=true,actualSignedImport=true,actualDerivedAudit=true,actualPrivateAdminCompletion=true,directOrdinaryCompletionRefused,notRegisteredBeforeImport,
             separateApprovals=interaction.Approvals,actualOperations=interaction.Operations,wrongDigestRefused,duplicateApprovalRefused,
             sourceUnchanged=true,stageUnchanged=true,historicalWorkerUnchanged=true,controllerUnchanged=true,witnessUnchanged=true,
             reviewSha256=Digest(review),authoritySha256=Digest(authority),stagingReviewSha256=reviewSha,historySha256=review.HistorySha256,

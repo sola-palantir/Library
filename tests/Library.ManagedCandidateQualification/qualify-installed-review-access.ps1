@@ -14,13 +14,16 @@
  [Parameter(Mandatory)][string]$EvidenceRoot,
  [switch]$Renew,
  [switch]$Promote,
- [switch]$CancelPromotion
+ [switch]$CancelPromotion,
+ [switch]$RenderedBrowser
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 function Require([bool]$ok,[string]$detail){if(!$ok){throw $detail}}
 function Sha([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
 Require (([int][bool]$Renew + [int][bool]$Promote + [int][bool]$CancelPromotion) -le 1) 'Choose one explicit qualification disposition'
 Require ($IsWindows -and [Environment]::Is64BitProcess) 'Windows x64 invented proof only'
+Require (!$RenderedBrowser -or ($Promote -or $CancelPromotion)) 'Rendered browser mode requires an explicit generated promotion or cancellation disposition'
+if($RenderedBrowser){Require ((& node.exe --version) -cmatch '^v24\.\d+\.\d+$' -and $LASTEXITCODE -eq 0) 'Node 24 and installed Chrome are required for the exact packaged rendered actor'}
 $Package=[IO.Path]::GetFullPath($Package);$PinnedToolArchive=[IO.Path]::GetFullPath($PinnedToolArchive);$EvidenceRoot=[IO.Path]::GetFullPath($EvidenceRoot)
 $SyntheticHome=[IO.Path]::GetFullPath($SyntheticHome)
 $deployment=Split-Path $SyntheticHome -Parent;$rehearsal=Split-Path $deployment -Parent
@@ -68,8 +71,8 @@ New-Item -ItemType Directory -Path $scratch|Out-Null
 $prep=Join-Path $Package 'prep/NativeReceiptQualification.exe'
 $qualifyArgs=@("--qualify-installed-review-access",$SyntheticHome,$ApprovedReleaseManifestSha256,$tools,$scratch,$Profile)
 if($Renew){$qualifyArgs+='renew'}
-if($Promote){$qualifyArgs+='PROMOTE'}
-if($CancelPromotion){$qualifyArgs+='CANCEL-PROMOTION'}
+if($Promote){$qualifyArgs+=if($RenderedBrowser){'PROMOTE-RENDERED'}else{'PROMOTE'}}
+if($CancelPromotion){$qualifyArgs+=if($RenderedBrowser){'CANCEL-PROMOTION-RENDERED'}else{'CANCEL-PROMOTION'}}
 $log=& $prep @qualifyArgs 2>&1
 $code=$LASTEXITCODE;$log|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'qualification.log') -Encoding utf8
 Require ($code -eq 0) 'Actual generated installed review access qualification refused'
@@ -111,6 +114,21 @@ if($Promote -or $CancelPromotion){
 }
 $result=[ordered]@{commit=$ExpectedCommit;tree=$ExpectedTree;qualificationSha256=(Sha $receipt);qualificationScratch=$scratch;actualGeneratedInstalledReview=$true;
  actualNativeScan=$true;actualOrdinaryCandidate=$true;actualOrdinaryPromotion=[bool]$Promote;actualOrdinaryPromotionCancellation=[bool]$CancelPromotion;actualPromotionRestore=[bool]($Promote -or $CancelPromotion);profile=$Profile;retainedRevokedProfile=$true;realMediaTouched=$false;production=$false;archiveEligible=$false}
+if($RenderedBrowser){
+ $p=if($Promote){$proof.nativePromotionEvidence}else{$proof.nativePromotionCancellationEvidence}
+ $terminalMode=if($Promote){'promotion-completed'}else{'promotion-cancelled'}
+ $checks=@(@('selection',$proof.renderedSelectionEvidence,2),@('start',$proof.nativeCandidateEvidence.renderedStart,1),
+  @('candidate-terminal',$proof.nativeCandidateEvidence.renderedTerminal,0),@('promotion-approve',$p.renderedApproval,1),@($terminalMode,$p.renderedOutcome,0))
+ foreach($check in $checks){
+  $record=$check[1];Require ($record.passed -and $record.mode -ceq $check[0] -and $record.mutationCount -eq $check[2] -and
+   $record.screenshotSha256 -cmatch '^[a-f0-9]{64}$' -and (Sha (Join-Path $scratch ($check[0]+'.png'))) -ceq $record.screenshotSha256) 'Exact actual rendered screenshot or mutation evidence differs'
+ }
+ Require ((Sha (Join-Path $scratch 'rendered-source-selection.json')) -ceq $proof.exactSourceSelectionSha256 -and
+  (Sha (Join-Path $scratch 'rendered-staging-review.json')) -ceq $proof.nativeCandidateEvidence.stagingReviewSha256) 'Exact rendered selection/staging downloads differ'
+ Require ($proof.nativeCandidateEvidence.renderedStart.accepted -and $p.renderedApproval.approved -and
+  (($Promote -and $p.renderedOutcome.registered) -or ($CancelPromotion -and $p.renderedOutcome.cancelled))) 'Actual rendered action or terminal state differs'
+ $result['actualRenderedBrowser']=$true
+}
 if($Renew){
  Require ($proof.PSObject.Properties.Name -contains 'renewalEvidence') 'Explicit renewal evidence missing'
  $renewed=$proof.renewalEvidence
