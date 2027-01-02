@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Library.Api;
 
-internal sealed record OrdinaryCatalogAuthorityRecord(int Version,string DataRootIdentity,
+internal sealed record OrdinaryCatalogAuthorityRecord(int Version,string DataRootIdentity,string ReviewAccessRequestSha256,
     InstalledCatalogCurrencyProvisionRequest Request,InstalledCatalogCurrencyAuthority Authority,string AuthoritySha256);
 internal sealed record OrdinaryCatalogAuthorityNonce(string Nonce,string AuthoritySha256,string ChallengeSha256);
 
@@ -131,8 +131,9 @@ internal sealed class OrdinaryCatalogAuthorityStorage(string dataRoot)
         using var jobAgain=DirectoryAt(rootAgain,jobId);Require(Stat(jobAgain).Identity==Stat(job).Identity,"per-job authority mapping changed");
     }
     internal InstalledCatalogCurrencyAuthority Create(InstalledCatalogCurrencyProvisionRequest request,
-        InstalledCatalogCurrencyInstance instance,DateTimeOffset now)
+        InstalledCatalogCurrencyInstance instance,string reviewAccessRequestSha256,DateTimeOffset now)
     {
+        Require(Hash(reviewAccessRequestSha256),"exact active installed review authorization digest required");
         InstalledCatalogCurrency.ValidateProvisionRequest(request,request.InstallationId,request.ManifestSha256,request.ContainerId,
             request.VolumeName,request.ImageId,now);InstalledCatalogCurrency.ValidateInstance(instance,request.ContainerId);
         using var data=Data();
@@ -145,7 +146,7 @@ internal sealed class OrdinaryCatalogAuthorityStorage(string dataRoot)
         string publicKey=Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         var authority=InstalledCatalogCurrency.CreateOrdinaryAuthority(request,instance,publicKey,now);
         string digest=InstalledCatalogCurrency.Digest(authority);
-        var record=new OrdinaryCatalogAuthorityRecord(1,Stat(data).Identity,request,authority,digest);
+        var record=new OrdinaryCatalogAuthorityRecord(2,Stat(data).Identity,reviewAccessRequestSha256,request,authority,digest);
         byte[] secret=key.ExportPkcs8PrivateKey();
         try{WriteNew(job,"private.pkcs8",secret);}
         finally{CryptographicOperations.ZeroMemory(secret);}
@@ -175,10 +176,11 @@ internal sealed class OrdinaryCatalogAuthorityStorage(string dataRoot)
             SafeFileHandle nonces,SafeFileHandle locked,byte[] recordBytes,OrdinaryCatalogAuthorityRecord record,ECDsa key,string reservedChallengeSha)
         {this.owner=owner;this.data=data;this.root=root;this.job=job;this.nonces=nonces;this.locked=locked;this.recordBytes=recordBytes;Record=record;this.key=key;this.reservedChallengeSha=reservedChallengeSha;}
         internal InstalledCatalogCurrencySignedProof Sign(InstalledCatalogCurrencyChallenge request,
-            CatalogCandidateSelectionPreview current,InstalledCatalogCurrencyInstance instance,DateTimeOffset now)
+            CatalogCandidateSelectionPreview current,InstalledCatalogCurrencyInstance instance,string activeReviewAccessRequestSha256,DateTimeOffset now)
         {
-            Require(Interlocked.Exchange(ref signed,1)==0&&InstalledCatalogCurrency.Digest(request)==reservedChallengeSha,
-                "reserved ordinary challenge signing is one-use and exact");
+            Require(Interlocked.Exchange(ref signed,1)==0&&InstalledCatalogCurrency.Digest(request)==reservedChallengeSha&&
+                Hash(activeReviewAccessRequestSha256)&&activeReviewAccessRequestSha256==Record.ReviewAccessRequestSha256,
+                "reserved ordinary challenge signing is one-use and exact to current review authorization");
             InstalledCatalogCurrency.ValidateInstance(instance,Record.Request.ContainerId);
             Require(instance.CatalogInstanceId==Record.Authority.CatalogInstanceId,"ordinary catalog process restarted");
             owner.AssertIdentity(data,root,job,Record.Request.JobId);
@@ -191,8 +193,10 @@ internal sealed class OrdinaryCatalogAuthorityStorage(string dataRoot)
         public void Dispose(){key.Dispose();locked.Dispose();nonces.Dispose();job.Dispose();root.Dispose();data.Dispose();}
     }
 
-    internal ReservedChallenge? Reserve(InstalledCatalogCurrencyChallenge challenge,InstalledCatalogCurrencyInstance instance,DateTimeOffset now)
+    internal ReservedChallenge? Reserve(InstalledCatalogCurrencyChallenge challenge,InstalledCatalogCurrencyInstance instance,
+        string activeReviewAccessRequestSha256,DateTimeOffset now)
     {
+        Require(Hash(activeReviewAccessRequestSha256),"exact active installed review authorization required");
         Require(challenge is not null&&Id(challenge.JobId)&&Hash(challenge.AuthoritySha256)&&Hash(challenge.Nonce),"exact per-job authority challenge required");
         SafeFileHandle? data=null,root=null,job=null,nonces=null,locked=null;ECDsa? key=null;
         bool handed=false;
@@ -208,7 +212,8 @@ internal sealed class OrdinaryCatalogAuthorityStorage(string dataRoot)
             byte[] bytes=Read(job,"authority.json",MaximumRecordBytes);var record=Parse<OrdinaryCatalogAuthorityRecord>(bytes);
             var provision=record.Request;var authority=record.Authority;
             Require(provision is not null&&authority is not null,"ordinary authority record is incomplete");
-            Require(record.Version==1&&record.DataRootIdentity==Stat(data).Identity&&provision.JobId==challenge.JobId&&
+            Require(record.Version==2&&record.DataRootIdentity==Stat(data).Identity&&Hash(record.ReviewAccessRequestSha256)&&
+                record.ReviewAccessRequestSha256==activeReviewAccessRequestSha256&&provision.JobId==challenge.JobId&&
                 authority.Scope==InstalledCatalogCurrency.OrdinaryScope&&authority.JobId==challenge.JobId&&
                 authority.CatalogInstanceId==instance.CatalogInstanceId&&record.AuthoritySha256==challenge.AuthoritySha256&&
                 provision.SelectionJson==challenge.SelectionJson,"exact ordinary authority, catalog process, data and selection differ");

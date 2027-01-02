@@ -15,9 +15,17 @@ public sealed record InstalledReviewAccessProvisionRequest(int Version,string Sc
 public sealed record InstalledReviewAccessProvisionReceipt(int Version,string Scope,string InstallationId,
     string ContainerId,string ProfileSha256,string RequestSha256,string AccessId,DateTimeOffset ExpiresUtc);
 
+public sealed record InstalledReviewAccessRenewalRequest(int Version,string Scope,InstalledReviewAccessProvisionRequest Request,
+    string PreviousAccessId,string PreviousRequestSha256,int Generation);
+public sealed record InstalledReviewAccessRenewalReceipt(int Version,string Scope,string PreviousAccessId,string PreviousRequestSha256,
+    int Generation,string RenewalSha256,InstalledReviewAccessProvisionReceipt ProfileReceipt);
+
 public static class InstalledReviewAccess
 {
     public const string Scope="installed-read-only-review-access-v1";
+    public const string RenewalScope="installed-read-only-review-renewal-v1";
+    public const int MaximumGeneration=64;
+    public const int MaximumRenewalBytes=10240;
     public const int MaximumRequestBytes=8192;
     public const int MaximumReceiptBytes=4096;
     static readonly UTF8Encoding Utf8=new(false,true);
@@ -72,6 +80,48 @@ public static class InstalledReviewAccess
             ??throw new InvalidDataException("Missing installed review access receipt.");
         Require(bytes.AsSpan().SequenceEqual(Utf8.GetBytes(ExecutionContract.Serialize(value)))&&value==Receipt(request,approvedRequestSha256),
             "exact independently approved profile receipt differs");
+        return value;
+    }
+
+    // The prior profile is independently read from the protected local
+    // receipt or durable installation lineage, never inferred from the new
+    // request. RootId is derived, case-folded; it is not enough by itself.
+    public static void ValidateRenewalSource(ReviewConnectionProfile previous,ReviewConnectionProfile next)
+    {
+        Require(previous is not null&&next is not null,"exact prior and renewed profiles required");
+        previous.Validate();next.Validate();
+        Require(string.Equals(previous.Folder,next.Folder,StringComparison.Ordinal)&&previous.RootId==next.RootId,
+            "renewal is restricted to the exact prior canonical folder and RootId");
+    }
+    public static void ValidateRenewal(InstalledReviewAccessRenewalRequest renewal,string installationId,string manifestSha,
+        string containerId,string volumeName,string imageId,int catalogPort,string approvedRenewalSha256,DateTimeOffset now,bool requireActive=true)
+    {
+        Require(renewal is not null&&renewal.Version==1&&renewal.Scope==RenewalScope&&renewal.Request is not null&&
+            Id(renewal.PreviousAccessId)&&Sha(renewal.PreviousRequestSha256)&&renewal.Generation is >=1 and <=MaximumGeneration&&
+            Sha(approvedRenewalSha256)&&Digest(renewal)==approvedRenewalSha256&&
+            Utf8.GetByteCount(ExecutionContract.Serialize(renewal))<=MaximumRenewalBytes&&renewal.PreviousAccessId!=renewal.Request.Profile?.AccessId,
+            "exact independently approved bounded renewal required");
+        ValidateRequest(renewal.Request,installationId,manifestSha,containerId,volumeName,imageId,catalogPort,
+            Digest(renewal.Request),now,requireActive);
+    }
+    public static InstalledReviewAccessRenewalRequest ReadRenewalRequest(byte[] bytes)
+    {
+        Require(bytes is {Length:>0 and <=MaximumRenewalBytes},"bounded exact private renewal request required");
+        var value=JsonSerializer.Deserialize<InstalledReviewAccessRenewalRequest>(bytes,Strict)
+            ??throw new InvalidDataException("Missing installed renewal request.");
+        Require(bytes.AsSpan().SequenceEqual(Utf8.GetBytes(ExecutionContract.Serialize(value))),"canonical private renewal request required");
+        return value;
+    }
+    public static InstalledReviewAccessRenewalReceipt RenewalReceipt(InstalledReviewAccessRenewalRequest request,string approvedRenewalSha256)
+        =>new(1,RenewalScope,request.PreviousAccessId,request.PreviousRequestSha256,request.Generation,approvedRenewalSha256,
+            Receipt(request.Request,Digest(request.Request)));
+    public static InstalledReviewAccessRenewalReceipt ReadRenewalReceipt(byte[] bytes,InstalledReviewAccessRenewalRequest request,string approvedRenewalSha256)
+    {
+        Require(bytes is {Length:>0 and <=MaximumReceiptBytes},"bounded exact renewal receipt required");
+        var value=JsonSerializer.Deserialize<InstalledReviewAccessRenewalReceipt>(bytes,Strict)
+            ??throw new InvalidDataException("Missing installed renewal receipt.");
+        Require(bytes.AsSpan().SequenceEqual(Utf8.GetBytes(ExecutionContract.Serialize(value)))&&value==RenewalReceipt(request,approvedRenewalSha256),
+            "exact independently approved renewal receipt differs");
         return value;
     }
 }

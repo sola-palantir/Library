@@ -26,6 +26,20 @@ internal static partial class NativeReceiptQualification
         sealed class ProgressOnly:ICandidateWizardProgress
         {public bool Cancelled=>false;public void Line(string text){}public void Dispose(){}}
     }
+    sealed class InventedRenewalInteraction(string previous,string source,string tools,string credentialParent):IReviewAccessWizardInteraction
+    {
+        readonly Queue<string> folders=new([previous,source,tools,credentialParent]);
+        internal int Approvals {get;private set;}
+        public bool Confirm(string message)
+        {
+            if(++Approvals>3)throw new IOException("Unexpected generated renewal consent.");
+            return message.Contains(Approvals switch{1=>"previously provisioned read-only",2=>"encrypted authorization",_=>"Exact renewal request SHA-256"},StringComparison.Ordinal);
+        }
+        public string? Folder(string message)=>folders.Dequeue();
+        public ICandidateWizardProgress Progress(string operation,string details)=>new ProgressOnly();
+        sealed class ProgressOnly:ICandidateWizardProgress
+        {public bool Cancelled=>false;public void Line(string text){}public void Dispose(){}}
+    }
     sealed class InventedCandidateInteraction(string selection,string source,string tools,string staging):ICandidateWizardInteraction
     {
         readonly Queue<string> folders=new([source,tools,staging]);
@@ -59,7 +73,7 @@ internal static partial class NativeReceiptQualification
     static async Task RequireStableGeneratedCatalogClock(string containerId,string scratch,string phase,CancellationToken ct)
     {
         Require(containerId.Length==64&&containerId.All(c=>"0123456789abcdef".Contains(c))&&
-            phase is "before-grant" or "before-candidate" or "before-claim","Exact generated clock diagnostic scope required.");
+            phase is "before-grant" or "before-candidate" or "before-claim" or "before-renewal-grant" or "before-renewal-candidate","Exact generated clock diagnostic scope required.");
         var start=new ProcessStartInfo("docker"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true};
         foreach(string arg in new[]{"exec","-i",containerId,"/bin/sh","-c","printf 'READY\n'; while IFS= read -r line; do date -u +%s%N; done"})
@@ -139,7 +153,8 @@ internal static partial class NativeReceiptQualification
     static async Task<int> QualifyInstalledReviewAccess(string[] args)
     {
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Windows x64 invented installed qualification only.");
-        Require(args.Length==6&&args[5] is "CPU" or "GPU","Usage: --qualify-installed-review-access <invented installation> <manifest SHA> <tools root> <fresh named scratch> CPU|GPU");
+        Require((args.Length is 6 or 7)&&(args[5] is "CPU" or "GPU")&&(args.Length==6||args[6]=="renew"),"Usage: --qualify-installed-review-access <invented installation> <manifest SHA> <tools root> <fresh named scratch> CPU|GPU [renew]");
+        bool renew=args.Length==7;
         string home=Absolute(args[1]),approvedManifest=args[2],tools=Absolute(args[3]),scratch=Absolute(args[4]);
         string candidateProfile=args[5]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu;
         Require(home==args[1]&&tools==args[3]&&scratch==args[4]&&ReviewNamed(scratch,"library-installed-review-access-ci-"),"Exact named generated scratch required.");
@@ -154,7 +169,7 @@ internal static partial class NativeReceiptQualification
         Require(!Directory.EnumerateFileSystemEntries(scratch).Any()&&!Overlaps(PhysicalDirectory(scratch),PhysicalDirectory(home))&&
             !Overlaps(PhysicalDirectory(scratch),PhysicalDirectory(tools))&&!Overlaps(PhysicalDirectory(home),PhysicalDirectory(tools)),
             "Generated scratch, installed rehearsal, verified tools must be disjoint.");
-        using var timer=new CancellationTokenSource(TimeSpan.FromMinutes(15));var ct=timer.Token;
+        using var timer=new CancellationTokenSource(TimeSpan.FromMinutes(renew?25:15));var ct=timer.Token;
         string inputParent=Directory.CreateDirectory(Path.Combine(scratch,"library-candidate-full-title-synthetic-source-"+Id())).FullName;
         string credentialParent=Directory.CreateDirectory(Path.Combine(scratch,"credentials")).FullName;
         string proofEvidence=AvcReviewedPpsProofHarness.RunCatalogFixture(inputParent,tools);
@@ -257,7 +272,8 @@ internal static partial class NativeReceiptQualification
         using var worker=Process.Start(childStart)??throw new IOException("Actual retained read-only Companion unavailable.");
         var workerOut=ReviewBounded(worker.StandardOutput.BaseStream,16384,ct);
         var workerErr=ReviewBounded(worker.StandardError.BaseStream,16384,ct);
-        string scanSha;long copyId;JsonElement nativeCandidateEvidence=default;
+        string scanSha,selectedJson;long copyId;JsonElement nativeCandidateEvidence=default;
+        (ManagedCandidateAppPlan Plan,InstalledCatalogCurrencyAuthority Authority,string Sha)? oldAuthority=null;
         try
         {
             await Task.Delay(1500,ct);Require(!worker.HasExited,"Actual DPAPI worker could not wait before explicit Connect.");
@@ -302,7 +318,7 @@ internal static partial class NativeReceiptQualification
             Require(selected.GetProperty("selection").GetProperty("eligibility").GetString()==CatalogCandidateSelectionContract.ProofRequired&&
                 !selected.GetProperty("selection").GetProperty("executable").GetBoolean(),"Actual generated source selection is not advisory proof-required only.");
             scanSha=selected.GetProperty("selectionSha256").GetString()!;
-            string selectedJson=selected.GetProperty("selectionJson").GetString()!;
+            selectedJson=selected.GetProperty("selectionJson").GetString()!;
             Require(DerivedMedia.Digest(selectedJson)==scanSha,"Canonical exported source selection bytes differ.");
             string selectionPath=Path.Combine(scratch,"ordinary-catalog-selection.json");
             WriteNew(selectionPath,selectedJson);
@@ -314,6 +330,15 @@ internal static partial class NativeReceiptQualification
             Require((await Get("/api/catalog")).GetRawText()==beforeCandidate.GetRawText(),
                 "Candidate staging must not register/import or change the ordinary source catalog.");
             _=await Post("/api/media/candidate-selection/verify",new CatalogCandidateSelectionVerifyRequest(selectedJson,scanSha));
+            if(renew)
+            {
+                oldAuthority=ReadGeneratedAuthority(home,installation,release,owned,nativeCandidateEvidence.GetProperty("planPath").GetString()!,
+                    nativeCandidateEvidence.GetProperty("planSha256").GetString()!,nativeCandidateEvidence.GetProperty("catalogAuthoritySha256").GetString()!,
+                    scanSha);
+                // Establish a real positive immediately before terminal
+                // revocation; the later refusal must not be due to expiry.
+                await InstalledCatalogCurrency.VerifyAsync(installation.Port,oldAuthority.Value.Authority,oldAuthority.Value.Sha,Utf8.GetBytes(selectedJson),ct);
+            }
             _=await Post("/api/review-connection/disconnect",new{});
             Require(!(await Get("/api/review-scan")).GetProperty("connected").GetBoolean(),"Disconnect failed.");
             _=await Post("/api/review-connection/connect",new{folder=source});await WaitConnected();
@@ -330,16 +355,228 @@ internal static partial class NativeReceiptQualification
             _=await workerOut;_=await workerErr;
         }
         finally{if(!worker.HasExited){worker.Kill(entireProcessTree:true);worker.WaitForExit(5000);}}
+        JsonElement renewalEvidence=default;
+        if(renew)
+        {
+            Require(oldAuthority is not null,"Exact old ordinary authority evidence unavailable.");
+            renewalEvidence=await QualifyReviewRenewal(manager,companion,home,tools,source,scratch,credential,profile,receipt,
+                installation,release,owned,oldAuthority.Value,selectedJson,scanSha,copyId,candidateProfile,proof,sourceFiles,nativeCandidateEvidence,
+                Request,Get,Post,ct);
+        }
         Require(Same(sourceFiles,Files(source))&&(await Get("/api/settings")).GetRawText()==settings&&
             DockerReviewAccessProvisioner.Inspect(installation,release)==owned,"Generated original source/settings/current owned container changed.");
-        WriteNew(Path.Combine(scratch,"installed-review-access-evidence.json"),ExecutionContract.Serialize(new{
+        var report=ExecutionContract.Serialize(new{
             passed=true,syntheticOnly=true,sourceCommit=QualificationProvenance.Commit,tree=QualificationProvenance.Tree,
             manifestSha256=approvedManifest,profileSha256=receipt.ProfileSha256,requestSha256=receipt.RequestSha256,
             wrongApprovalRefused=true,wrongBindingRefused=true,expiredProvisionRefused=true,replayRefused=true,
             actualNativeWizard=true,actualOrdinaryDockerAdmin=true,actualDpapiWorker=true,actualReadOnlyScan=true,
             exactSourceSelectionSha256=scanSha,copyId,nativeCandidateEvidence,actualOrdinaryCandidate=true,disconnectReconnect=true,revocationRefusedReconnect=true,
-            originalSourceUnchanged=true,production=false,archiveEligible=false,executable=false}));
+            originalSourceUnchanged=true,production=false,archiveEligible=false,executable=false});
+        // Keep the existing no-switch evidence shape byte-for-byte. Only
+        // the optional renewal mode adds its independent nested evidence.
+        if(renew)
+        {
+            var node=System.Text.Json.Nodes.JsonNode.Parse(report)!.AsObject();
+            node["renewalEvidence"]=System.Text.Json.Nodes.JsonNode.Parse(renewalEvidence.GetRawText());
+            report=node.ToJsonString(ExecutionContract.Json);
+        }
+        WriteNew(Path.Combine(scratch,"installed-review-access-evidence.json"),report);
         Console.WriteLine("PASS actual invented installed read-only access: "+scratch);return 0;
+    }
+
+    static (ManagedCandidateAppPlan Plan,InstalledCatalogCurrencyAuthority Authority,string Sha) ReadGeneratedAuthority(
+        string home,Installation installation,Release release,VerifiedOwnedCatalogContainer owned,string planPath,string planSha,string authoritySha,string selectionSha)
+    {
+        var plan=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
+        Require(plan.CatalogSelectionSha256==selectionSha,"Generated authority plan selection differs.");
+        string path=Path.Combine(home,"configuration",InstalledCatalogCurrency.AuthorityFileName(plan.Command.JobId,true));
+        using var file=ManagedCandidateAppPlanContract.OpenVerifiedFile(path,authoritySha);
+        Require(file.Length is >0 and <=InstalledCatalogCurrency.MaximumAuthorityBytes,"Bounded exact generated ordinary authority required.");
+        byte[] bytes=new byte[checked((int)file.Length)];file.ReadExactly(bytes);
+        var authority=InstalledCatalogCurrency.Read(bytes,authoritySha,installation.Id,release.ManifestSha256,planSha,selectionSha,DateTimeOffset.UtcNow);
+        Require(authority.Scope==InstalledCatalogCurrency.OrdinaryScope&&authority.ContainerId==owned.Id&&authority.ImageId==owned.ImageId&&
+            authority.VolumeName==owned.VolumeName&&authority.JobId==plan.Command.JobId,"Exact current generated ordinary authority differs.");
+        return(plan,authority,authoritySha);
+    }
+
+    static async Task<JsonElement> QualifyReviewRenewal(string manager,string companion,string home,string tools,string source,string scratch,
+        string oldCredential,ReviewConnectionProfile previousProfile,InstalledReviewAccessProvisionReceipt previousReceipt,
+        Installation installation,Release release,VerifiedOwnedCatalogContainer owned,
+        (ManagedCandidateAppPlan Plan,InstalledCatalogCurrencyAuthority Authority,string Sha) oldAuthority,
+        string oldSelectionJson,string oldSelectionSha,long copyId,string profile,AvcReviewedPpsSourceProof independentProof,
+        Dictionary<string,string> sourceFiles,JsonElement originalTerminal,
+        Func<HttpMethod,string,object?,string?,Task<(HttpStatusCode Code,JsonElement Body)>> request,
+        Func<string,Task<JsonElement>> get,Func<string,object,Task<JsonElement>> post,CancellationToken ct)
+    {
+        if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException("Generated Windows only renewal.");
+        Require((await get("/api/review-scan")).GetProperty("connection").GetProperty("state").GetString()=="revoked",
+            "Prior generated generation must be actually durably revoked.");
+        var oldFiles=Files(oldCredential);
+        Require(oldFiles.Count==4&&oldFiles.ContainsKey("review-access-provision.json"),"Exact retained previous generated credential files required.");
+        string newParent=Directory.CreateDirectory(Path.Combine(scratch,"renewed-credentials")).FullName;
+        string newCredential;ReviewConnectionProfile newProfile;InstalledReviewAccessRenewalReceipt newReceipt;
+        using(var pinned=new RecoveryPinnedNamespace())
+        {
+            var interaction=new InventedRenewalInteraction(oldCredential,source,tools,newParent);
+            using var prepared=InstalledReviewAccessRenewalWizard.Prepare(manager,pinned,interaction)
+                ??throw new IOException("Actual generated renewal wizard refused.");
+            Require(interaction.Approvals==3&&prepared.Installation==installation&&prepared.Release==release&&prepared.Owned==owned,
+                "Exact renewed local approvals/current installed context differs.");
+            newCredential=prepared.Credential.Lexical;newProfile=prepared.Profile;
+            var bytes=File.ReadAllBytes(Path.Combine(newCredential,"review-access-provision.json"));
+            var newRequest=DockerReviewAccessProvisioner.Request(installation,release,owned,newProfile);
+            var expected=new InstalledReviewAccessRenewalRequest(1,InstalledReviewAccess.RenewalScope,newRequest,
+                previousProfile.AccessId,previousReceipt.RequestSha256,1);
+            newReceipt=InstalledReviewAccess.ReadRenewalReceipt(bytes,expected,InstalledReviewAccess.Digest(expected));
+            Require(newReceipt.ProfileReceipt==prepared.Receipt&&newProfile.Folder==source&&newProfile.ApiOrigin==previousProfile.ApiOrigin&&
+                newProfile.AccessId!=previousProfile.AccessId&&newProfile.TokenSha256!=previousProfile.TokenSha256&&
+                !Overlaps(PhysicalDirectory(newCredential),PhysicalDirectory(oldCredential)),
+                "Fresh actual generated same-folder renewal must use distinct credentials and exact linked receipt.");
+        }
+        Require(Same(oldFiles,Files(oldCredential)),"Previous local credential changed during renewal.");
+        var newFiles=Files(newCredential);Require(newFiles.Count==4,"Exact renewed local credential inventory required.");
+        var renewed=await get("/api/review-scan");
+        Require(renewed.GetProperty("connection").GetProperty("configured").GetBoolean()&&
+            renewed.GetProperty("connection").GetProperty("canConnect").GetBoolean()&&!renewed.GetProperty("connected").GetBoolean(),
+            "Renewed profile must not auto-connect.");
+
+        Process StartWorker(string credential)
+        {
+            var start=new ProcessStartInfo(companion){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            start.ArgumentList.Add("review-connect");start.ArgumentList.Add(credential);
+            return Process.Start(start)??throw new IOException("Exact retained generated Companion unavailable.");
+        }
+        // Old credential still contains the old DPAPI token. Exercise the
+        // real retained Companion and require actual bearer HTTP 401;
+        // no token material is read or displayed by this harness.
+        using(var oldWorker=StartWorker(oldCredential))
+        {
+            var stdout=ReviewBounded(oldWorker.StandardOutput.BaseStream,16384,ct);
+            var stderr=ReviewBounded(oldWorker.StandardError.BaseStream,16384,ct);
+            try
+            {
+                using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(20));await oldWorker.WaitForExitAsync(stop.Token);
+                Require(oldWorker.ExitCode!=0&&Utf8.GetString(await stderr).Contains("Read-only connection refused (401)",StringComparison.Ordinal),
+                    "Old generated DPAPI worker did not receive actual bearer refusal after renewal.");
+                _=await stdout;
+            }
+            finally{if(!oldWorker.HasExited){oldWorker.Kill(entireProcessTree:true);oldWorker.WaitForExit(5000);}}
+        }
+
+        using var worker=StartWorker(newCredential);
+        var workerOut=ReviewBounded(worker.StandardOutput.BaseStream,16384,ct);
+        var workerErr=ReviewBounded(worker.StandardError.BaseStream,16384,ct);
+        string newSelectionSha,newAuthoritySha,freshProofSha,newPlanSha,oldChallengeSha,freshChallengeSha;
+        try
+        {
+            await Task.Delay(1500,ct);Require(!worker.HasExited,"Renewed DPAPI worker must wait for explicit Connect.");
+            await RequireStableGeneratedCatalogClock(owned.Id,scratch,"before-renewal-grant",ct);
+            _=await post("/api/review-connection/connect",new{folder=source});
+            var wait=Stopwatch.StartNew();bool connected=false;
+            while(wait.Elapsed<TimeSpan.FromSeconds(20))
+            {
+                Require(!worker.HasExited,"Renewed actual read-only worker exited before Connect.");
+                if((await get("/api/review-scan")).GetProperty("connected").GetBoolean()){connected=true;break;}
+                await Task.Delay(250,ct);
+            }
+            Require(connected,"Renewed actual worker did not explicitly connect.");
+            // BEFORE rescan, the same-folder catalog selection is deliberately
+            // still byte-current. Thus the actual old signed authority
+            // conflict cannot be attributed merely to a stale scan/selection
+            // or changed catalog process.
+            var plain=await post("/api/media/candidate-selection/verify",new CatalogCandidateSelectionVerifyRequest(oldSelectionJson,oldSelectionSha));
+            Require(plain.GetProperty("selectionSha256").GetString()==oldSelectionSha&&plain.GetProperty("selectionJson").GetString()==oldSelectionJson,
+                "Same-folder old unsigned selection must still be exact before new scan.");
+            var instance=(await get(InstalledCatalogCurrency.InstancePath)).Deserialize<InstalledCatalogCurrencyInstance>(ExecutionContract.Json)!;
+            Require(instance.CatalogInstanceId==oldAuthority.Authority.CatalogInstanceId&&DateTimeOffset.UtcNow.AddSeconds(30)<oldAuthority.Authority.ExpiresUtc,
+                "Old generated authority must be unexpired in the same ordinary process for generation test.");
+            var oldChallenge=InstalledCatalogCurrency.Challenge(oldAuthority.Authority,oldAuthority.Sha,Utf8.GetBytes(oldSelectionJson),DateTimeOffset.UtcNow);
+            oldChallengeSha=InstalledCatalogCurrency.Digest(oldChallenge);
+            var oldDenied=await request(HttpMethod.Post,InstalledCatalogCurrency.Path,oldChallenge,null);
+            Require(oldDenied.Code==HttpStatusCode.Conflict&&oldDenied.Body.GetProperty("category").GetString()=="ordinary-authority-refused",
+                "Previously valid old ordinary signed authority was not refused after same-folder generation renewal.");
+            Require(DateTimeOffset.UtcNow<oldAuthority.Authority.ExpiresUtc&&(await get(InstalledCatalogCurrency.InstancePath))
+                .GetProperty("catalogInstanceId").GetString()==instance.CatalogInstanceId,"Old denial raced an expiry or process restart.");
+
+            var queued=await post("/api/review-scan",new{folder=source});string scanId=queued.GetProperty("id").GetString()!;
+            var until=Stopwatch.StartNew();bool complete=false;
+            while(until.Elapsed<TimeSpan.FromMinutes(3))
+            {
+                Require(!worker.HasExited,"Renewed actual DPAPI scanner exited.");
+                var row=(await get("/api/review-scan/jobs")).EnumerateArray().Single(x=>x.GetProperty("id").GetString()==scanId);
+                string status=row.GetProperty("status").GetString()!;
+                if(status=="completed"){complete=true;break;}
+                Require(status is "queued" or "running","Renewed actual native scan refused.");await Task.Delay(250,ct);
+            }
+            Require(complete,"Renewed actual native scan did not complete.");
+            var catalog=await get("/api/catalog");Require(catalog.GetProperty("total").GetInt32()==1,"Renewed same-folder scan must retain exactly one source.");
+            var item=catalog.GetProperty("items")[0];var copy=item.GetProperty("copy");
+            Require(copy.GetProperty("id").GetInt64()==copyId&&copy.GetProperty("relativePath").GetString()=="invented.mkv"&&
+                copy.GetProperty("state").GetString()=="observed"&&copy.GetProperty("sha256").ValueKind==JsonValueKind.Null,
+                "Renewed generated source catalog identity differs.");
+            var inspected=await get($"/api/review-scan/copies/{copyId}");
+            var observed=inspected.GetProperty("evidence").GetProperty("observation").Deserialize<CatalogCandidateObservation>(ExecutionContract.Json)!;
+            Require(observed.ToFileObservation()==independentProof.Core.Source.Observation,"Renewed actual native observation differs from original.");
+            var selected=await post("/api/media/candidate-selection",new CatalogCandidateSelectionRequest(copyId,item.GetProperty("asset").GetProperty("id").GetInt64(),
+                profile,["eng"],[new(1,"eng","main"),new(2,"eng","subtitle")],true,scanId));
+            newSelectionSha=selected.GetProperty("selectionSha256").GetString()!;
+            string selectedJson=selected.GetProperty("selectionJson").GetString()!;
+            Require(newSelectionSha!=oldSelectionSha&&DerivedMedia.Digest(selectedJson)==newSelectionSha&&
+                selected.GetProperty("selection").GetProperty("eligibility").GetString()==CatalogCandidateSelectionContract.ProofRequired&&
+                !selected.GetProperty("selection").GetProperty("executable").GetBoolean(),"Fresh exact renewed selection must be advisory proof-required.");
+            string selectionPath=Path.Combine(scratch,"ordinary-renewed-catalog-selection.json");WriteNew(selectionPath,selectedJson);
+            string stageParent=Directory.CreateDirectory(Path.Combine(scratch,"renewed-candidate-staging")).FullName;
+            var ui=new InventedCandidateInteraction(selectionPath,source,tools,stageParent);
+            await RequireStableGeneratedCatalogClock(owned.Id,scratch,"before-renewal-candidate",ct);
+            var candidate=InstalledCandidateWizard.Prepare(manager,ui)??throw new IOException("Actual renewed candidate proof/authority preparation refused.");
+            Require(ui.Approvals==3&&candidate.Home==home,"Exact fresh renewed candidate approvals differ.");
+            newPlanSha=candidate.PlanSha;newAuthoritySha=candidate.AuthoritySha;
+            var fresh=ReadGeneratedAuthority(home,installation,release,owned,candidate.PlanPath,candidate.PlanSha,candidate.AuthoritySha,newSelectionSha);
+            Require(fresh.Plan.Command.JobId!=oldAuthority.Plan.Command.JobId&&fresh.Plan.Command.Profile==profile&&
+                fresh.Plan.Command.SourceReview.Review.Source.Sha256==independentProof.Core.Source.Sha256&&
+                fresh.Plan.Command.SourceReview.Review.Source.Observation==independentProof.Core.Source.Observation&&
+                fresh.Authority.CatalogInstanceId==oldAuthority.Authority.CatalogInstanceId&&fresh.Authority.GenerationId!=oldAuthority.Authority.GenerationId&&
+                fresh.Sha!=oldAuthority.Sha,"Fresh actual renewed per-job authority or read-only proof differs.");
+            var challenge=InstalledCatalogCurrency.Challenge(fresh.Authority,fresh.Sha,Utf8.GetBytes(selectedJson),DateTimeOffset.UtcNow);
+            var signed=await request(HttpMethod.Post,InstalledCatalogCurrency.Path,challenge,null);
+            Require(signed.Code==HttpStatusCode.OK,"Actual fresh renewed signed authority refused.");
+            var proof=signed.Body.Deserialize<InstalledCatalogCurrencySignedProof>(ExecutionContract.Json)!;
+            InstalledCatalogCurrency.Verify(fresh.Authority,fresh.Sha,challenge,proof,DateTimeOffset.UtcNow);
+            freshProofSha=InstalledCatalogCurrency.Digest(proof);
+            freshChallengeSha=InstalledCatalogCurrency.Digest(challenge);
+            string challengePath=Path.Combine(scratch,"renewed-candidate-signed-challenge.json"),proofPath=Path.Combine(scratch,"renewed-candidate-signed-proof.json");
+            WriteNew(challengePath,ExecutionContract.Serialize(challenge));WriteNew(proofPath,ExecutionContract.Serialize(proof));
+            Require(Hash(challengePath)==freshChallengeSha&&Hash(proofPath)==freshProofSha,"Retained actual generated challenge/proof bytes differ.");
+            string parent=Path.GetDirectoryName(candidate.PlanPath)!;
+            Require(!Directory.EnumerateFileSystemEntries(Path.Combine(parent,"invocation","receipt-worker-stage")).Any()&&
+                !Directory.EnumerateFileSystemEntries(Path.Combine(parent,"invocation","receipt-worker-state")).Any()&&
+                !Directory.Exists(Path.Combine(parent,"controller-state")),"No second candidate queue or encode may start.");
+            _=await post("/api/review-connection/revoke",new{});
+            Require((await get("/api/review-scan")).GetProperty("connection").GetProperty("state").GetString()=="revoked",
+                "Renewed generated access was not durably revoked at end.");
+            using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(20));await worker.WaitForExitAsync(stop.Token);
+            Require(worker.ExitCode!=0&&Utf8.GetString(await workerErr).Contains("Read-only connection refused (401)",StringComparison.Ordinal),
+                "Revoked renewed worker did not receive actual refusal.");
+            _=await workerOut;
+        }
+        finally{if(!worker.HasExited){worker.Kill(entireProcessTree:true);worker.WaitForExit(5000);}}
+        var staged=originalTerminal.GetProperty("candidate").Deserialize<WorkerSource>(ExecutionContract.Json)!;
+        string originalParent=Path.GetDirectoryName(originalTerminal.GetProperty("planPath").GetString()!)!;
+        Require(VerifyManagedSlot(["--verify-managed-slot",originalParent,originalTerminal.GetProperty("planSha256").GetString()!,"completed"])==0,
+            "Original independently witnessed candidate terminal evidence changed after renewal.");
+        Require(Hash(Path.Combine(originalParent,"invocation","receipt-worker-stage",staged.RelativePath))==staged.Sha256&&
+            Hash(Path.Combine(originalParent,"admin-witness","witness.json"))==originalTerminal.GetProperty("witnessSha256").GetString()&&
+            Same(sourceFiles,Files(source))&&Same(oldFiles,Files(oldCredential))&&Same(newFiles,Files(newCredential)),
+            "Original source/staged/witness or retained local credentials changed.");
+        return JsonSerializer.SerializeToElement(new{passed=true,syntheticOnly=true,actualRenewalWizard=true,newGeneration=newReceipt.Generation,
+            previousAccessId=previousProfile.AccessId,newAccessId=newProfile.AccessId,previousRequestSha256=previousReceipt.RequestSha256,
+            renewedRequestSha256=newReceipt.ProfileReceipt.RequestSha256,renewalSha256=newReceipt.RenewalSha256,
+            oldCredentialUnchanged=true,newCredentialUnchanged=true,oldWorkerBearerRefused=true,oldPlainSelectionCurrentBeforeRescan=true,
+            sameCatalogProcess=true,oldAuthorityPreviouslyVerified=true,oldAuthorityUnexpired=true,oldSignedAuthorityRefused=true,oldAuthoritySha256=oldAuthority.Sha,oldChallengeSha256=oldChallengeSha,
+            actualRenewedConnect=true,actualRenewedScan=true,oldSelectionSha256=oldSelectionSha,newSelectionSha256=newSelectionSha,
+            freshAuthoritySha256=newAuthoritySha,freshSignedProofSha256=freshProofSha,freshChallengeSha256=freshChallengeSha,freshPlanSha256=newPlanSha,
+            actualFreshAuthoritySignatureVerified=true,noSecondEncode=true,renewedRevoked=true,originalCandidateUnchanged=true,
+            production=false,archiveEligible=false,executable=false},ExecutionContract.Json);
     }
 
     static async Task<JsonElement> QualifyOrdinaryCandidateFromSelection(string manager,string installedHome,string tools,string source,

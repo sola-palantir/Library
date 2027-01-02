@@ -39,6 +39,9 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
     readonly Dictionary<string,ScanRun> activeRuns = new(StringComparer.Ordinal);
     readonly ReadOnlyConnection connections = connection ?? new(options, factory);
     public ReviewSessionOptions? CurrentGrant => options.ReviewSession ?? connections.Grant;
+    internal string? ActiveInstalledRequestSha256=>connections.ActiveInstalledRequestSha256;
+    internal Task<T> WithActiveInstalledRequestSha256<T>(string expected,Func<T> sign,CancellationToken ct)
+        =>connections.WithActiveInstalledRequestSha256(expected,sign,ct);
     ReviewSessionOptions Grant => CurrentGrant ?? throw new InvalidOperationException("Connect an explicitly approved read-only worker before adding a sample folder. Connect cannot authorize new access.");
     public bool Connected
     {

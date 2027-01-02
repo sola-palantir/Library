@@ -38,16 +38,22 @@ public sealed class OrdinaryCatalogAuthorityTests
         public string Root{get;}=Path.Combine(Path.GetTempPath(),"ordinary-currency-invented-"+Id());
         public LibraryOptions Options{get;}
         public ReadOnlyReview Review{get;}
+        public ReadOnlyConnection Connection{get;}
+        public InstalledReviewAccessProvisionRequest AccessRequest{get;}
+        public string AccessSha=>InstalledReviewAccess.Digest(AccessRequest);
         public OrdinaryCatalogAuthorityService Service{get;}
         public WebApplication App{get;}
         public HttpClient Http{get;}
         public InstalledCatalogCurrencyProvisionRequest Request{get;}
         public int Port=>Http.BaseAddress!.Port;
         public string JobRoot=>Path.Combine(Root,OrdinaryCatalogAuthorityStorage.RootName,Request.JobId);
-        Fixture(LibraryOptions options,ReadOnlyReview review,OrdinaryCatalogAuthorityService service,WebApplication app,
-            InstalledCatalogCurrencyProvisionRequest request)
+        sealed class VerificationObserver{internal Func<Task>? BeforeSuccessfulResponse;}
+        readonly VerificationObserver observer;
+        internal void BeforeSuccessfulVerifyResponse(Func<Task> action)=>observer.BeforeSuccessfulResponse=action;
+        Fixture(LibraryOptions options,ReadOnlyReview review,ReadOnlyConnection connection,OrdinaryCatalogAuthorityService service,WebApplication app,
+            InstalledCatalogCurrencyProvisionRequest request,InstalledReviewAccessProvisionRequest accessRequest,VerificationObserver observer)
         {
-            Options=options;Review=review;Service=service;App=app;Request=request;Root=options.DataPath;
+            this.observer=observer;Options=options;Review=review;Connection=connection;Service=service;App=app;Request=request;AccessRequest=accessRequest;Root=options.DataPath;
             Http=new(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){BaseAddress=new Uri(app.Urls.Single()),Timeout=TimeSpan.FromSeconds(10)};
         }
         sealed class Db(string root):IDbContextFactory<Catalog>
@@ -58,19 +64,36 @@ public sealed class OrdinaryCatalogAuthorityTests
             string root=Path.Combine(Path.GetTempPath(),"ordinary-currency-invented-"+Id());Directory.CreateDirectory(root);
             var factory=new Db(root);using(var db=factory.CreateDbContext())CatalogSchema.Initialize(db);
             var now=DateTimeOffset.UtcNow;var folder=@"C:\Invented-Ordinary-Authority";
-            var grant=new ReviewSessionOptions(Id(),folder,"http://127.0.0.1:5090",H('a'),now.AddSeconds(-5),now.AddMinutes(8));
-            var options=new LibraryOptions{ExecutionBackend=ExecutionMode.Windows,DataPath=root,ReviewSession=grant};
-            var connection=new ReadOnlyConnection(options,factory);var review=new ReadOnlyReview(options,factory,connection);
-            var host=H('c')[..12];var service=new OrdinaryCatalogAuthorityService(options,review,root,host,container:true);
+            string host=H('c')[..12],install=Id(),volume="library-"+install+"-"+Id()+"-data";
+            var options=new LibraryOptions{ExecutionBackend=ExecutionMode.Windows,DataPath=root};
+            var connection=new ReadOnlyConnection(options,factory,new OrdinaryReviewAccessStorage(root,host));var review=new ReadOnlyReview(options,factory,connection);
+            var service=new OrdinaryCatalogAuthorityService(options,review,root,host,container:true);
             var builder=WebApplication.CreateEmptyBuilder(new WebApplicationOptions{Args=[]});
             builder.WebHost.UseKestrelCore();builder.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,0));builder.Services.AddRouting();
             builder.Services.AddSingleton(options);builder.Services.AddSingleton<IDbContextFactory<Catalog>>(factory);builder.Services.AddSingleton(connection);
             builder.Services.AddSingleton(review);builder.Services.AddSingleton(service);var app=builder.Build();
             app.Use(async(ctx,next)=>{try{await next();}catch(Exception e)when(e is IOException or InvalidDataException or ArgumentException or InvalidOperationException or JsonException)
                 {ctx.Response.StatusCode=409;}});
+            var observer=new VerificationObserver();
+            app.Use(async(ctx,next)=>{
+                if(ctx.Request.Path=="/api/media/candidate-selection/verify")
+                    ctx.Response.OnStarting(async()=>{
+                        if(ctx.Response.StatusCode==200&&observer.BeforeSuccessfulResponse is { } before)
+                            await before();
+                    });
+                await next();
+            });
             app.MapReadOnlyReview();app.MapOrdinaryCatalogAuthority();
             try
             {
+                await app.StartAsync();
+                int port=new Uri(app.Urls.Single()).Port;
+                var profile=new ReviewConnectionProfile(Id(),folder,$"http://127.0.0.1:{port}",DerivedMedia.Digest(H('a')),now.AddSeconds(-5),now.AddMinutes(8));
+                var access=new InstalledReviewAccessProvisionRequest(1,InstalledReviewAccess.Scope,install,H('b'),H('c'),volume,
+                    "sha256:"+H('d'),port,profile,InstalledReviewAccess.Digest(profile));
+                await OrdinaryReviewAccessAdmin.ProvisionAsync(access,InstalledReviewAccess.Digest(access),root,host,port,default);
+                await connection.Connect(folder,default);
+                Assert.Equal(InstalledReviewAccess.Digest(access),connection.ActiveInstalledRequestSha256);
                 // Actual service accepts only generated metadata, through
                 // the existing complete bounded scan lifecycle. No media.
                 await review.Poll(default);await review.Queue(folder,default);var scan=(await review.Poll(default))!;
@@ -82,10 +105,9 @@ public sealed class OrdinaryCatalogAuthorityTests
                 using var db=factory.CreateDbContext();var copy=db.Copies.AsNoTracking().Single();
                 var selected=await review.SelectCandidate(new(copy.Id,copy.AssetId,ReviewedPpsCandidateContract.Gpu,["eng"],[new(1,"eng","main")],true,scan.Id),default);
                 Assert.Equal(CatalogCandidateSelectionContract.ProofRequired,selected.Selection.Eligibility);
-                string install=Id();
                 var request=new InstalledCatalogCurrencyProvisionRequest(1,InstalledCatalogCurrency.OrdinaryScope,install,H('b'),H('c'),
-                    "library-"+install+"-"+Id()+"-data","sha256:"+H('d'),Id(),Id(),H('e'),selected.SelectionSha256,selected.SelectionJson,now.AddMinutes(2));
-                await app.StartAsync();return new(options,review,service,app,request);
+                    volume,"sha256:"+H('d'),Id(),Id(),H('e'),selected.SelectionSha256,selected.SelectionJson,now.AddMinutes(2));
+                return new(options,review,connection,service,app,request,access,observer);
             }
             catch{await app.DisposeAsync();review.Dispose();Directory.Delete(root,true);throw;}
         }
@@ -170,14 +192,122 @@ public sealed class OrdinaryCatalogAuthorityTests
         if(!OperatingSystem.IsLinux())return;
         await using var f=await Fixture.Create();var storage=new OrdinaryCatalogAuthorityStorage(f.Root);
         var past=DateTimeOffset.UtcNow.AddMinutes(-3);var oldRequest=f.Request with{JobId=Id(),PlanExpiresUtc=past.AddMinutes(1)};
-        var expired=storage.Create(oldRequest,f.Service.Instance,past);
+        var expired=storage.Create(oldRequest,f.Service.Instance,f.AccessSha,past);
         var oldChallenge=InstalledCatalogCurrency.Challenge(expired,D(expired),Encoding.UTF8.GetBytes(f.Request.SelectionJson),past);
         Assert.Equal(HttpStatusCode.Conflict,(await f.Post(oldChallenge)).StatusCode);
         var authority=await f.Provision();
         for(int i=0;i<OrdinaryCatalogAuthorityStorage.MaximumNonces;i++)
-        {using var consumed=storage.Reserve(f.Challenge(authority),f.Service.Instance,DateTimeOffset.UtcNow);Assert.NotNull(consumed);}
+        {using var consumed=storage.Reserve(f.Challenge(authority),f.Service.Instance,f.AccessSha,DateTimeOffset.UtcNow);Assert.NotNull(consumed);}
         Assert.Equal(HttpStatusCode.Conflict,(await f.Post(f.Challenge(authority))).StatusCode);
         Assert.Equal(OrdinaryCatalogAuthorityStorage.MaximumNonces,Directory.GetFiles(Path.Combine(f.JobRoot,"nonces")).Length);
+    }
+
+    [Fact]
+    public async Task OrdinaryAuthorityRequiresExactReviewGenerationBeforeNonceOrSignature()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        await using var f=await Fixture.Create();var authority=await f.Provision();
+        var storage=new OrdinaryCatalogAuthorityStorage(f.Root);
+        var challenge=f.Challenge(authority);
+        var path=Path.Combine(f.JobRoot,"authority.json");
+        string before=File.ReadAllText(path);
+        Assert.Throws<InvalidDataException>(()=>storage.Reserve(challenge,f.Service.Instance,H('f'),DateTimeOffset.UtcNow));
+        Assert.Empty(Directory.GetFiles(Path.Combine(f.JobRoot,"nonces")));
+        Assert.Equal(before,File.ReadAllText(path));
+        using(var reserved=storage.Reserve(challenge,f.Service.Instance,f.AccessSha,DateTimeOffset.UtcNow))
+        {
+            Assert.NotNull(reserved);
+            var current=await f.Review.VerifyCandidateSelection(new(f.Request.SelectionJson,f.Request.SelectionSha256),default);
+            Assert.Throws<InvalidDataException>(()=>reserved!.Sign(challenge,current,f.Service.Instance,H('f'),DateTimeOffset.UtcNow));
+            Assert.Throws<InvalidDataException>(()=>reserved!.Sign(challenge,current,f.Service.Instance,f.AccessSha,DateTimeOffset.UtcNow));
+        }
+        Assert.Single(Directory.GetFiles(Path.Combine(f.JobRoot,"nonces")));
+        Assert.Equal(HttpStatusCode.Conflict,(await f.Post(challenge)).StatusCode);
+        // Pre-renewal v1 record with no generation digest cannot be adopted.
+        var old=System.Text.Json.Nodes.JsonNode.Parse(before)!;
+        old["version"]=1;old.AsObject().Remove("reviewAccessRequestSha256");
+        File.WriteAllText(path,old.ToJsonString());
+        Assert.Equal(HttpStatusCode.Conflict,(await f.Post(f.Challenge(authority))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrdinaryAuthorityProvisionRefusesLeaseEndingAfterSuccessfulCatalogVerification(bool revoke)
+    {
+        if(!OperatingSystem.IsLinux())return;
+        await using var f=await Fixture.Create();
+        int observed=0;
+        f.BeforeSuccessfulVerifyResponse(async()=>{
+            observed++;
+            // The exact row verification already ran successfully. End the
+            // durable lease before its HTTP response reaches the admin.
+            await f.Connection.Disconnect(revoke,default);
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(()=>f.Provision());
+        Assert.Equal(1,observed);
+        Assert.Null(f.Connection.Lease);
+        Assert.Equal(revoke,f.Connection.Revoked);
+        Assert.False(Directory.Exists(f.JobRoot));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>f.Provision());
+        Assert.Equal(1,observed); // refusal before any new row verification
+        Assert.False(Directory.Exists(f.JobRoot));
+    }
+
+    [Fact]
+    public async Task OrdinaryAuthorityProvisionRefusesRenewalBeforeDurableAdoptionAndExplicitConnect()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        await using var f=await Fixture.Create();
+        await f.Connection.Disconnect(true,default);
+        var now=DateTimeOffset.UtcNow;
+        var profile=f.AccessRequest.Profile with{AccessId=Id(),TokenSha256=DerivedMedia.Digest(H('b')),IssuedUtc=now,ExpiresUtc=now.AddMinutes(8)};
+        var request=f.AccessRequest with{Profile=profile,ProfileSha256=InstalledReviewAccess.Digest(profile)};
+        var renewal=new InstalledReviewAccessRenewalRequest(1,InstalledReviewAccess.RenewalScope,request,
+            f.AccessRequest.Profile.AccessId,f.AccessSha,1);
+        await OrdinaryReviewAccessAdmin.RenewAsync(renewal,InstalledReviewAccess.Digest(renewal),f.Root,
+            f.Request.ContainerId[..12],f.Port,default);
+        Assert.Equal(profile,f.Connection.Profile);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>f.Provision());
+        Assert.False(Directory.Exists(f.JobRoot));
+        Assert.True(await f.Connection.AuthorizeWorkerAsync(profile.ApiOrigin,"Bearer "+H('b'),default));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>f.Provision());
+        Assert.False(Directory.Exists(f.JobRoot));
+        await f.Connection.Connect(profile.Folder,default);
+        var authority=await f.Provision();
+        await InstalledCatalogCurrency.VerifyAsync(f.Port,authority,D(authority),Encoding.UTF8.GetBytes(f.Request.SelectionJson));
+    }
+
+    [Fact]
+    public async Task SameFolderExplicitRenewalNeverRevivesPriorOrdinaryAuthority()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        await using var f=await Fixture.Create();
+        var old=await f.Provision();
+        Assert.True(f.Connection.Authorize(f.AccessRequest.Profile.ApiOrigin,"Bearer "+H('a')));
+        await InstalledCatalogCurrency.VerifyAsync(f.Port,old,D(old),Encoding.UTF8.GetBytes(f.Request.SelectionJson));
+        int oldNonces=Directory.GetFiles(Path.Combine(f.JobRoot,"nonces")).Length;
+        await f.Connection.Disconnect(true,default);
+        var now=DateTimeOffset.UtcNow;string newToken=H('b');
+        var profile=f.AccessRequest.Profile with{AccessId=Id(),TokenSha256=DerivedMedia.Digest(newToken),IssuedUtc=now,ExpiresUtc=now.AddMinutes(8)};
+        var next=f.AccessRequest with{Profile=profile,ProfileSha256=InstalledReviewAccess.Digest(profile)};
+        var renewal=new InstalledReviewAccessRenewalRequest(1,InstalledReviewAccess.RenewalScope,next,
+            f.AccessRequest.Profile.AccessId,f.AccessSha,1);
+        await OrdinaryReviewAccessAdmin.RenewAsync(renewal,InstalledReviewAccess.Digest(renewal),f.Root,
+            f.Request.ContainerId[..12],f.Port,default);
+        Assert.False(f.Connection.Authorize(profile.ApiOrigin,"Bearer "+H('a')));
+        Assert.True(await f.Connection.AuthorizeWorkerAsync(profile.ApiOrigin,"Bearer "+newToken,default));
+        Assert.Null(f.Connection.Lease);
+        await f.Connection.Connect(profile.Folder,default);
+        Assert.Equal(InstalledReviewAccess.Digest(next),f.Connection.ActiveInstalledRequestSha256);
+        // The same exact catalog selection remains current; only the old
+        // signing authority is permanently stale, not the observed row.
+        await CatalogCandidateCurrency.VerifyAsync(f.Port,Encoding.UTF8.GetBytes(f.Request.SelectionJson),f.Request.SelectionSha256);
+        Assert.Equal(HttpStatusCode.Conflict,(await f.Post(f.Challenge(old))).StatusCode);
+        Assert.Equal(oldNonces,Directory.GetFiles(Path.Combine(f.JobRoot,"nonces")).Length);
+        var fresh=await f.Provision(f.Request with{JobId=Id(),GenerationId=Id()});
+        await InstalledCatalogCurrency.VerifyAsync(f.Port,fresh,D(fresh),Encoding.UTF8.GetBytes(f.Request.SelectionJson));
+        Assert.Equal(HttpStatusCode.Conflict,(await f.Post(f.Challenge(old))).StatusCode);
     }
 
     [Fact]

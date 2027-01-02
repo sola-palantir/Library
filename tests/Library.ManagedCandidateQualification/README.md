@@ -223,3 +223,48 @@ review, never imported, archived, or deleted.
 The test-only prep assembly is not a product CLI or browser approval path.
 No live installation, media folder, credential, synthetic echo responder
 or arbitrary Docker command is an eligible input.
+
+
+## Optional generated installed renewal qualification
+
+Use the exact paired installed preview/qualification artifacts and the same
+fresh disposable installed review-access rehearsal prerequisites described
+above. Add the optional **`-Renew`** switch to
+`qualify-installed-review-access.ps1`. The no-switch mode and all exact
+release/manifest/commit/tree checks remain unchanged. Do not run either mode
+on an existing or production catalog; the ordinary catalog must be initially
+empty and unconfigured.
+
+The runner performs the original actual generated DPAPI profile setup,
+explicit Connect, read-only scan, exact ordinary candidate workflow,
+contained candidate completion, and durable access revocation first. Only
+then, with the optional switch, it makes a separate independently approved
+renewal for the **same** invented source folder using a fresh DPAPI
+credential workspace. It exercises the actual local renewal wizard with a
+test-only generated dialog interaction, exact fixed Docker-admin command
+and actual linked generation receipt. No real token or private key is
+exported.
+
+After renewal, the old retained Companion must receive actual HTTP 401
+with its old DPAPI credential. The renewed worker must explicitly Connect;
+before any new scan, the previously selected unsigned catalog row must still
+verify byte-for-byte in the same folder. Its previously positively verified,
+still-unexpired per-job signed authority must nevertheless receive actual
+ordinary HTTP 409 in the **same catalog process**. This distinguishes
+generation isolation from stale scan, process restart or mere expiry.
+The runner then performs a fresh actual native scan, re-derives the exact
+new selection, invokes the real candidate wizard's read-only source proof
+and authority provisioning, and verifies a new actual signed challenge.
+It does **not** start a second encode or candidate queue. Both original
+source and original staged candidate/witness remain unchanged. The renewed
+access is durably revoked at the end; both generated credential directories
+remain retained and byte-identical after creation.
+
+The optional evidence contains old/new access IDs, linked request and
+renewal digests, old/new selection and authority digests, verified new
+signed challenge/proof digests and their canonical generated-only public
+JSON retained in scratch, explicit generation-isolation checks, and revoked final
+state. A stale/expired old authority is a qualification failure, not a
+passing refusal. A failing or interrupted run is retained, never retried
+or repaired automatically. Actual generated installed Windows execution is
+separately required; building this package and Linux tests do not imply it.

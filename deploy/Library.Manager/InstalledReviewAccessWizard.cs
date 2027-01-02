@@ -123,6 +123,26 @@ internal static class InstalledReviewAccessWizard
         }
         finally{workerLease?.Dispose();}
     }
+    internal static int RunForeground(Prepared ready,RecoveryPinnedNamespace pinned,IReviewAccessWizardInteraction ui)
+    {
+        if(!ui.Confirm("Read-only access was provisioned. Start the foreground local worker now?\n\nUse Connect Windows worker and Scan in Library at "+
+            ready.Profile.ApiOrigin+". Closing/cancelling the worker stops local polling. No background startup or automatic scan."))return 0;
+        Require(DockerReviewAccessProvisioner.Inspect(ready.Installation,ready.Release)==ready.Owned,"current owned catalog changed");
+        pinned.AssertAll(rehash:true);pinned.AssertReviewWorkerLease(ready.Credential,ready.WorkerLease);
+        var bundle=ReviewAccess.Read(ready.Credential.Lexical);
+        Require(bundle.Profile==ready.Profile&&bundle.ToolsRoot==ready.ToolsRoot&&ready.Profile.Active(DateTimeOffset.UtcNow),"exact active local profile differs");
+        using var progress=ui.Progress("Foreground read-only Windows worker","Open "+ready.Profile.ApiOrigin+" and choose Connect Windows worker. Cancel to stop.");
+        using var stop=new CancellationTokenSource();
+        var running=Task.Run(()=>new ReviewConnectionClient(bundle).Run(stop.Token));
+        try
+        {
+            while(!running.IsCompleted){if(progress.Cancelled){stop.Cancel();progress.Line("Stopping local read-only worker; no credential renewal.");}Thread.Sleep(200);}
+            running.GetAwaiter().GetResult();
+        }
+        finally{stop.Cancel();running.GetAwaiter().GetResult();}
+        pinned.AssertReviewWorkerLease(ready.Credential,ready.WorkerLease);pinned.AssertAll();
+        return 0;
+    }
     internal static int Run()
     {
         try
@@ -130,23 +150,7 @@ internal static class InstalledReviewAccessWizard
             var ui=new NativeReviewAccessWizardInteraction();using var pinned=new RecoveryPinnedNamespace();
             using var ready=Prepare(Environment.ProcessPath??throw new IOException("Exact installed Manager required."),pinned,ui);
             if(ready is null)return 0;
-            if(!ui.Confirm("Read-only access was provisioned. Start the foreground local worker now?\n\nUse Connect Windows worker and Scan in Library at "+
-                ready.Profile.ApiOrigin+". Closing/cancelling the worker stops local polling. No background startup or automatic scan."))return 0;
-            Require(DockerReviewAccessProvisioner.Inspect(ready.Installation,ready.Release)==ready.Owned,"current owned catalog changed");
-            pinned.AssertAll(rehash:true);pinned.AssertReviewWorkerLease(ready.Credential,ready.WorkerLease);
-            var bundle=ReviewAccess.Read(ready.Credential.Lexical);
-            Require(bundle.Profile==ready.Profile&&bundle.ToolsRoot==ready.ToolsRoot&&ready.Profile.Active(DateTimeOffset.UtcNow),"exact active local profile differs");
-            using var progress=ui.Progress("Foreground read-only Windows worker","Open "+ready.Profile.ApiOrigin+" and choose Connect Windows worker. Cancel to stop.");
-            using var stop=new CancellationTokenSource();
-            var running=Task.Run(()=>new ReviewConnectionClient(bundle).Run(stop.Token));
-            try
-            {
-                while(!running.IsCompleted){if(progress.Cancelled){stop.Cancel();progress.Line("Stopping local read-only worker; no credential renewal.");}Thread.Sleep(200);}
-                running.GetAwaiter().GetResult();
-            }
-            finally{stop.Cancel();running.GetAwaiter().GetResult();}
-            pinned.AssertReviewWorkerLease(ready.Credential,ready.WorkerLease);pinned.AssertAll();
-            return 0;
+            return RunForeground(ready,pinned,ui);
         }
         catch(OperationCanceledException){return 0;}
         catch(Exception){CandidateWizardDialogs.Error("Read-only setup or worker refused. Any newly created local credentials are retained; nothing is automatically retried or replaced.",NativeReviewAccessWizardInteraction.Title);return 2;}

@@ -8,6 +8,11 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if(args.SequenceEqual(new[]{"review-access-renew-wizard"}))
+        {
+            if(!OperatingSystem.IsWindows())return 2;
+            return InstalledReviewAccessRenewalWizard.Run();
+        }
         if(args.SequenceEqual(new[]{"review-access-wizard"}))
         {
             if(!OperatingSystem.IsWindows())return 2;

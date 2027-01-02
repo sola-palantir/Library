@@ -1,6 +1,7 @@
 # Hosted Windows/Docker Desktop: actual generated-only installed read-only
 # access, fixed admin provisioning, DPAPI worker, native scan, revocation.
 # No user source or user encoding, production, or automatic renewal.
+# -Renew explicitly exercises one additional generated linked access.
 [CmdletBinding()] param(
  [Parameter(Mandatory)][string]$Package,
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit,
@@ -10,7 +11,8 @@
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ApprovedReleaseManifestSha256,
  [Parameter(Mandatory)][string]$PinnedToolArchive,
  [Parameter(Mandatory)][ValidateSet("CPU","GPU")][string]$Profile,
- [Parameter(Mandatory)][string]$EvidenceRoot
+ [Parameter(Mandatory)][string]$EvidenceRoot,
+ [switch]$Renew
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 function Require([bool]$ok,[string]$detail){if(!$ok){throw $detail}}
@@ -61,7 +63,9 @@ $scratch=Join-Path (Split-Path $EvidenceRoot -Parent) ('library-installed-review
 Require (!(Test-Path -LiteralPath $scratch)) 'Fresh invented review access scratch collision'
 New-Item -ItemType Directory -Path $scratch|Out-Null
 $prep=Join-Path $Package 'prep/NativeReceiptQualification.exe'
-$log=& $prep --qualify-installed-review-access $SyntheticHome $ApprovedReleaseManifestSha256 $tools $scratch $Profile 2>&1
+$qualifyArgs=@("--qualify-installed-review-access",$SyntheticHome,$ApprovedReleaseManifestSha256,$tools,$scratch,$Profile)
+if($Renew){$qualifyArgs+='renew'}
+$log=& $prep @qualifyArgs 2>&1
 $code=$LASTEXITCODE;$log|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'qualification.log') -Encoding utf8
 Require ($code -eq 0) 'Actual generated installed review access qualification refused'
 $receipt=Join-Path $scratch 'installed-review-access-evidence.json'
@@ -73,5 +77,28 @@ Require ($proof.passed -and $proof.syntheticOnly -and $proof.sourceCommit -ceq $
  $proof.originalSourceUnchanged -and !$proof.production -and !$proof.archiveEligible -and !$proof.executable) 'Exact generated review access evidence differs'
 $result=[ordered]@{commit=$ExpectedCommit;tree=$ExpectedTree;qualificationSha256=(Sha $receipt);qualificationScratch=$scratch;actualGeneratedInstalledReview=$true;
  actualNativeScan=$true;actualOrdinaryCandidate=$true;profile=$Profile;retainedRevokedProfile=$true;realMediaTouched=$false;production=$false;archiveEligible=$false}
+if($Renew){
+ Require ($proof.PSObject.Properties.Name -contains 'renewalEvidence') 'Explicit renewal evidence missing'
+ $renewed=$proof.renewalEvidence
+ Require ($renewed.passed -and $renewed.syntheticOnly -and $renewed.actualRenewalWizard -and $renewed.newGeneration -eq 1 -and
+  $renewed.previousAccessId -cne $renewed.newAccessId -and $renewed.previousRequestSha256 -ceq $proof.requestSha256 -and
+  $renewed.renewedRequestSha256 -cne $renewed.previousRequestSha256 -and $renewed.oldCredentialUnchanged -and $renewed.newCredentialUnchanged -and
+  $renewed.oldWorkerBearerRefused -and $renewed.oldPlainSelectionCurrentBeforeRescan -and $renewed.sameCatalogProcess -and
+   $renewed.oldAuthorityPreviouslyVerified -and $renewed.oldAuthorityUnexpired -and $renewed.oldSignedAuthorityRefused -and $renewed.oldAuthoritySha256 -ceq $proof.nativeCandidateEvidence.catalogAuthoritySha256 -and
+  $renewed.actualRenewedConnect -and $renewed.actualRenewedScan -and $renewed.oldSelectionSha256 -ceq $proof.exactSourceSelectionSha256 -and
+  $renewed.newSelectionSha256 -cne $renewed.oldSelectionSha256 -and $renewed.freshAuthoritySha256 -cne $renewed.oldAuthoritySha256 -and
+  $renewed.oldChallengeSha256 -cmatch '^[a-f0-9]{64}$' -and $renewed.freshChallengeSha256 -cmatch '^[a-f0-9]{64}$' -and
+  $renewed.freshSignedProofSha256 -cmatch '^[a-f0-9]{64}$' -and $renewed.actualFreshAuthoritySignatureVerified -and
+  $renewed.noSecondEncode -and $renewed.renewedRevoked -and $renewed.originalCandidateUnchanged -and !$renewed.production -and
+  !$renewed.archiveEligible -and !$renewed.executable) 'Exact actual generated renewal/generation isolation evidence differs'
+ Require ((Sha (Join-Path $scratch 'renewed-candidate-signed-challenge.json')) -ceq $renewed.freshChallengeSha256 -and
+  (Sha (Join-Path $scratch 'renewed-candidate-signed-proof.json')) -ceq $renewed.freshSignedProofSha256) 'Exact retained renewed challenge and signed proof differ'
+ $result['actualGeneratedRenewal']=$true
+ $result['oldAuthorityRefusedSameFolder']=$true
+ $result['renewedFreshSignatureVerified']=$true
+ $result['renewedNoSecondEncode']=$true
+ $result['retainedRevokedRenewal']=$true
+ $result['freshSignedProofSha256']=$renewed.freshSignedProofSha256
+}
 $result|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'evidence.json') -Encoding utf8NoBOM
 $result|ConvertTo-Json

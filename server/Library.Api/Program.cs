@@ -8,7 +8,7 @@ if (args.SequenceEqual(new[]{"--version"}))
 {
     Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return;
 }
-if(args.FirstOrDefault()=="--admin-review-access") { Environment.ExitCode=await OrdinaryReviewAccessAdmin.Command(args);return; }
+if(args.FirstOrDefault() is "--admin-review-access" or "--admin-review-access-renew") { Environment.ExitCode=await OrdinaryReviewAccessAdmin.Command(args);return; }
 if(args.FirstOrDefault()=="--admin-candidate-authority") { Environment.ExitCode=await OrdinaryCatalogAuthorityAdmin.Command(args);return; }
 bool supervisedRecovery=args.Contains("--supervised-recovery",StringComparer.Ordinal);
 bool supervisedCandidate=args.Contains("--supervised-candidate",StringComparer.Ordinal);
