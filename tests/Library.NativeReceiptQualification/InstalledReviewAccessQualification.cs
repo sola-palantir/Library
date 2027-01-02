@@ -53,6 +53,66 @@ internal static partial class NativeReceiptQualification
         while(used<bytes.Length){int n=await input.ReadAsync(bytes.AsMemory(used),ct);if(n==0)break;used+=n;}
         Require(used<=max,"Generated review qualification response exceeds bound.");return bytes[..used];
     }
+    // The exact ordinary generated qualification crosses Windows/Docker.
+    // A bounded preflight establishes only environmental clock stability; it
+    // never establishes authority, changes clocks, or automatically retries.
+    static async Task RequireStableGeneratedCatalogClock(string containerId,string scratch,string phase,CancellationToken ct)
+    {
+        Require(containerId.Length==64&&containerId.All(c=>"0123456789abcdef".Contains(c))&&
+            phase is "before-grant" or "before-candidate" or "before-claim","Exact generated clock diagnostic scope required.");
+        var start=new ProcessStartInfo("docker"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
+            RedirectStandardOutput=true,RedirectStandardError=true};
+        foreach(string arg in new[]{"exec","-i",containerId,"/bin/sh","-c","printf 'READY\n'; while IFS= read -r line; do date -u +%s%N; done"})
+            start.ArgumentList.Add(arg);
+        using var child=Process.Start(start)??throw new IOException("Generated ordinary clock preflight unavailable.");
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        var stderr=ReviewBounded(child.StandardError.BaseStream,4096,deadline.Token);
+        async Task<string> Line()
+        {
+            var bytes=new byte[32];int n=0;
+            while(n<bytes.Length)
+            {
+                if(await child.StandardOutput.BaseStream.ReadAsync(bytes.AsMemory(n,1),deadline.Token)!=1)throw new IOException("Generated catalog clock preflight ended unexpectedly.");
+                if(bytes[n]==10)return Utf8.GetString(bytes,0,n);
+                n++;
+            }
+            throw new IOException("Generated catalog clock preflight response exceeds bound.");
+        }
+        bool stable=true;double min=double.PositiveInfinity,max=double.NegativeInfinity,maxStep=0;
+        DateTimeOffset? previousGuest=null;long previousTick=0;int samples=0;
+        try
+        {
+            Require(await Line()=="READY","Exact generated catalog clock preflight greeting differs.");
+            for(int i=0;i<20;i++)
+            {
+                var before=DateTimeOffset.UtcNow;long beforeTick=Stopwatch.GetTimestamp();
+                await child.StandardInput.BaseStream.WriteAsync("sample\n"u8.ToArray(),deadline.Token);
+                await child.StandardInput.BaseStream.FlushAsync(deadline.Token);
+                var raw=await Line();var after=DateTimeOffset.UtcNow;long afterTick=Stopwatch.GetTimestamp();
+                long nanos=0;
+                Require(raw.Length==19&&raw.All(char.IsAsciiDigit)&&long.TryParse(raw,System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out nanos),"Generated catalog clock sample differs.");
+                var guest=DateTimeOffset.FromUnixTimeMilliseconds(nanos/1_000_000);
+                double low=(guest-after).TotalMilliseconds,high=(guest-before).TotalMilliseconds;
+                min=Math.Min(min,low);max=Math.Max(max,high);
+                if(low< -1000||high>1000||after<before||Stopwatch.GetElapsedTime(beforeTick,afterTick)>TimeSpan.FromSeconds(1))stable=false;
+                if(previousGuest is { } prior)
+                {
+                    var step=guest-prior;var elapsed=Stopwatch.GetElapsedTime(previousTick,afterTick);
+                    maxStep=Math.Max(maxStep,Math.Abs((step-elapsed).TotalMilliseconds));
+                    if(step<TimeSpan.Zero||Math.Abs((step-elapsed).TotalMilliseconds)>1000)stable=false;
+                }
+                previousGuest=guest;previousTick=afterTick;samples++;
+                if(i<19)await Task.Delay(250,deadline.Token);
+            }
+            child.StandardInput.Close();await child.WaitForExitAsync(deadline.Token);
+            Require(child.ExitCode==0&&(await stderr).Length==0,"Generated ordinary clock preflight child refused.");
+            WriteNew(Path.Combine(scratch,"clock-"+phase+".json"),ExecutionContract.Serialize(new{phase,samples,stable,
+                minGuestMinusHostMs=min,maxGuestMinusHostMs=max,maximumStepDeviationMs=maxStep,automaticRetry=false}));
+            Require(stable,"Generated ordinary clock preflight detected unstable Windows/Docker UTC; no automatic retry. Review clock stability before a separate approved rehearsal.");
+        }
+        finally{if(!child.HasExited){child.Kill(entireProcessTree:true);child.WaitForExit(5000);}}
+    }
     static async Task RefuseReviewAdmin(VerifiedOwnedCatalogContainer owned,Installation installation,Release release,
         InstalledReviewAccessProvisionRequest request,string approvedSha,CancellationToken ct)
     {
@@ -165,6 +225,8 @@ internal static partial class NativeReceiptQualification
             Require(!(await Get("/api/review-scan")).GetProperty("connection").GetProperty("configured").GetBoolean(),
                 "Invalid generated admin request granted access.");
         }
+        await RequireStableGeneratedCatalogClock(owned.Id,scratch,"before-grant",ct);
+        Require(DockerReviewAccessProvisioner.Inspect(installation,release)==owned,"Generated catalog changed during preflight.");
         string credential;ReviewConnectionProfile profile;InstalledReviewAccessProvisionReceipt receipt;
         using(var pinned=new RecoveryPinnedNamespace())
         {
@@ -245,8 +307,10 @@ internal static partial class NativeReceiptQualification
             string selectionPath=Path.Combine(scratch,"ordinary-catalog-selection.json");
             WriteNew(selectionPath,selectedJson);
             var beforeCandidate=await Get("/api/catalog");
+            await RequireStableGeneratedCatalogClock(owned.Id,scratch,"before-candidate",ct);
+            Require(DockerReviewAccessProvisioner.Inspect(installation,release)==owned,"Generated catalog changed during candidate preflight.");
             nativeCandidateEvidence=await QualifyOrdinaryCandidateFromSelection(manager,home,tools,source,scratch,
-                selectionPath,scanSha,candidateProfile,proof,sourceFiles,ct);
+                selectionPath,scanSha,candidateProfile,proof,sourceFiles,owned.Id,ct);
             Require((await Get("/api/catalog")).GetRawText()==beforeCandidate.GetRawText(),
                 "Candidate staging must not register/import or change the ordinary source catalog.");
             _=await Post("/api/media/candidate-selection/verify",new CatalogCandidateSelectionVerifyRequest(selectedJson,scanSha));
@@ -280,7 +344,7 @@ internal static partial class NativeReceiptQualification
 
     static async Task<JsonElement> QualifyOrdinaryCandidateFromSelection(string manager,string installedHome,string tools,string source,
         string scratch,string selectionPath,string selectionSha,string profile,AvcReviewedPpsSourceProof independentProof,
-        Dictionary<string,string> sourceFiles,CancellationToken ct)
+        Dictionary<string,string> sourceFiles,string ownedContainerId,CancellationToken ct)
     {
         if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException();
         string stageParent=Directory.CreateDirectory(Path.Combine(scratch,"candidate-staging")).FullName;
@@ -346,6 +410,7 @@ internal static partial class NativeReceiptQualification
             Require((await Http(HttpMethod.Post,route,body)).Code==HttpStatusCode.Forbidden,"Missing control token accepted.");
             Require((await Http(HttpMethod.Post,route,new{expectedRevision=revision,commandSha256=new string('e',64)},token)).Code==HttpStatusCode.Conflict,
                 "Wrong exact candidate command accepted.");
+            await RequireStableGeneratedCatalogClock(ownedContainerId,scratch,"before-claim",ct);
             Require((await Http(HttpMethod.Post,route,body,token)).Code==HttpStatusCode.Accepted,"Actual ordinary signed preclaim Start refused.");
             Require((await Http(HttpMethod.Post,route,body,token)).Code==HttpStatusCode.Conflict,"Duplicate Start accepted.");
             string status="running";var completionDeadline=Stopwatch.StartNew();

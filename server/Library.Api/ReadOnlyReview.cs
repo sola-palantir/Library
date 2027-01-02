@@ -26,17 +26,58 @@ public record ReviewSessionOptions(string SessionId, string Folder, string ApiOr
     }
 }
 
-public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Catalog> factory, ReadOnlyConnection? connection = null) : BackgroundService
+public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Catalog> factory, ReadOnlyConnection? connection = null, TimeProvider? timeProvider = null) : BackgroundService
 {
     public const string JobType = "read-only-sample-scan";
     readonly SemaphoreSlim gate = new(1, 1);
-    DateTimeOffset lastWorker;
-    string? lastSession;
+    readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+    sealed record WorkerContact(string SessionId,long Timestamp);
+    sealed record ScanRun(ReviewScanCommand Command,DateTimeOffset StartedUtc,long StartedTimestamp);
+    WorkerContact? lastWorker;
+    // Accessed only under the existing scan gate; a process restart cannot
+    // reconstruct elapsed authority and therefore fails all old active jobs.
+    readonly Dictionary<string,ScanRun> activeRuns = new(StringComparer.Ordinal);
     readonly ReadOnlyConnection connections = connection ?? new(options, factory);
     public ReviewSessionOptions? CurrentGrant => options.ReviewSession ?? connections.Grant;
     ReviewSessionOptions Grant => CurrentGrant ?? throw new InvalidOperationException("Connect an explicitly approved read-only worker before adding a sample folder. Connect cannot authorize new access.");
-    public bool Connected => CurrentGrant is { } grant && grant.Active(DateTimeOffset.UtcNow) && lastSession == grant.SessionId && DateTimeOffset.UtcNow - lastWorker < TimeSpan.FromSeconds(5);
-    public object Capabilities() => new { enabled = CurrentGrant?.Active(DateTimeOffset.UtcNow) == true, connected = Connected, folder = CurrentGrant?.Folder ?? connections.Profile?.Folder, expiresUtc = CurrentGrant?.ExpiresUtc, maxFiles = ReviewScan.MaxFiles, recursive = false, encoding = false, mediaTransfer = false, persistentPairing = false, connection = connections.Status(Connected) };
+    public bool Connected
+    {
+        get
+        {
+            var contact=Volatile.Read(ref lastWorker);
+            if(CurrentGrant is not { } grant||!grant.Active(clock.GetUtcNow())||contact is null||contact.SessionId!=grant.SessionId)return false;
+            var elapsed=clock.GetElapsedTime(contact.Timestamp,clock.GetTimestamp());
+            return elapsed>=TimeSpan.Zero&&elapsed<TimeSpan.FromSeconds(5);
+        }
+    }
+    void Contact(ReviewSessionOptions grant)=>Volatile.Write(ref lastWorker,new WorkerContact(grant.SessionId,clock.GetTimestamp()));
+    static void Stamp(Operation job,DateTimeOffset observed)
+    {
+        // Preserve durable event order on a clock rollback. This is the
+        // previous persisted timestamp, not a fabricated future observation.
+        if(observed.UtcDateTime>=job.UpdatedUtc&&observed.UtcDateTime>=job.CreatedUtc)job.UpdatedUtc=observed.UtcDateTime;
+    }
+    string? RunFault(Operation job,ReviewScanCommand command,ReviewSessionOptions? grant,DateTimeOffset now)
+    {
+        if(!activeRuns.TryGetValue(job.Id,out var run)||run.Command!=command)return "Exact in-process scan timing or command unavailable. Start a new worker scan; no partial inventory was registered.";
+        var elapsed=clock.GetElapsedTime(run.StartedTimestamp,clock.GetTimestamp());
+        var wall=now-run.StartedUtc;
+        if(elapsed<TimeSpan.Zero||now.UtcDateTime<job.CreatedUtc||now.UtcDateTime<job.UpdatedUtc||
+            (wall-elapsed).Duration()>TimeSpan.FromSeconds(1))
+        {
+            // A read-only scan whose local clock jumped is not trusted to
+            // register even partial evidence. A fresh worker poll and
+            // explicitly queued scan are needed after clock stability.
+            Volatile.Write(ref lastWorker,null);
+            return "Catalog clock discontinuity during scan. Timestamp order retained; no partial inventory was registered. Reconnect and explicitly retry after clock stability.";
+        }
+        if(grant is null||grant.SessionId!=command.SessionId||!grant.Active(now))
+            return "Worker session ended or absolute authorization is no longer active. No partial inventory was registered.";
+        if(now>=command.DeadlineUtc||elapsed>=command.DeadlineUtc-run.StartedUtc)
+            return "Scan deadline expired (absolute or elapsed limit). No partial inventory was registered.";
+        return null;
+    }
+    public object Capabilities() => new { enabled = CurrentGrant?.Active(clock.GetUtcNow()) == true, connected = Connected, folder = CurrentGrant?.Folder ?? connections.Profile?.Folder, expiresUtc = CurrentGrant?.ExpiresUtc, maxFiles = ReviewScan.MaxFiles, recursive = false, encoding = false, mediaTransfer = false, persistentPairing = false, connection = connections.Status(Connected) };
     async Task<T> Locked<T>(Func<Catalog, Task<T>> action, CancellationToken ct)
     {
         await gate.WaitAsync(ct);
@@ -44,25 +85,32 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
         finally { gate.Release(); }
     }
     public Task<Operation> Queue(string folder, CancellationToken ct) => Locked(async db => {
-        if (!Grant.Active(DateTimeOffset.UtcNow) || !Connected) throw new InvalidOperationException("The temporary worker is disconnected or expired. Start a fresh session, then retry.");
+        if (!Grant.Active(clock.GetUtcNow()) || !Connected) throw new InvalidOperationException("The temporary worker is disconnected or expired. Start a fresh session, then retry.");
         if (!string.Equals(folder.TrimEnd('\\'), Grant.Folder, StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("This session can inspect only its locally approved sample folder.");
         await Sweep(db, false, ct);
         if (await db.Jobs.AnyAsync(j => j.Type == JobType && (j.Status == "queued" || j.Status == "running"), ct)) throw new IOException("A sample scan is already active. Cancel it or wait for completion.");
-        var job = new Operation { Type = JobType };
-        var deadline = DateTimeOffset.UtcNow.AddMinutes(3); if (deadline > Grant.ExpiresUtc) deadline = Grant.ExpiresUtc;
-        job.Payload = ExecutionContract.Serialize(new ReviewScanCommand(job.Id, Grant.SessionId, Grant.RootId, deadline));
-        db.Add(job); db.Audit("read-only-scan-queued", job.Id); await db.SaveChangesAsync(ct); return job;
+        var grant=Grant;var now=clock.GetUtcNow();long started=clock.GetTimestamp();
+        if(!grant.Active(now)||!Connected)throw new InvalidOperationException("The temporary worker is disconnected or expired. Start a fresh session, then retry.");
+        var job = new Operation { Type = JobType,CreatedUtc=now.UtcDateTime,UpdatedUtc=now.UtcDateTime };
+        var deadline = now.AddMinutes(3); if (deadline > grant.ExpiresUtc) deadline = grant.ExpiresUtc;
+        var command=new ReviewScanCommand(job.Id,grant.SessionId,grant.RootId,deadline);
+        job.Payload = ExecutionContract.Serialize(command);
+        db.Add(job); db.Audit("read-only-scan-queued", job.Id); await db.SaveChangesAsync(ct);
+        activeRuns.Add(job.Id,new(command,now,started));return job;
     }, ct);
     public Task<ReviewScanCommand?> Poll(CancellationToken ct, string? expectedSession = null) => Locked(async db => {
         if (expectedSession != null && expectedSession != Grant.SessionId) throw new IOException("Worker session changed; reconnect explicitly.");
-        lastWorker = DateTimeOffset.UtcNow; lastSession = Grant.SessionId; await Sweep(db, false, ct);
+        Contact(Grant); await Sweep(db, false, ct);
         var job = await db.Jobs.Where(j => j.Type == JobType && (j.Status == "queued" || j.Status == "running")).OrderBy(j => j.CreatedUtc).FirstOrDefaultAsync(ct);
         if (job is null) return null;
         // A second worker never acquires a running command. A lost worker times out;
         // retry creates a new job ID, so delayed receipts cannot commit over it.
         if (job.Status == "running") return null;
-        job.Status = "running"; job.UpdatedUtc = DateTime.UtcNow; await db.SaveChangesAsync(ct);
-        return JobRunner.Decode<ReviewScanCommand>(job.Payload);
+        var command=JobRunner.Decode<ReviewScanCommand>(job.Payload);var grant=CurrentGrant;var now=clock.GetUtcNow();
+        if(RunFault(job,command,grant,now) is { } fault)
+        { job.Status="failed";job.Error=fault;Stamp(job,now);activeRuns.Remove(job.Id);await db.SaveChangesAsync(ct);return null; }
+        job.Status = "running"; Stamp(job,now); await db.SaveChangesAsync(ct);
+        return command;
     }, ct);
     public Task<object> State(string? id, CancellationToken ct) => Locked<object>(async db => {
         await Sweep(db, false, ct);
@@ -70,17 +118,17 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
     }, ct);
     public Task<bool> KeepRunning(string id, CancellationToken ct, string? expectedSession = null) => Locked(async db => {
         if (expectedSession != null && expectedSession != Grant.SessionId) return false;
-        lastWorker = DateTimeOffset.UtcNow; lastSession = Grant.SessionId; await Sweep(db, false, ct);
+        Contact(Grant); await Sweep(db, false, ct);
         return await db.Jobs.AnyAsync(j => j.Id == id && j.Type == JobType && j.Status == "running" && !j.CancelRequested, ct);
     }, ct);
     public Task<bool> Cancel(string id, CancellationToken ct) => Locked(async db => {
         var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == id && j.Type == JobType, ct) ?? throw new ArgumentException("Unknown review scan.");
-        if (job.Status is "queued" or "running") { job.Status = "cancelled"; job.CancelRequested = true; job.UpdatedUtc = DateTime.UtcNow; db.Audit("read-only-scan-cancelled", id); await db.SaveChangesAsync(ct); }
+        if (job.Status is "queued" or "running") { job.Status = "cancelled"; job.CancelRequested = true; Stamp(job,clock.GetUtcNow()); activeRuns.Remove(job.Id); db.Audit("read-only-scan-cancelled", id); await db.SaveChangesAsync(ct); }
         return true;
     }, ct);
     public Task<bool> CancelConnection(CancellationToken ct) => Locked(async db => {
         foreach (var job in await db.Jobs.Where(j => j.Type == JobType && (j.Status == "queued" || j.Status == "running")).ToListAsync(ct))
-        { job.Status = "cancelled"; job.CancelRequested = true; job.Error = "Windows worker disconnected; no partial inventory was registered."; job.UpdatedUtc = DateTime.UtcNow; }
+        { job.Status = "cancelled"; job.CancelRequested = true; job.Error = "Windows worker disconnected; no partial inventory was registered."; Stamp(job,clock.GetUtcNow()); activeRuns.Remove(job.Id); }
         await db.SaveChangesAsync(ct); return true;
     }, ct);
     public async Task<Operation> Retry(string id, CancellationToken ct)
@@ -94,7 +142,7 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
     }
     public Task<bool> Fail(string id, string error, CancellationToken ct) => Locked(async db => {
         var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == id && j.Type == JobType, ct) ?? throw new ArgumentException("Unknown review scan.");
-        if (job.Status == "running") { job.Status = "failed"; job.Error = new string(error.Where(c => !char.IsControl(c)).Take(512).ToArray()); job.UpdatedUtc = DateTime.UtcNow; await db.SaveChangesAsync(ct); }
+        if (job.Status == "running") { job.Status = "failed"; job.Error = new string(error.Where(c => !char.IsControl(c)).Take(512).ToArray()); Stamp(job,clock.GetUtcNow()); activeRuns.Remove(job.Id); await db.SaveChangesAsync(ct); }
         return true;
     }, ct);
     public Task<object> Accept(ReviewScanResult result, CancellationToken ct) => Locked<object>(async db => {
@@ -126,10 +174,18 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
             copy.Bytes = file.Observation.Bytes; copy.ModifiedTicks = file.Observation.Ticks; copy.FileIdentity = file.Observation.Identity;
             copy.State = "observed"; copy.ScanId = job.Id;
         }
+        // Recheck the same elapsed and absolute authority just before the
+        // transactional inventory commit. A clock/session change rolls back
+        // every observation, including intermediate SaveChanges.
+        var completedGrant=CurrentGrant;var completedAt=clock.GetUtcNow();
+        if(RunFault(job,JobRunner.Decode<ReviewScanCommand>(job.Payload),completedGrant,completedAt) is { } fault)throw new IOException(fault);
         // A failed/cancelled/partial scan never marks missing files or writes a partial inventory.
-        job.Status = "completed"; job.ProgressJson = encoded; job.UpdatedUtc = DateTime.UtcNow;
+        job.Status = "completed"; job.ProgressJson = encoded; Stamp(job,completedAt);
         db.Audit("read-only-scan-completed", $"{job.Id}: {result.Files.Length} observations; no content hashes, media writes or processing eligibility");
-        await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
+        await db.SaveChangesAsync(ct);
+        var finalGrant=CurrentGrant;
+        if(RunFault(job,JobRunner.Decode<ReviewScanCommand>(job.Payload),finalGrant,clock.GetUtcNow()) is { } finalFault)throw new IOException(finalFault);
+        await transaction.CommitAsync(ct); activeRuns.Remove(job.Id);
         return new { duplicate = false, count = result.Files.Length };
     }, ct);
     public Task<object> Inspect(long copyId, CancellationToken ct) => Locked<object>(async db => {
@@ -152,7 +208,7 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
     {
         var grant=CurrentGrant;
         if(options.ExecutionBackend!=ExecutionMode.Windows||options.CandidateQueueFixture||
-            copy.Role!="source"||copy.State!="observed"||grant is null||!grant.Active(DateTimeOffset.UtcNow)||
+            copy.Role!="source"||copy.State!="observed"||grant is null||!grant.Active(clock.GetUtcNow())||
             grant.RootId!=copy.RootId)return null;
         try{return CatalogCandidateSelectionContract.RootMappingIdentity(copy.RootId,copy.Role,grant.Folder);}
         catch(InvalidDataException){return null;}
@@ -221,13 +277,16 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
     }
     async Task Sweep(Catalog db, bool restart, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
         foreach (var job in await db.Jobs.Where(j => j.Type == JobType && (j.Status == "queued" || j.Status == "running")).ToListAsync(ct))
         {
             var command = JobRunner.Decode<ReviewScanCommand>(job.Payload);
-            if (restart || CurrentGrant?.SessionId != command.SessionId || CurrentGrant?.Active(now) != true || command.DeadlineUtc <= now || job.CancelRequested)
-            { job.Status = job.CancelRequested ? "cancelled" : "failed"; job.Error = restart ? "API restarted. Start a worker session and retry; no partial inventory was registered." : "Scan deadline or session ended. Retry with a connected worker; no partial inventory was registered."; job.UpdatedUtc = DateTime.UtcNow; }
+            var grant=CurrentGrant;var now=clock.GetUtcNow();
+            string? fault=restart?"API restarted. Start a worker session and retry; no partial inventory was registered.":
+                RunFault(job,command,grant,now);
+            if (fault is not null || job.CancelRequested)
+            { job.Status = job.CancelRequested ? "cancelled" : "failed"; job.Error = fault??"Scan cancelled; no partial inventory was registered."; Stamp(job,now); activeRuns.Remove(job.Id); }
         }
+        if(restart){activeRuns.Clear();Volatile.Write(ref lastWorker,null);}
         await db.SaveChangesAsync(ct);
     }
     public override async Task StartAsync(CancellationToken ct)

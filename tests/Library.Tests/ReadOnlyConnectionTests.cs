@@ -3,6 +3,7 @@ using Library.Api;
 using Library.Execution;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 namespace Library.Tests;
 
@@ -11,8 +12,14 @@ public class ReadOnlyConnectionTests
     sealed class Database : IDbContextFactory<Catalog>, IDisposable
     {
         readonly SqliteConnection connection = new("Data Source=:memory:");
-        public Database() { connection.Open(); using var db = CreateDbContext(); db.Database.EnsureCreated(); }
-        public Catalog CreateDbContext() => new(new DbContextOptionsBuilder<Catalog>().UseSqlite(connection).Options);
+        readonly SaveChangesInterceptor? interceptor;
+        public Database(SaveChangesInterceptor? interceptor=null) { this.interceptor=interceptor;connection.Open(); using var db = CreateDbContext(); db.Database.EnsureCreated(); }
+        public Catalog CreateDbContext()
+        {
+            var options=new DbContextOptionsBuilder<Catalog>().UseSqlite(connection);
+            if(interceptor is not null)options.AddInterceptors(interceptor);
+            return new(options.Options);
+        }
         public Task<Catalog> CreateDbContextAsync(CancellationToken ct = default) => Task.FromResult(CreateDbContext());
         public void Dispose() => connection.Dispose();
     }
@@ -80,4 +87,161 @@ public class ReadOnlyConnectionTests
         Assert.False(connection.Authorize("http://evil.example","Bearer "+new string('a',64)));
         Assert.DoesNotContain(profile.TokenSha256,JsonSerializer.Serialize(connection.Status(false)));
     }
+
+    // No real sleeping or dependence on the host UTC clock. The fake
+    // supplies elapsed monotonic and wall time independently.
+    sealed class ManualClock : TimeProvider
+    {
+        DateTimeOffset utc=new(2027,1,1,12,0,0,TimeSpan.Zero);
+        long timestamp;
+        public override DateTimeOffset GetUtcNow()=>utc;
+        public override long GetTimestamp()=>timestamp;
+        public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+        public void Move(TimeSpan elapsed,TimeSpan wall){timestamp+=elapsed.Ticks;utc+=wall;}
+        public void Advance(TimeSpan interval)=>Move(interval,interval);
+        public void Jump(TimeSpan interval)=>Move(TimeSpan.Zero,interval);
+    }
+    sealed class BeforeSave : SaveChangesInterceptor
+    {
+        internal Action? Once;
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result,CancellationToken cancellationToken=default)
+        {
+            var action=Once;Once=null;action?.Invoke();return base.SavingChangesAsync(eventData,result,cancellationToken);
+        }
+    }
+    static ReviewConnectionProfile TimedProfile(ManualClock clock,TimeSpan? remaining=null,TimeSpan? issueOffset=null)=>
+        new(Guid.NewGuid().ToString("N"),@"C:\synthetic\samples","http://127.0.0.1:5095",DerivedMedia.Digest(new string('a',64)),
+            clock.GetUtcNow()+(issueOffset??TimeSpan.FromMinutes(-1)),clock.GetUtcNow()+(remaining??TimeSpan.FromDays(1)));
+    static JsonElement Status(ReadOnlyConnection connection)=>JsonSerializer.SerializeToElement(connection.Status(false));
+    static string Durable(Database db)
+    {using var current=db.CreateDbContext();return current.Integrations.Single(x=>x.Id=="read-only-worker-connection").Payload;}
+
+    [Theory]
+    [InlineData(-1500)]
+    [InlineData(1500)]
+    public async Task SubstantialUtcDiscontinuityInvalidatesExactLeasePermanentlyUntilExplicitFreshConnect(int deviation)
+    {
+        using var db=new Database();var clock=new ManualClock();var profile=TimedProfile(clock);
+        var connection=new ReadOnlyConnection(new(){ReadOnlyConnection=profile},db,null,clock);
+        await connection.Initialize(default);await connection.Connect(profile.Folder,default);
+        var first=connection.Lease!;string persisted=Durable(db);
+        Assert.NotNull(connection.Grant);
+        clock.Move(TimeSpan.FromSeconds(10),TimeSpan.FromSeconds(10)+TimeSpan.FromMilliseconds(deviation));
+        Assert.Null(connection.Grant);Assert.Null(connection.Lease);
+        var status=Status(connection);Assert.Equal("session-expired",status.GetProperty("state").GetString());Assert.True(status.GetProperty("canConnect").GetBoolean());
+        Assert.Equal(persisted,Durable(db)); // observed invalidation never writes or extends historical lease
+        clock.Jump(TimeSpan.FromMilliseconds(-deviation)); // wall time recovers
+        Assert.Null(connection.Grant);Assert.Null(connection.Lease);
+        Assert.True(connection.Authorize(profile.ApiOrigin,"Bearer "+new string('a',64))); // profile only, no lease
+        await connection.Connect(profile.Folder,default);
+        Assert.NotEqual(first.SessionId,connection.Lease!.SessionId);
+        Assert.Equal(clock.GetUtcNow(),connection.Lease.IssuedUtc);
+        Assert.Equal(profile.ExpiresUtc,connection.Profile!.ExpiresUtc);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>connection.Connect(profile.Folder,default));
+    }
+
+    [Fact]
+    public async Task SmallClockDeviationCannotExtendElapsedLeaseAndBeforeIssueIsStrict()
+    {
+        using var db=new Database();var clock=new ManualClock();var profile=TimedProfile(clock);
+        var connection=new ReadOnlyConnection(new(){ReadOnlyConnection=profile},db,null,clock);
+        await connection.Initialize(default);await connection.Connect(profile.Folder,default);
+        var first=connection.Lease!;
+        clock.Move(TimeSpan.FromMinutes(59),TimeSpan.FromMinutes(59)-TimeSpan.FromMilliseconds(500));
+        Assert.Equal(first,connection.Lease);Assert.Equal(first.ExpiresUtc,connection.Grant!.ExpiresUtc);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.True(clock.GetUtcNow()<first.ExpiresUtc); // wall still has 0.5 seconds
+        Assert.Null(connection.Lease);Assert.Null(connection.Grant); // elapsed cap dominates
+        clock.Jump(TimeSpan.FromMilliseconds(500));Assert.Null(connection.Lease);
+        await connection.Connect(profile.Folder,default);
+        var second=connection.Lease!;
+        clock.Jump(TimeSpan.FromMilliseconds(-100));
+        Assert.True(clock.GetUtcNow()<second.IssuedUtc);
+        Assert.Null(connection.Lease);
+        clock.Jump(TimeSpan.FromMilliseconds(100));Assert.Null(connection.Grant);
+    }
+
+    [Fact]
+    public async Task ExactThresholdAndNegativeElapsedCannotRebaseLease()
+    {
+        using var db=new Database();var clock=new ManualClock();var profile=TimedProfile(clock);
+        var connection=new ReadOnlyConnection(new(){ReadOnlyConnection=profile},db,null,clock);
+        await connection.Initialize(default);await connection.Connect(profile.Folder,default);
+        var first=connection.Lease!;
+        clock.Move(TimeSpan.FromSeconds(5),TimeSpan.FromSeconds(6));
+        Assert.Equal(first,connection.Lease); // exactly one second is tolerated
+        clock.Jump(TimeSpan.FromTicks(1));
+        Assert.Null(connection.Lease);
+        clock.Jump(TimeSpan.FromSeconds(-1)-TimeSpan.FromTicks(1));
+        Assert.Null(connection.Lease);
+        await connection.Connect(profile.Folder,default);
+        // A broken elapsed provider moving backwards also cannot grant.
+        clock.Move(TimeSpan.FromTicks(-1),TimeSpan.Zero);
+        Assert.Null(connection.Grant);
+        clock.Move(TimeSpan.FromTicks(1),TimeSpan.Zero);Assert.Null(connection.Lease);
+    }
+
+    [Fact]
+    public async Task ObservedAbsoluteProfileExpiryCannotBeReauthorizedByBackwardUtcButFutureIssueIsTemporary()
+    {
+        using var db=new Database();var clock=new ManualClock();var profile=TimedProfile(clock,TimeSpan.FromSeconds(20));
+        var options=new LibraryOptions{ReadOnlyConnection=profile};var connection=new ReadOnlyConnection(options,db,null,clock);
+        await connection.Initialize(default);await connection.Connect(profile.Folder,default);
+        Assert.Equal(profile.ExpiresUtc,connection.Lease!.ExpiresUtc);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.Null(connection.Lease);Assert.False(connection.Authorize(profile.ApiOrigin,"Bearer "+new string('a',64)));
+        clock.Jump(TimeSpan.FromSeconds(-5));
+        Assert.True(profile.Active(clock.GetUtcNow())); // absolute wall now appears active again
+        Assert.Null(connection.Grant);Assert.False(connection.Authorize(profile.ApiOrigin,"Bearer "+new string('a',64)));
+        Assert.Equal("authorization-expired",Status(connection).GetProperty("state").GetString());
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>connection.Connect(profile.Folder,default));
+        // A distinct, explicitly configured static identity is not the
+        // expired profile. Temporal before-issue refusal must not latch it.
+        var future=TimedProfile(clock,TimeSpan.FromMinutes(3),TimeSpan.FromSeconds(2));
+        options.ReadOnlyConnection=future;await connection.Initialize(default);
+        Assert.False(connection.Authorize(future.ApiOrigin,"Bearer "+new string('a',64)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>connection.Connect(future.Folder,default));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await connection.Connect(future.Folder,default);
+        Assert.Equal(future.ExpiresUtc,connection.Lease!.ExpiresUtc);
+    }
+
+    [Fact]
+    public async Task PersistedLeaseCanNeverGrantAfterClockJumpDuringSaveOrRestart()
+    {
+        var before=new BeforeSave();using var db=new Database(before);var clock=new ManualClock();var profile=TimedProfile(clock);
+        var options=new LibraryOptions{ReadOnlyConnection=profile};var connection=new ReadOnlyConnection(options,db,null,clock);
+        await connection.Initialize(default);before.Once=()=>clock.Jump(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>connection.Connect(profile.Folder,default));
+        Assert.Null(connection.Lease);Assert.Null(connection.Grant);
+        using var saved=JsonDocument.Parse(Durable(db));
+        string refused=saved.RootElement.GetProperty("lease").GetProperty("sessionId").GetString()!;
+        clock.Jump(TimeSpan.FromSeconds(-2));Assert.Null(connection.Lease);
+        await connection.Connect(profile.Folder,default);Assert.NotEqual(refused,connection.Lease!.SessionId);
+        string live=connection.Lease.SessionId;
+        var restarted=new ReadOnlyConnection(options,db,null,clock);
+        Assert.Null(restarted.Lease);Assert.Null(restarted.Grant); // durable lease not an anchor
+        await restarted.Initialize(default);Assert.Null(restarted.Lease);
+        await restarted.Connect(profile.Folder,default);Assert.NotEqual(live,restarted.Lease!.SessionId);
+    }
+
+    [Fact]
+    public async Task FailedPersistenceCannotGrantAndDisconnectedCredentialClockObservationIsSticky()
+    {
+        var before=new BeforeSave();using var db=new Database(before);var clock=new ManualClock();var profile=TimedProfile(clock);
+        var connection=new ReadOnlyConnection(new(){ReadOnlyConnection=profile},db,null,clock);
+        await connection.Initialize(default);string disconnected=Durable(db);
+        before.Once=()=>throw new IOException("Invented persistence failure.");
+        await Assert.ThrowsAsync<IOException>(()=>connection.Connect(profile.Folder,default));
+        Assert.Null(connection.Lease);Assert.Null(connection.Grant);Assert.Equal(disconnected,Durable(db));
+        await connection.Connect(profile.Folder,default);var live=connection.Lease!;
+        clock.Move(TimeSpan.FromSeconds(10),TimeSpan.FromSeconds(8));
+        // Exact matching profile credentials may still authenticate to poll,
+        // but that observation invalidates the exact previously live lease.
+        Assert.True(connection.Authorize(profile.ApiOrigin,"Bearer "+new string('a',64)));
+        clock.Jump(TimeSpan.FromSeconds(2));Assert.Null(connection.Grant);
+        await connection.Connect(profile.Folder,default);Assert.NotEqual(live.SessionId,connection.Lease!.SessionId);
+    }
+
 }

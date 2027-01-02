@@ -85,3 +85,15 @@ identity may therefore require a separate reviewed reauthorization/migration
 (which is intentionally not offered yet). Prior volumes are retained, never
 silently adopted as current. Rollback after ResumeIntent remains refused.
 No ordinary candidate starts from an old or absent authority.
+
+### Clock discontinuity during a read-only scan
+
+The read-only worker's recent contact and each newly queued scan have
+process-local elapsed-time limits. The scan also retains its exact absolute
+session authorization and command deadline. A clock discontinuity (including a
+backward UTC step that would reverse the job's recorded time order) refuses the
+scan; a previous timestamp is retained rather than inventing a future failure
+time. No partial inventory is registered, even if the discontinuity is detected
+during the final catalog transaction. Reconnect and explicitly queue a fresh
+scan only after the Windows host and Linux Docker clock are stable. No automatic
+retry, clock change or authority extension is performed.
