@@ -59,9 +59,10 @@ This is not archive or encode authorization. Linux deterministic tests cover
 exact Docker/request/profile bindings and source/root consent checks. The
 Windows-only generated namespace test covers direct credential file creation,
 readback and collision/rename/write refusal; it is not an actual provisioned
-credential. The existing DPAPI test covers invented bytes. A generated
-installed Windows/Docker qualification with actual local worker Connect,
-scan, revoke, expiry and duplicate refusal is required before real use.
+credential. The existing DPAPI test covers invented bytes. The exact generated installed Windows/Docker qualification using actual local
+worker Connect, scan, revoke, expiry and duplicate refusal has passed the
+reviewed P0 native gate. It exercises invented source media and does not grant
+authority for real-source use or a live upgrade.
 
 ### Lifecycle and explicit renewal
 
@@ -127,9 +128,7 @@ Linux contract tests cover initial/renewal receipt reconstruction, exact
 container/context and prior digest identity, next-generation bounds, fresh
 access identity and fixed renewal arguments. The Windows native gated
 credential test uses only invented bytes to verify old namespace read-only
-pins and fresh create-only state. Actual installed generated Docker renewal,
-current-user DPAPI and foreground Connect/scan/revoke remain qualification
-requirements; these tests do not create or use a real credential.
+pins and fresh create-only state. The separate [PR 38](https://github.com/sola-palantir/Library/pull/38) generated installed Docker renewal qualification passed actual current-user DPAPI, foreground Connect/scan/revoke, old bearer refusal and old signed authority refusal in the same catalog process. The follow-up new generation received a fresh signed proof without a second encode. Qualification uses only generated credentials and media; separate approval is still required for a real source.
 
 ### Clock discontinuity during a read-only scan
 

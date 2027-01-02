@@ -4,7 +4,9 @@
 
 Library is a local-first media catalog and preservation workspace for movies and TV. A React web interface and .NET API keep catalog metadata, jobs, backup plans and history in SQLite. A separately controlled native Windows companion handles qualified local media operations.
 
-> **Current status: controlled preview.** The normal catalog remains catalog-only. Read-only Windows inspection and source-bound candidate encoding/recovery require explicitly approved isolated sessions, not an automatic production media pipeline. The Recovery workspace entry is informational; opening an installed foreground session requires a current Ready installation with the exact retained recovery capability and separately approved plan. Disc burning, release signing, persistent production pairing and automatic Plex promotion remain gated.
+> **Current status: controlled preview.** A standard installation is catalog-only by default. The reviewed P0 ordinary installed workflow supports explicitly authorized read-only Windows inspection, strict single-title SDR candidate creation in a separate foreground workspace, and independently approved promotion of a completed signed candidate to a distinct library copy. None of these grants automatic production execution. Retained-candidate recovery is a separate staging-only route. Disc burning, release signing, real-media qualification and automatic Plex promotion remain gated.
+
+**Qualification status (January 2, 2027):** generated installed CPU/GPU candidate creation, same-folder credential renewal, verified promotion/registration, no-start cancellation and separate paused catalog restore have passed their native qualification gates ([PR 37](https://github.com/sola-palantir/Library/pull/37), [PR 38](https://github.com/sola-palantir/Library/pull/38), [PR 39](https://github.com/sola-palantir/Library/pull/39)). The additional actual rendered browser gate ([PR 40](https://github.com/sola-palantir/Library/pull/40)) has passed the generated GPU case; the rendered CPU case is pending review. These results concern invented media and isolated installations, not an upgrade of an existing personal catalog, visual/audio quality approval of a real title, or a public release.
 
 [User guide](docs/user-guide.md) · [Workflow](#workflow) · [Deployment guide](docs/deployment.md) · [Development](docs/development.md) · [Release process](docs/release-process.md)
 
@@ -14,9 +16,10 @@ Library is a local-first media catalog and preservation workspace for movies and
 | --- | --- |
 | **Library / Inbox** | Browse catalog copies, distinguish source from library, inspect metadata and review retention. |
 | **Organize** | Preview metadata edits, naming and copy plans; review destinations before changes. Actual file operations require a qualified execution mode. |
-| **Media review** | Import FFprobe observations and HandBrake preset references; review audio/subtitle selection; connect an explicitly approved read-only Windows worker when configured. |
+| **Media review** | Connect an explicitly approved local read-only worker, review saved native observations, tracks and profiles, and download an exact catalog-bound selection. Imported FFprobe or HandBrake references and synthetic examples remain advisory. |
 | **Recovery workspace** | Learn how to launch the exact separately approved retained-candidate recovery session from the retained package; no recovery runs inside the normal catalog. |
-| **Candidate jobs** | In a separate administrator-approved session, start a reviewed CPU RF20 or GPU CQ24 candidate and see measured progress. Recovery uses the separate dedicated workspace. |
+| **Candidate jobs** | In a separate locally approved session, explicitly start one eligible 1080p SDR CPU RF20 or GPU CQ24 candidate. Monitor measured progress and request cooperative cancellation; no running pause/resume. Recovery uses a separate dedicated workspace. |
+| **Promotion review** | Review an exact stopped signed ordinary candidate and separately approve one distinct copy through the local Manager and browser. Registration requires independent readback and another explicit local approval. |
 | **Discs** | Plan capacity and season coverage, review manifests and backup history; physical writing/read-back require separate approval and qualification. |
 | **Jobs / Settings** | Inspect operation state; manage catalog preferences, export backups, and review eligible software updates. |
 
@@ -50,27 +53,34 @@ Captured from the actual Windows API and production-built React UI of the qualif
 
 ```mermaid
 flowchart TD
-  A["Catalog or inspect source<br/>read-only when configured"] --> B["Review metadata, tracks and preset"]
-  B --> C{"Exact source and plan<br/>approved for isolated candidate?"}
-  C -->|No| D["Keep review; resolve unknowns"]
-  C -->|Yes| E{"Eligible strict SDR input?"}
-  E -->|No / HDR / unknown| D
-  E -->|Yes| F["CPU RF20 or GPU CQ24<br/>approved job"]
-  F --> G["Encode to owned staging partial<br/>validate frames, tracks, timing and decode"]
-  G --> H{"Verified exactly?"}
-  H -->|Yes| I["Candidate staged<br/>not library or archive"]
-  H -->|No / interrupted| J["Retain evidence; review required"]
-  J --> D
-  O["Distinct historical, explicitly opted-in<br/>retained DTS candidate lineage"] --> K{"Exact recovery plan separately approved?"}
-  K -->|Yes| L["Open dedicated Recovery workspace<br/>re-verify or reconcile; no re-encode"]
+  A["Local review-access wizard<br/>explicit Connect and read-only scan"] --> B["Inspect saved source, review tracks<br/>choose profile and download exact selection"]
+  B --> C{"Eligible strict 1080p AVC/MKV SDR<br/>with current authorized source?"}
+  C -->|No / HDR / unknown| D["Keep review; resolve unknowns<br/>no automatic retry"]
+  C -->|Yes| E["Local candidate wizard<br/>separate source proof and plan approvals"]
+  E --> F["Foreground Candidate workspace<br/>explicit Start approved candidate"]
+  F --> G["CPU RF20 or GPU CQ24 to owned staging<br/>independently verify and sign"]
+  G --> H{"Exact signed result accepted?"}
+  H -->|Yes| I["Ordinary staged candidate<br/>not registered or archive-ready"]
+  H -->|No / interrupted| J["Retain source, staging and evidence<br/>review required; no generic retry"]
+  I --> M{"Independent playback and quality review<br/>separate promotion approved?"}
+  M -->|No| S["Retain staged candidate"]
+  M -->|Yes| N["Download staging review and close workspace<br/>local promotion wizard"]
+  N --> Q["Review destination and exact plan<br/>browser approval plus separate local one-copy consent"]
+  Q --> R{"Native start admitted<br/>and verified distinct copy?"}
+  R -->|Never started| T["Only exact untouched approved reservation<br/>may be separately cancelled"]
+  R -->|Started but uncertain| J
+  R -->|Verified signed publication| U["Separate local registration consent<br/>fresh independent source/stage/final readback"]
+  U -->|Accepted| V["Distinct library copy registered<br/>original and staging retained"]
+  U -->|Declined or refused| J
+  O["Distinct historical, explicitly reviewed<br/>retained DTS candidate lineage"] --> K{"Exact recovery plan separately approved?"}
+  K -->|Yes| L["Dedicated Recovery workspace<br/>re-verify or reconcile; no re-encode"]
   K -->|No| D
-  L -->|Verified| I
-  L -->|Refused| P["Retain evidence; review required<br/>no automatic retry"]
-  I --> M["Human playback / quality review"]
-  M -.-> N["Future separately qualified<br/>promotion / archive / read-back"]
+  L -->|Verified| W["Recovered staging only<br/>not eligible for ordinary promotion"]
+  L -->|Refused| J
+  V -.-> X["Archive, physical read-back and live Plex<br/>remain separate qualification gates"]
 ```
 
-**Source files remain intact.** The dashed step is not enabled by candidate completion. Metadata preview, candidate proof and physical-disc verification are different kinds of evidence.
+**Source files remain intact.** The ordinary promotion route requires a stopped, signed, strictly qualified ordinary candidate and the current source-review generation; it is not enabled merely by candidate completion or successful recovery. Registration does not confer archive eligibility or publish to Plex. Visual/audio review and any live use remain separate decisions.
 
 ## Encoding profiles
 
@@ -117,8 +127,9 @@ Use the [deployment guide](docs/deployment.md) for offline updates, interruption
 
 - [Development](docs/development.md) and [contributing](CONTRIBUTING.md)
 - [Deployment qualification](docs/deployment-qualification.md)
-- [Read-only worker connection](docs/read-only-connection.md) and [media policy](docs/media-inspection.md)
-- [Manager-mediated isolated candidate and recovery qualification](docs/native-candidate-managed-app.md)
+- [Installed local read-only review and renewal](docs/installed-review-access-wizard.md), [media policy](docs/media-inspection.md)
+- [Ordinary approved candidate workflow](docs/user-guide.md#5-create-a-candidate-explicit-isolated-workflow-only) and [isolated candidate/recovery qualification](docs/native-candidate-managed-app.md)
+- [Local promotion, independent registration and no-start cancellation](docs/installed-promotion-wizard.md)
 - [Preservation audit and offline restore](docs/audits-restore.md)
 - [Changelog](CHANGELOG.md)
 

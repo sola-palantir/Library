@@ -1,7 +1,6 @@
 # Manager-mediated actual app candidate qualification
 
-This slice contains explicit disposable **Windows generated-fixture qualification** and a separately opt-in administrator-reviewed strict full-title candidate scope, not an enabled production installation. The normal Manager/Docker deployment,
-catalog-only default, and the previous invented UI fixture remain unchanged.
+This guide retains the explicit disposable **Windows generated-fixture qualification** and separately opt-in administrator-reviewed strict full-title candidate procedures. A standard Manager/Docker installation remains catalog-only by default. The separately approved ordinary installed catalog-bound workflow is now implemented; use the [ordinary installed workflow](#ordinary-installed-catalog-bound-candidate-workflow) and [user guide](user-guide.md) for the local operator path. The older generated-only and unbound qualification procedures below are not a production installation or a substitute for live-source review.
 The qualification package contains the actual API, production-built React client,
 Manager, Companion, and native fixture preparation executable with exact
 commit/tree and per-file hash manifest.
@@ -287,15 +286,15 @@ generated input in a fresh external synthetic source parent and the actual
 local Companion preparation entry. See its README. No actual real media
 qualification has been completed for this scope.
 
-## Still not production-approved
+## Standalone legacy scope: still not production-approved
 
-This isolated full-title path assumes trusted local administrator custody of
+This older unbound isolated full-title path assumes trusted local administrator custody of
 exact package, plan and dedicated directories, not an installed Windows
 service, general Docker-to-Windows remote transport or arbitrary source
-enrollment. General installed use still requires OS-protected identities,
-package/config ACLs, durable pairing/witness lineage across restarts,
-explicit recovery review, actual real-source and playback qualification,
-and backup/deployment quiesce gates. HDR, Dolby Vision/HDR10+, optional
+enrollment. This standalone path does not establish the authorization, current source
+generation or installed maintenance/restore behavior of the separate ordinary
+workflow. Independent real-source and playback qualification, live deployment
+approval, and the applicable backup/deployment quiesce gates remain required. HDR, Dolby Vision/HDR10+, optional
 editorial clocks and normalized DTS final-path terminal receipts remain
 separately unqualified for this scope and fail closed; never strip metadata.
 Candidate completion does not grant archive eligibility, catalog import or
@@ -532,15 +531,53 @@ proof, synthetic/import-only probes are not a source selection, and a blocked
 selection cannot proceed. A missing prior content SHA remains missing until the
 native read-only proof freshly hashes the exact selected original.
 
-This staged delivery is deliberately separate from ordinary catalog authority.
-Current supported preparation accepts only an explicitly reviewed current
+The selection remains deliberately separate from ordinary catalog authority.
+Supported preparation accepts only an explicitly reviewed current
 selection with an active matching read-only scan root, strict 1080p AVC/MKV
 whole-title source proof, and immutable full-title plans. HDR10+, Dolby Vision,
 unknown/unsupported metadata or unsupported stream/profile combinations do not
 fall back to lossy execution. There is no automatic selection approval, source
 write, replacement, archive, Plex operation, or promotion.
 
-### Local read-only proof and independent plan review
+### Ordinary installed catalog-bound candidate workflow
+
+For the trusted ordinary installed path, use the exact current Ready
+retained single-file `recovery-workspace/manager/Library.Manager.exe`.
+Provision and explicitly Connect a current approved read-only worker
+through the [installed access/renewal wizard](installed-review-access-wizard.md),
+then Inspect the observed file and download the exact catalog selection
+from Media review. Launch locally:
+
+```powershell
+& $nativeManager candidate-wizard
+```
+
+Choose the exact downloaded selection, same authorized source folder,
+pinned tools, and a separate existing local NTFS staging parent not longer
+than 78 UTF-16 characters. The wizard refuses unsupported projected paths
+before proof or plan approval. Explicitly approve the fresh read-only
+whole-title proof, then separately review and approve the immutable
+plan and exact current signed catalog authority. The local Manager
+provisions only the bounded per-job signer through the fixed trusted
+current Docker-admin operation. No private signing material or filesystem
+path is issued by the browser. It authenticates the actual retained peer
+and exclusive installation lease, rechecks currency at admission and just
+before durable claim, and opens the distinct foreground Candidate workspace.
+Only an explicit **Start approved candidate** can consume that one approval.
+
+Eligible input remains independently proven strict 1080p AVC/MKV SDR; the
+ordinary scope refuses HDR10+, Dolby Vision, unknown metadata, optional
+editorial-clock and DTS normalization policies. CPU RF20 and GPU CQ24
+are the two controlled profiles. No general queue or active encode
+pause/resume is introduced. Upon signed acceptance, retain the original and
+staging file. For a separately reviewed ordinary completed candidate only,
+see [local promotion and independent registration](installed-promotion-wizard.md).
+A supported recovered DTS staging result is never ordinary signed promotion
+evidence. Generated installed qualification and actual rendered checks are
+documented in the [qualification package guide](../tests/Library.ManagedCandidateQualification/README.md);
+these are not evidence of general real-source/real-device readiness.
+
+### Lower-level local read-only proof and independent plan review (qualification/operator reference)
 
 Use the exact manifest-verified Windows Companion (in the installed/package
 `recovery-workspace/companion/Library.Companion.exe` or matching disposable
@@ -602,7 +639,12 @@ one final argument: `$reviewedSelectionSha`. The plan now contains
 `catalogSelectionSha256`; Manager/API/Companion reread the canonical bound
 selection and independently match the approved command/source mapping. Legacy
 strict standalone qualification plans omit this new optional field and are not
-silently treated as catalog-bound. The installed catalog-connected foreground Candidate workspace in this milestone is generated qualification-only. It requires the exact retained native package, independently provisioned short-lived signed catalog authority and actual local supervisor peer/lease authentication. Ordinary installed execution remains disabled.
+silently treated as catalog-bound. The lower-level generated responder
+procedure below remains generated qualification-only. The separate trusted
+ordinary installed wizard uses the fixed ordinary per-job signed authority,
+exact retained package and actual local supervisor peer/lease authentication
+described above; do not substitute a generated responder or a manual launch
+for that operator workflow.
 
 The catalog's read-only `/api/media/candidate-selection/verify` checks canonical
 selection bytes against the current exact row, edition/title revision, observed
