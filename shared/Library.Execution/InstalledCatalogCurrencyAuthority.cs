@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Http.Headers;
@@ -54,6 +55,12 @@ public static class InstalledCatalogCurrency
     public const int MaximumRequestBytes=2*CatalogCandidateSelectionContract.MaximumBytes+4096;
     public const int MaximumProvisionBytes=MaximumRequestBytes;
     const int MaximumProofBytes=8192;
+    static readonly TimeSpan ChallengeLifetime=TimeSpan.FromSeconds(15);
+    // Windows and the ordinary Linux Docker service have distinct UTC clocks.
+    // Only their ordering comparisons permit this bounded difference; both
+    // clocks still enforce the actual authority interval and nonce lifetime.
+    static TimeSpan ClockOrderingTolerance(InstalledCatalogCurrencyAuthority authority)=>
+        authority.Scope==OrdinaryScope?TimeSpan.FromSeconds(1):TimeSpan.Zero;
     static readonly UTF8Encoding Utf8=new(false,true);
     static readonly JsonSerializerOptions Strict=new(ExecutionContract.Json){PropertyNameCaseInsensitive=false,
         UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,AllowDuplicateProperties=false,MaxDepth=32};
@@ -142,19 +149,25 @@ public static class InstalledCatalogCurrency
         _=CatalogCandidateSelectionContract.ReadApproved(selectionBytes,authority.SelectionSha256);
         var request=new InstalledCatalogCurrencyChallenge(1,authoritySha256,authority.PlanSha256,authority.SelectionSha256,
             Utf8.GetString(selectionBytes),Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),now,authority.JobId);
-        ValidateChallenge(authority,authoritySha256,request,now);
+        ValidateChallengeCore(authority,authoritySha256,request,now,false);
         return request;
     }
     public static void ValidateChallenge(InstalledCatalogCurrencyAuthority authority,string authoritySha256,
-        InstalledCatalogCurrencyChallenge request,DateTimeOffset now)
+        InstalledCatalogCurrencyChallenge request,DateTimeOffset now)=>
+        ValidateChallengeCore(authority,authoritySha256,request,now,true);
+    static void ValidateChallengeCore(InstalledCatalogCurrencyAuthority authority,string authoritySha256,
+        InstalledCatalogCurrencyChallenge request,DateTimeOffset now,bool responderClock)
     {
         Validate(authority,authoritySha256,authority.InstallationId,authority.ManifestSha256,authority.PlanSha256,authority.SelectionSha256,now);
         Require(request.Version==1&&request.AuthoritySha256==authoritySha256&&request.PlanSha256==authority.PlanSha256&&
-            request.SelectionSha256==authority.SelectionSha256&&request.JobId==authority.JobId&&Hash(request.Nonce)&&request.RequestedUtc.Offset==TimeSpan.Zero&&
-            request.RequestedUtc<=now&&now-request.RequestedUtc<=TimeSpan.FromSeconds(15)&&
+            request.SelectionSha256==authority.SelectionSha256&&request.JobId==authority.JobId&&Hash(request.Nonce)&&
             request.SelectionJson is {Length:>0 and <=CatalogCandidateSelectionContract.MaximumBytes}&&
             Utf8.GetByteCount(ExecutionContract.Serialize(request))<=MaximumRequestBytes,
-            "stale or mismatched native applicability challenge");
+            "mismatched native applicability challenge");
+        Require(request.RequestedUtc.Offset==TimeSpan.Zero&&request.RequestedUtc>=authority.IssuedUtc&&
+            request.RequestedUtc<authority.ExpiresUtc&&
+            request.RequestedUtc-now<=(responderClock?ClockOrderingTolerance(authority):TimeSpan.Zero)&&
+            now-request.RequestedUtc<=ChallengeLifetime,"stale or out-of-window native applicability challenge time");
         _=CatalogCandidateSelectionContract.ReadApproved(Utf8.GetBytes(request.SelectionJson),request.SelectionSha256);
     }
     // Only the trusted provisioned catalog service calls this after its live
@@ -173,13 +186,19 @@ public static class InstalledCatalogCurrency
     public static void Verify(InstalledCatalogCurrencyAuthority authority,string authoritySha256,
         InstalledCatalogCurrencyChallenge expected,InstalledCatalogCurrencySignedProof signed,DateTimeOffset now)
     {
-        ValidateChallenge(authority,authoritySha256,expected,now);
+        ValidateChallengeCore(authority,authoritySha256,expected,now,false);
         var p=signed.Proof;
         Require(p is not null&&p.Version==1&&p.AuthoritySha256==authoritySha256&&p.PlanSha256==authority.PlanSha256&&
-            p.SelectionSha256==authority.SelectionSha256&&p.CatalogInstanceId==authority.CatalogInstanceId&&p.GenerationId==authority.GenerationId&&
-            p.ChallengeSha256==Digest(expected)&&p.JobId==authority.JobId&&p.Nonce==expected.Nonce&&p.RespondedUtc.Offset==TimeSpan.Zero&&
-            expected.RequestedUtc<=p.RespondedUtc&&p.RespondedUtc<=now&&signed.Signature is {Length:88},
-            "signed proof does not bind the fresh challenge and current installed catalog");
+            p.SelectionSha256==authority.SelectionSha256,"signed proof authority, plan or selection differs");
+        Require(p.CatalogInstanceId==authority.CatalogInstanceId&&p.GenerationId==authority.GenerationId&&p.JobId==authority.JobId,
+            "signed proof catalog instance, generation or job differs");
+        Require(p.ChallengeSha256==Digest(expected)&&p.Nonce==expected.Nonce,"signed proof challenge or nonce differs");
+        Require(p.RespondedUtc.Offset==TimeSpan.Zero&&p.RespondedUtc>=authority.IssuedUtc&&p.RespondedUtc<authority.ExpiresUtc,
+            "signed proof timestamp outside exact authority interval");
+        var tolerance=ClockOrderingTolerance(authority);
+        Require(expected.RequestedUtc-p.RespondedUtc<=tolerance&&p.RespondedUtc-now<=tolerance,
+            "signed proof UTC ordering outside allowed clock difference");
+        Require(signed.Signature is {Length:88},"signed proof signature length differs");
         byte[] signature;
         try{signature=Convert.FromBase64String(signed.Signature);}
         catch(FormatException error){throw new InvalidDataException("Catalog proof signature encoding.",error);}
@@ -204,9 +223,10 @@ public static class InstalledCatalogCurrency
         byte[] selectionBytes,CancellationToken cancellation=default)
     {
         Require(port is >=1024 and <=65535,"fixed installed catalog port");
+        long monotonicStart=Stopwatch.GetTimestamp();
         var challenge=Challenge(authority,authoritySha,selectionBytes,DateTimeOffset.UtcNow);
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));var ct=timeout.Token;
+        timeout.CancelAfter(ChallengeLifetime);var ct=timeout.Token;
         using var http=new HttpClient(new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false,
             AutomaticDecompression=DecompressionMethods.None,ConnectTimeout=TimeSpan.FromSeconds(5),MaxResponseHeadersLength=16})
             {Timeout=Timeout.InfiniteTimeSpan};
@@ -225,7 +245,10 @@ public static class InstalledCatalogCurrency
             Require(used is >0 and <=MaximumProofBytes,"bounded signed proof");
             var signed=JsonSerializer.Deserialize<InstalledCatalogCurrencySignedProof>(bytes.AsSpan(0,used),Strict)
                 ??throw new InvalidDataException("Installed responder proof missing.");
+            ct.ThrowIfCancellationRequested();
+            Require(Stopwatch.GetElapsedTime(monotonicStart)<=ChallengeLifetime,"native applicability challenge exceeded monotonic lifetime");
             Verify(authority,authoritySha,challenge,signed,DateTimeOffset.UtcNow);
+            Require(Stopwatch.GetElapsedTime(monotonicStart)<=ChallengeLifetime,"native applicability proof exceeded monotonic lifetime");
         }
         catch(Exception error)when(error is HttpRequestException or OperationCanceledException or JsonException or DecoderFallbackException)
         {throw new IOException("Authenticated installed catalog verification unavailable; no claim authorized.",error);}

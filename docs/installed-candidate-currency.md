@@ -53,3 +53,16 @@ NativeReceiptQualification.exe --prepare-managed-installed-catalog <full-title-p
 The process requires private redirected stdin. It first creates the existing 48-frame invented AVC/PCM/SRT source and native proof, then uses the actual pinned `ReadOnlyScanner` and `ReadOnlyReview.Accept` to persist a completed native scan/root mapping in a disposable sibling catalog. It uses the real `SelectCandidate` result and actual Companion catalog proof/plan preparation, and hosts the actual `MapReadOnlyReview` verification route, not a mocked success. The grant is bounded to the existing ten minutes. Wait for the exact `MANAGED_APP_PLAN`, plan digest, `MANAGED_APP_CATALOG_AUTHORITY_SHA256` and `MANAGED_APP_CATALOG_CURRENCY_READY=<port>` lines, keep this generated fixture process running through `scripts/qualify-installed-candidate.ps1`, passing the separate authority digest to the runner, then send `stop\n` or close its private stdin. No normal installed Docker catalog, external connection, production data or production installation change is involved. The separate generated home receives only its create-only public qualification authority, never a persisted private key. The old `--prepare-managed-catalog` standalone prep remains unchanged and is not sufficient for installed launch.
 
 The Windows hosted gate compiles the native prep and installed workspace, checks PowerShell syntax, and runs the generated sentinel host refusal/currency tests. Actual native installed apphost execution must remain a distinct generated qualification with the exact release and pinned tools; do not infer Windows readiness from Linux unit tests. The ordinary catalog API integration test verifies current title changes and review grant withdrawal over real loopback using its actual service/route.
+
+### Ordinary Windows / Docker UTC ordering
+
+The supported ordinary installation has separate Windows and Linux Docker UTC clocks.
+In a generated-only local diagnostic, the bracketed Linux guest clock lagged Windows
+by 142–265 ms across 20 samples (round trips mostly under 3 ms). The ordinary
+signed exchange therefore permits at most one second of difference **only** in
+request/response UTC ordering. Both sides still validate the exact authority's
+issued and expiry interval; the client enforces a 15-second UTC freshness check
+and a 15-second monotonic request deadline, with a single fresh random nonce and
+exact signed challenge/catalog/plan/generation/job identity. The generated
+same-host scope retains strict ordering. Outside the bound, the job is refused;
+there is no automatic retry or expiry extension.
