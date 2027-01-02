@@ -33,7 +33,7 @@ function NoReparseParent([string]$path){
  $item=Get-Item -LiteralPath $path
  while($null -ne $item){
   Require (!(($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) 'Unexpected reparse path'
-  if($item.PSIsContainer){$item=$item.Parent}else{$item=$item.Directory}
+  if($item -is [IO.DirectoryInfo]){$item=$item.Parent}else{$item=$item.Directory}
  }
 }
 Require ($IsWindows -and [Environment]::Is64BitProcess) 'Windows x64 generated rehearsal only'
