@@ -155,6 +155,29 @@ public sealed class OrdinaryReviewAccessTests
             Assert.True(restarted.Revoked);Assert.False(restarted.Authorize(r.Profile.ApiOrigin,"Bearer "+Token));
             await Assert.ThrowsAsync<InvalidOperationException>(()=>restarted.Connect(Folder,default));
             Assert.Equal(before,File.ReadAllBytes(record));
+            // Separate local approval after irreversible revoke. New token is
+            // initially disconnected; old exact token is never authorized again.
+            Assert.True(File.Exists(Path.Combine(scratch.ProfileDir,"revoked-000.json")));
+            var renewal=Renewal(r,1,DateTimeOffset.UtcNow,H('b'));
+            var renewalSha=D(renewal);
+            await Assert.ThrowsAsync<InvalidDataException>(()=>OrdinaryReviewAccessAdmin.RenewAsync(renewal,H('f'),scratch.Root,H('c')[..12],port,default));
+            var renewalReceipt=await OrdinaryReviewAccessAdmin.RenewAsync(renewal,renewalSha,scratch.Root,H('c')[..12],port,default);
+            Assert.Equal(InstalledReviewAccess.RenewalReceipt(renewal,renewalSha),renewalReceipt);
+            Assert.Equal(renewalReceipt,InstalledReviewAccess.ReadRenewalReceipt(Encoding.UTF8.GetBytes(ExecutionContract.Serialize(renewalReceipt)),renewal,renewalSha));
+            Assert.Equal(before,File.ReadAllBytes(record));
+            Assert.Null(connection.Lease);Assert.Null(connection.ActiveInstalledRequestSha256);
+            using(var oldWorker=await http.GetAsync("/api/review-connection/worker"))Assert.Equal(HttpStatusCode.Unauthorized,oldWorker.StatusCode);
+            http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",H('b'));
+            using(var newWorker=await http.GetAsync("/api/review-connection/worker"))Assert.Equal(HttpStatusCode.OK,newWorker.StatusCode);
+            Assert.Null(connection.Lease);Assert.True(File.Exists(Path.Combine(scratch.ProfileDir,"adopt-001.json")));
+            using(var freshConnect=await Post("/api/review-connection/connect",new{folder=Folder}))Assert.Equal(HttpStatusCode.OK,freshConnect.StatusCode);
+            Assert.Equal(renewalReceipt.ProfileReceipt.RequestSha256,connection.ActiveInstalledRequestSha256);
+            Assert.NotEqual(lease.SessionId,connection.Lease!.SessionId);
+            await Assert.ThrowsAsync<InvalidDataException>(()=>connection.WithActiveInstalledRequestSha256(sha,()=>true,default));
+            Assert.True(await connection.WithActiveInstalledRequestSha256(renewalReceipt.ProfileReceipt.RequestSha256,()=>true,default));
+            await Assert.ThrowsAsync<InvalidDataException>(()=>OrdinaryReviewAccessAdmin.RenewAsync(renewal,renewalSha,scratch.Root,H('c')[..12],port,default));
+            using(var newRevoked=await Post("/api/review-connection/revoke",new{}))Assert.True(newRevoked.IsSuccessStatusCode);
+            using(var refusedNew=await http.GetAsync("/api/review-connection/worker"))Assert.Equal(HttpStatusCode.Unauthorized,refusedNew.StatusCode);
         }
         finally{await app.StopAsync();}
     }
@@ -186,5 +209,189 @@ public sealed class OrdinaryReviewAccessTests
         File.WriteAllText(Path.Combine(torn.ProfileDir,"profile.partial"),"torn");
         Assert.Null(torn.Storage.ReadCurrent(DateTimeOffset.UtcNow));
         Assert.Throws<InvalidDataException>(()=>torn.Storage.Create(active,D(active),DateTimeOffset.UtcNow));
+    }
+
+    static InstalledReviewAccessRenewalRequest Renewal(InstalledReviewAccessProvisionRequest old,int generation,DateTimeOffset now,string token,string? folder=null)
+    {
+        var profile=old.Profile with{AccessId=Id(),TokenSha256=DerivedMedia.Digest(token),Folder=folder??old.Profile.Folder,
+            IssuedUtc=now.AddSeconds(-1),ExpiresUtc=now.AddMinutes(8)};
+        return new(1,InstalledReviewAccess.RenewalScope,old with{Profile=profile,ProfileSha256=D(profile)},old.Profile.AccessId,D(old),generation);
+    }
+    static InstalledReviewAccessRenewalReceipt Renew(Scratch scratch,InstalledReviewAccessRenewalRequest renewal)
+        =>scratch.Storage.Renew(renewal,D(renewal),DateTimeOffset.UtcNow,(old,now)=>
+        {using var db=scratch.Factory.CreateDbContext();ReadOnlyConnection.RequireIrreversiblePrior(ReadOnlyConnection.ReadState(db),old,now);});
+    [Fact]
+    public async Task LinuxRenewalRequiresExactTerminatedPriorAndRejectsReplayForkAndCredentialReuse()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        using var scratch=new Scratch();var now=DateTimeOffset.UtcNow;var initial=Request(5090,now);
+        scratch.Storage.Create(initial,D(initial),now);
+        var c=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);
+        var next=Renewal(initial,1,now,H('b'));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next)); // no durable prior
+        await c.Initialize(default);await c.Connect(Folder,default);
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next)); // live lease
+        await c.Disconnect(false,default);
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next)); // disconnected still active
+        await c.Disconnect(true,default);
+        var names=Directory.GetFiles(scratch.ProfileDir).Order().ToArray();
+        foreach(var different in new[]{@"C:\Invented\Other",@"c:\Invented\Review",@"C:\invented\Review"})
+        {
+            Assert.Throws<InvalidDataException>(()=>Renew(scratch,Renewal(initial,1,now,H('b'),different)));
+            Assert.Equal(names,Directory.GetFiles(scratch.ProfileDir).Order().ToArray());
+        }
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next with{Generation=2}));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next with{PreviousRequestSha256=H('f')}));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,Renewal(initial,1,now,Token)));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next with{Request=next.Request with{ManifestSha256=H('f')}}));
+        var receipt=Renew(scratch,next);
+        Assert.Equal(next.Request.Profile,c.Profile);Assert.Null(c.Lease);
+        Assert.False(c.Authorize(initial.Profile.ApiOrigin,"Bearer "+Token));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,next));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,Renewal(next.Request,2,now,H('c')))); // prior not adopted
+        Assert.True(await c.AuthorizeWorkerAsync(initial.Profile.ApiOrigin,"Bearer "+H('b'),default));
+        Assert.Null(c.Lease);
+        await Assert.ThrowsAnyAsync<Exception>(()=>c.Connect(@"C:\Invented\Other",default));
+        await c.Connect(next.Request.Profile.Folder,default);
+        Assert.Equal(receipt.ProfileReceipt.RequestSha256,c.ActiveInstalledRequestSha256);
+        await c.Disconnect(true,default);
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,Renewal(next.Request,2,now,Token)));
+        var third=Renewal(next.Request,2,DateTimeOffset.UtcNow,H('c'));
+        Renew(scratch,third);
+        var restarted=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);await restarted.Initialize(default);
+        Assert.Equal(third.Request.Profile,restarted.Profile);Assert.Null(restarted.Lease);
+        Assert.False(restarted.Authorize(initial.Profile.ApiOrigin,"Bearer "+Token));
+        Assert.False(restarted.Authorize(initial.Profile.ApiOrigin,"Bearer "+H('b')));
+        Assert.True(restarted.Authorize(initial.Profile.ApiOrigin,"Bearer "+H('c')));
+        Assert.Equal(3,scratch.Storage.ReadChain(DateTimeOffset.UtcNow)!.Count);
+    }
+    [Fact]
+    public async Task LinuxRetainedCrossFolderRenewalLineageIsNeverAdopted()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        using var scratch=new Scratch();var now=DateTimeOffset.UtcNow;var old=Request(5090,now);
+        scratch.Storage.Create(old,D(old),now);
+        var c=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);await c.Initialize(default);await c.Disconnect(true,default);
+        var initial=scratch.Storage.ReadChain(DateTimeOffset.UtcNow)![0];
+        // Invent a fully canonical retained linked record with an otherwise
+        // valid fresh request and recomputed digests, but a different root.
+        var bad=Renewal(old,1,now,H('b'),@"D:\Invented\Different");
+        var record=new OrdinaryReviewAccessRecord(1,initial.DataRootIdentity,bad.Request,D(bad.Request),bad,D(bad),now);
+        string path=Path.Combine(scratch.ProfileDir,"renewal-001.json");
+        using(var file=new FileStream(path,new FileStreamOptions{Mode=FileMode.CreateNew,Access=FileAccess.Write,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite}))
+            file.Write(Encoding.UTF8.GetBytes(ExecutionContract.Serialize(record)));
+        Assert.Throws<InvalidDataException>(()=>scratch.Storage.ReadChain(DateTimeOffset.UtcNow));
+        Assert.Null(c.Profile);Assert.Null(c.Lease);
+        Assert.False(await c.AuthorizeWorkerAsync(old.Profile.ApiOrigin,"Bearer "+H('b'),default));
+        Assert.False(c.Authorize(old.Profile.ApiOrigin,"Bearer "+Token));
+    }
+    sealed class RenewalClock(DateTimeOffset utc):TimeProvider
+    {
+        long stamp;
+        public override DateTimeOffset GetUtcNow()=>utc;
+        public override long GetTimestamp()=>stamp;
+        public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+        public void Move(TimeSpan wall,TimeSpan elapsed){utc+=wall;stamp+=elapsed.Ticks;}
+    }
+    [Fact]
+    public async Task LinuxClockInvalidationDoesNotAuthorizeRenewalOrRestorePriorGeneration()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        using var scratch=new Scratch();var now=DateTimeOffset.UtcNow.AddMinutes(-2);
+        var clock=new RenewalClock(now);var initial=Request(5090,now,now.AddMinutes(1));
+        scratch.Storage.Create(initial,D(initial),now);
+        var c=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage,clock);
+        await c.Initialize(default);await c.Connect(Folder,default);
+        var original=c.Lease;Assert.NotNull(original);
+        Assert.Equal(D(initial),c.ActiveInstalledRequestSha256);
+        clock.Move(TimeSpan.FromSeconds(2),TimeSpan.FromSeconds(4));
+        Assert.Null(c.ActiveInstalledRequestSha256);Assert.Null(c.Grant);
+        clock.Move(TimeSpan.FromSeconds(2),TimeSpan.Zero);
+        Assert.Null(c.Lease); // UTC correction never resurrects old lease
+        var next=Renewal(initial,1,clock.GetUtcNow(),H('b'));
+        InstalledReviewAccessRenewalReceipt Append()=>scratch.Storage.Renew(next,D(next),clock.GetUtcNow(),(old,at)=>{
+            using var db=scratch.Factory.CreateDbContext();ReadOnlyConnection.RequireIrreversiblePrior(ReadOnlyConnection.ReadState(db),old,at);});
+        Assert.Throws<InvalidDataException>(()=>Append()); // durable authority still live
+        await c.Connect(Folder,default);Assert.NotEqual(original,c.Lease);
+        clock.Move(TimeSpan.FromMinutes(1),TimeSpan.FromMinutes(1));
+        Assert.Null(c.Lease);Assert.False(c.Authorize(initial.Profile.ApiOrigin,"Bearer "+Token));
+        clock.Move(TimeSpan.FromMinutes(-1),TimeSpan.Zero);
+        Assert.False(c.Authorize(initial.Profile.ApiOrigin,"Bearer "+Token)); // sticky profile expiry
+        Assert.Throws<InvalidDataException>(()=>Append());
+        clock.Move(TimeSpan.FromMinutes(1),TimeSpan.Zero);
+        next=Renewal(initial,1,clock.GetUtcNow(),H('b'));
+        var receipt=Append();Assert.Null(c.Lease);Assert.Null(c.ActiveInstalledRequestSha256);
+        Assert.True(await c.AuthorizeWorkerAsync(next.Request.Profile.ApiOrigin,"Bearer "+H('b'),default));
+        Assert.Null(c.Lease);
+        await c.Connect(Folder,default);
+        Assert.Equal(receipt.ProfileReceipt.RequestSha256,c.ActiveInstalledRequestSha256);
+        Assert.False(c.Authorize(initial.Profile.ApiOrigin,"Bearer "+Token));
+        using(var db=scratch.Factory.CreateDbContext())
+        {
+            var durable=ReadOnlyConnection.ReadState(db)!;
+            Assert.Equal(1,durable.Generation);Assert.Equal(receipt.ProfileReceipt.RequestSha256,durable.RequestSha256);
+        }
+        await c.Disconnect(true,default);
+        Assert.Null(c.ActiveInstalledRequestSha256);
+        Assert.True(scratch.Storage.ReadChain(clock.GetUtcNow())![1].Revoked);
+    }
+
+    [Fact]
+    public async Task LinuxExpiredPriorRenewalAndRollbackOrTornMarkerNeverGrant()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        using var scratch=new Scratch();var historic=DateTimeOffset.UtcNow.AddHours(-2);var initial=Request(5090,historic);
+        scratch.Storage.Create(initial,D(initial),historic);
+        var c=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);await c.Initialize(default);
+        string prior;
+        using(var db=scratch.Factory.CreateDbContext())prior=db.Integrations.Single().Payload;
+        var next=Renewal(initial,1,DateTimeOffset.UtcNow,H('b'));
+        Renew(scratch,next);Assert.Null(c.Lease);
+        Assert.True(await c.AuthorizeWorkerAsync(initial.Profile.ApiOrigin,"Bearer "+H('b'),default));
+        await c.Connect(Folder,default);
+        Assert.NotNull(c.Lease);
+        // Restore only old catalog authority row: retained immutable adoption
+        // marker proves this is not a first adoption. No auto repair.
+        using(var db=scratch.Factory.CreateDbContext()){db.Integrations.Single().Payload=prior;db.SaveChanges();}
+        var restarted=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);await restarted.Initialize(default);
+        Assert.Null(restarted.Profile);Assert.Null(restarted.Lease);
+        Assert.False(await restarted.AuthorizeWorkerAsync(initial.Profile.ApiOrigin,"Bearer "+H('b'),default));
+
+        using var torn=new Scratch();var old=Request(5090,historic);
+        torn.Storage.Create(old,D(old),historic);
+        var waiting=new ReadOnlyConnection(torn.Options,torn.Factory,torn.Storage);await waiting.Initialize(default);
+        var proposed=Renewal(old,1,DateTimeOffset.UtcNow,H('b'));Renew(torn,proposed);
+        // Simulate interruption after durable marker, before catalog commit.
+        torn.Storage.Mark(torn.Storage.ReadChain(DateTimeOffset.UtcNow)!,"adopt",DateTimeOffset.UtcNow);
+        var crash=new ReadOnlyConnection(torn.Options,torn.Factory,torn.Storage);await crash.Initialize(default);
+        Assert.Null(crash.Profile);Assert.Null(crash.Lease);
+        Assert.False(await crash.AuthorizeWorkerAsync(old.Profile.ApiOrigin,"Bearer "+H('b'),default));
+        Assert.Throws<InvalidDataException>(()=>Renew(torn,proposed));
+    }
+
+    [Fact]
+    public async Task LinuxRevocationMarkerRefusesSameGenerationCatalogRollbackAndPartialNeverGrants()
+    {
+        if(!OperatingSystem.IsLinux())return;
+        using var scratch=new Scratch();var initial=Request(5090,DateTimeOffset.UtcNow);
+        scratch.Storage.Create(initial,D(initial),DateTimeOffset.UtcNow);
+        var c=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);
+        await c.Initialize(default);await c.Connect(Folder,default);string active;
+        using(var db=scratch.Factory.CreateDbContext())active=db.Integrations.Single().Payload;
+        await c.Disconnect(true,default);
+        using(var db=scratch.Factory.CreateDbContext()){db.Integrations.Single().Payload=active;db.SaveChanges();}
+        var restarted=new ReadOnlyConnection(scratch.Options,scratch.Factory,scratch.Storage);await restarted.Initialize(default);
+        Assert.Null(restarted.Lease);Assert.False(restarted.Authorize(initial.Profile.ApiOrigin,"Bearer "+Token));
+        Assert.Throws<InvalidDataException>(()=>Renew(scratch,Renewal(initial,1,DateTimeOffset.UtcNow,H('b'))));
+
+        using var torn=new Scratch();var old=Request(5090,DateTimeOffset.UtcNow);
+        torn.Storage.Create(old,D(old),DateTimeOffset.UtcNow);
+        var valid=new ReadOnlyConnection(torn.Options,torn.Factory,torn.Storage);await valid.Initialize(default);await valid.Connect(Folder,default);
+        File.WriteAllText(Path.Combine(torn.ProfileDir,"renewal-001.partial"),"interrupted");
+        Assert.Null(valid.Profile);Assert.Null(valid.Lease);Assert.Null(valid.Grant);
+        Assert.False(valid.Authorize(old.Profile.ApiOrigin,"Bearer "+Token));
+        Assert.ThrowsAny<IOException>(()=>Renew(torn,Renewal(old,1,DateTimeOffset.UtcNow,H('b'))));
+        File.Delete(Path.Combine(torn.ProfileDir,"renewal-001.partial")); // emulate tamper in invented scratch
+        Assert.Null(valid.Profile);Assert.Null(valid.Lease); // observed missing partial cannot reactivate prior lease
     }
 }

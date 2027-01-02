@@ -278,6 +278,46 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
         Require(ReviewCredential(owner)&&file.CanRead&&file.CanWrite&&(info.Attributes&0x410)==0&&info.Links==1&&
             Id(info).Volume==owner.Id.Volume&&PathOf(file.SafeFileHandle)==Child(owner.Physical,"worker.lock"),"exact held review worker lock required");
     }
+    // The previous credential is only observed; never open its lock for
+    // writing, create a missing lock, decrypt its secret, or reuse its token.
+    internal FileStream OpenPreviousReviewLease(DirectoryPin owner)
+    {
+        Require(ReviewCredential(owner)&&Names(owner).ToHashSet(StringComparer.Ordinal).SetEquals(
+            new[]{"worker.lock","worker-access.dpapi","api-profile.json","review-access-provision.json"}),
+            "exact complete previous credential directory required");
+        string physical=Child(owner.Physical,"worker.lock");
+        var handle=Open(physical,0x80000000,0x00200000,0);
+        var file=new FileStream(handle,FileAccess.Read);
+        try{AssertPreviousReviewLease(owner,file);return file;}catch{file.Dispose();throw;}
+    }
+    internal void AssertPreviousReviewLease(DirectoryPin owner,FileStream file)
+    {
+        AssertDirectory(owner);
+        var info=Info(file.SafeFileHandle);
+        Require(ReviewCredential(owner)&&file.CanRead&&!file.CanWrite&&file.Length==0&&(info.Attributes&0x410)==0&&info.Links==1&&
+            Id(info).Volume==owner.Id.Volume&&PathOf(file.SafeFileHandle)==Child(owner.Physical,"worker.lock"),"exact read-only prior worker lock required");
+    }
+    internal FileStream PinPreviousReviewFile(DirectoryPin owner,FileStream lease,string name)
+    {
+        AssertPreviousReviewLease(owner,lease);
+        int cap=name switch{"worker-access.dpapi"=>32768,"api-profile.json"=>8192,"review-access-provision.json"=>4096,_=>0};
+        Require(cap>0,"only fixed previous credential metadata or protected bytes");
+        string physical=Child(owner.Physical,name),lexical=Child(owner.Lexical,name);
+        Require(!files.ContainsKey(lexical),"previous credential file already independently pinned");
+        var handle=Open(physical,0x80000000,0x00200000);
+        FileStream? file=null;
+        try
+        {
+            var info=Info(handle);var identity=Id(info);
+            Require((info.Attributes&0x410)==0&&info.Links==1&&identity.Volume==owner.Id.Volume&&PathOf(handle)==physical,"exact regular previous credential leaf required");
+            file=new FileStream(handle,FileAccess.Read);long bytes=file.Length;
+            Require(bytes>0&&bytes<=cap,"bounded exact previous credential leaf required");
+            string sha=Bundle.Hash(file);file.Position=0;
+            files.Add(lexical,new(physical,file,identity,bytes,sha));AssertPreviousReviewLease(owner,lease);return file;
+        }
+        catch{if(file is not null)file.Dispose();else handle.Dispose();throw;}
+    }
+
     internal FileStream CreateReviewCredentialFile(DirectoryPin owner,FileStream lease,string name,byte[] bytes)
     {
         AssertReviewWorkerLease(owner,lease);

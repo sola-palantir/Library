@@ -166,7 +166,7 @@ For the installed ordinary candidate wizard, choose an existing local NTFS
 staging parent no more than **78 UTF-16 characters** long, for example a
 `LibraryStage` folder directly under your user profile. The wizard projects
 the longest temporary journal and candidate file paths for both CPU and GPU
-profiles before any native proof or approval. They must fit the current
+profiles before source-proof or plan approval. They must fit the current
 259-character native Windows path limit; a longer selection is refused with
 instructions to select a shorter parent. The candidate's source and pinned
 FFmpeg tool paths must also fit this limit. No existing files are moved,

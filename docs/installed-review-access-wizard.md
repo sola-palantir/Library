@@ -63,30 +63,82 @@ credential. The existing DPAPI test covers invented bytes. A generated
 installed Windows/Docker qualification with actual local worker Connect,
 scan, revoke, expiry and duplicate refusal is required before real use.
 
-### Lifecycle limits
+### Lifecycle and explicit renewal
 
-This release permits one create-only approved hash-only profile per ordinary
-container/data lineage, and at most a one-hour explicit Connect lease within
-its seven-day authorization. Disconnect stops the lease; Forget access
-durably revokes the identity. Expiry, revocation, a replaced/torn profile or an
-older incompatible durable identity cannot be cleared by the browser, by
-restarting the worker, or by retrying the fixed admin command. No automatic or
-manual replacement/re-authorization mechanism is implemented in this slice.
-Do not delete the protected record or catalog state to recreate access.
+One immutable initial hash-only profile per ordinary container/data lineage
+is followed only by at most 64 explicitly approved linked generations. Each
+generation permits at most a one-hour explicit Connect lease within its
+seven-day authorization. Disconnect only stops the lease; **Forget access**
+durably revokes the current identity. A still-active disconnected profile is
+not eligible for renewal merely because the local worker has stopped.
+
+From the exact current retained Manager package run:
+
+```
+Library.Manager.exe review-access-renew-wizard
+```
+
+This separate local GUI action accepts no command-line or browser paths.
+Stop the old foreground worker and choose its exact previous protected
+credential directory. The Manager opens the previous existing worker lock
+read-only and exclusively, pins the fixed protected bytes/profile/receipt,
+and validates the canonical prior initial or renewal receipt against the
+current exact installation/container/image/volume/port and previous profile
+digest, access ID, expiry, request digest and generation. It does not
+decrypt the prior DPAPI credential. A mismatched, active-local-worker,
+incomplete or torn credential is refused.
+
+Confirm and explicitly approve the **exact same canonical source folder and
+RootId** as the previous profile, pinned tools, and a fresh disjoint local
+DPAPI credential directory. A new folder, case-only alias or different path
+is not a renewal. The historical profile records the lexical path and derived
+RootId, not an historical NTFS file ID. The Manager independently pins the
+currently mapped prior path, verifies the selected path matches exactly and
+retains its physical identity throughout preparation. This is not a claim
+that historical physical identity was retained in the old receipt.
+The new access ID and token are distinct. A second explicit approval binds
+the full renewal envelope to the exact prior nested profile request digest,
+access ID and next generation. Only the fixed trusted Docker-admin
+`--admin-review-access-renew` command may request renewal. The backend must
+independently prove the **actual current** previous generation was durably
+revoked or expired, has no live lease and was applied. Local expiry/receipt
+alone is not permission. The immutable new generation/adoption/revocation
+markers are checked; a torn partial or mismatched marker/catalog record
+fails closed. The complete public renewal receipt is retained create-only
+in the new credential directory. Old credentials and files remain unchanged.
+No browser minting, old token reuse, superseding active authority, automatic
+renewal, retry, repair or profile/DB removal or recreation. The separately
+approved foreground worker may start only after disposing the installation
+maintenance lease, using the fresh local DPAPI credential and pinned source,
+tools and credential files.
 
 An ordinary service restart in the **same** container/volume clears the active
-lease; the previously authorized, still-active and unrevoked local profile
-can Connect again explicitly. An update/offline restore makes a fresh catalog
-volume using the existing SQLite snapshot; it carries catalog settings and the
-durable connection identity/revocation record, but does **not** activate/copy
-the protected source profile, per-job container signing keys, or the local
-DPAPI credential. A restored/updated installation with a previously recorded
-identity may therefore require a separate reviewed reauthorization/migration
-(which is intentionally not offered yet). Prior volumes are retained, never
-silently adopted as current. Rollback after ResumeIntent remains refused.
-No ordinary candidate starts from an old or absent authority.
+lease; a previously authorized, still-active and unrevoked local profile can
+Connect again explicitly. Renewal is limited to that exact retained container,
+image, manifest, named volume, installation and catalog port. Update or
+offline restore makes a fresh catalog volume from the SQLite snapshot; it
+does not activate/copy protected source profiles, per-job container signing
+keys or local DPAPI credentials. No update/restore migration or adoption is
+provided. Prior volumes remain retained, never silently adopted as current.
+Rollback after ResumeIntent remains refused. No ordinary candidate starts
+from old, absent or terminal authority.
+
+Linux contract tests cover initial/renewal receipt reconstruction, exact
+container/context and prior digest identity, next-generation bounds, fresh
+access identity and fixed renewal arguments. The Windows native gated
+credential test uses only invented bytes to verify old namespace read-only
+pins and fresh create-only state. Actual installed generated Docker renewal,
+current-user DPAPI and foreground Connect/scan/revoke remain qualification
+requirements; these tests do not create or use a real credential.
 
 ### Clock discontinuity during a read-only scan
+
+Each explicit Connect lease also has a process-local monotonic elapsed
+deadline. Material UTC/elapsed drift greater than one second invalidates
+that exact lease; correcting the wall clock cannot revive it. An observed
+expired profile cannot be made active again by rolling UTC backward in the
+same process. A new separately approved linked generation retains its own
+identity and expiry. No deadline extension or automatic renewal applies.
 
 The read-only worker's recent contact and each newly queued scan have
 process-local elapsed-time limits. The scan also retains its exact absolute
