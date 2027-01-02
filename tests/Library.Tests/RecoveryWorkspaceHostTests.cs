@@ -1,4 +1,15 @@
 using Library.Api;
+using Library.Execution;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using System.IO.Pipelines;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace Library.Tests;
@@ -32,6 +43,130 @@ public sealed class RecoveryWorkspaceHostTests
         Assert.Throws<InvalidOperationException>(()=>RecoveryWorkspaceHost.CreateSupervisedBuilder("http://0.0.0.0:5080",key=>env.GetValueOrDefault(key)));
         env["ASPNETCORE_ENVIRONMENT"]="Production";
         Assert.Throws<InvalidOperationException>(()=>RecoveryWorkspaceHost.CreateSupervisedBuilder("http://127.0.0.1:5080",key=>env.GetValueOrDefault(key)));
+    }
+
+    static int FreePort()
+    {
+        var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+        try{return ((IPEndPoint)listener.LocalEndpoint).Port;}finally{listener.Stop();}
+    }
+    static Dictionary<string,string> Env(string parent,string plan,string sha)=>new(){
+        ["ASPNETCORE_ENVIRONMENT"]="CandidateRecovery",["Library__CandidateQueueFixture"]="true",
+        ["Library__CandidateRecoveryScope"]="true",["Library__ExecutionBackend"]="windows-worker",
+        ["Library__DataPath"]=Path.Combine(parent,"catalog"),["Library__CandidateManagedPlanPath"]=plan,["Library__CandidateManagedPlanSha256"]=sha};
+    [Fact]
+    public async Task EmptyBuilderActuallyStartsEndpointRoutingAndKestrel()
+    {
+        // Runs cross-platform: building the service provider alone didn't
+        // expose the missing endpoint routing registration on Windows.
+        int port=FreePort();string parent=Path.Combine(Path.GetTempPath(),"invented-no-catalog");
+        var env=Env(parent,Path.Combine(parent,"invented-plan.json"),new string('a',64));
+        var builder=RecoveryWorkspaceHost.CreateSupervisedBuilder($"http://127.0.0.1:{port}",key=>env.GetValueOrDefault(key));
+        builder.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,port));
+        await using var app=builder.Build();
+        app.MapGet("/api/health",()=>new{status="ok"});app.MapFallbackToFile("index.html");
+        await app.StartAsync();
+        try
+        {
+            using var http=new HttpClient(new HttpClientHandler{UseProxy=false}){BaseAddress=new Uri($"http://127.0.0.1:{port}"),Timeout=TimeSpan.FromSeconds(5)};
+            Assert.Equal(HttpStatusCode.OK,(await http.GetAsync("/api/health")).StatusCode);
+        }
+        finally{await app.StopAsync();}
+    }
+    sealed class InventedAdmission:IDisposable
+    {
+        public string Root {get;}=Path.Combine(Path.GetTempPath(),"library-supervised-host-test-"+Guid.NewGuid().ToString("N"));
+        public string Parent {get;}
+        public string Plan {get;}
+        public string PlanSha {get;}
+        public string Job {get;}
+        public string CommandSha {get;}
+        static string D<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
+        static string Hash(string path)=>Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+        public InventedAdmission()
+        {
+            // Same structural, deliberately nonmedia/invalid proof scope as
+            // the disposable native refusal fixture. No executable workers:
+            // even the named apphosts are test sentinel text files.
+            string Dir(string name)=>Directory.CreateDirectory(Path.Combine(Root,name)).FullName;
+            string FileIn(string dir,string name,string value){string file=Path.Combine(dir,name);File.WriteAllText(file,value,new UTF8Encoding(false));return file;}
+            Parent=Dir(ManagedRecoveryPlanContract.ParentPrefix+Guid.NewGuid().ToString("N"));
+            string sourceRoot=Dir("source"),stage=Dir("stage"),state=Dir("state"),tools=Dir("tools"),historic=Dir("history");
+            string source=FileIn(sourceRoot,"invented.mkv","Invented refusal source sentinel.");
+            var src=new WorkerSource("source","invented.mkv",new(new FileInfo(source).Length,File.GetLastWriteTimeUtc(source).Ticks,"invented-source"),Hash(source));
+            var proof=new{algorithm=ReviewedPpsCandidateContract.SourceAlgorithm,core=new{source=src},executable=false,archiveEligible=false};
+            Job=Guid.NewGuid().ToString("N");
+            var command=new ReviewedPpsCandidateCommand(new(new(src,1,1,["eng"],[new(1,"eng","main")],true),ReviewedPpsCandidateContract.SourceAlgorithm),D(proof),Job,"stage",ReviewedPpsCandidateContract.Gpu,true,ReviewedPpsCandidateContract.DtsDurationPolicy);
+            CommandSha=D(command);
+            string partialName=ReviewedPpsCandidateContract.Destination(command)+".partial",partialFile=FileIn(stage,partialName,"Invented refusal partial sentinel.");
+            var partial=new WorkerSource("stage",partialName,new(new FileInfo(partialFile).Length,File.GetLastWriteTimeUtc(partialFile).Ticks,"invented-partial"),Hash(partialFile));
+            var config=new{stateRoot=state,roots=new[]{new{id="source",path=sourceRoot,role="source"},new{id="stage",path=stage,role="staging"}}};
+            string old=FileIn(historic,"old.json",ExecutionContract.Serialize(new{configuration=config,command,toolsRoot=tools}));
+            string commit=new('b',40),tree=new('c',40),oldSha=Hash(old);
+            var oldInvocation=D(new{algorithm="reviewed-pps-local-full-title-invocation-v1",sourceCommit=commit,tree,invocationPath=old,invocationBytesSha256=oldSha,commandSha256=CommandSha});
+            var historical=new{algorithm=ManagedRecoveryPlanContract.HistoricalAlgorithm,historicalInvocationPath=old,historicalInstallationCommit=commit,historicalInstallationTree=tree,historicalInvocationBytesSha256=oldSha,historicalInvocationSha256=oldInvocation,historicalCommandSha256=CommandSha,intentSha256=CommandSha,historicalCommand=command,candidate=partial,sourceProofSha256=D(proof)};
+            var prior=new{algorithm=ManagedRecoveryPlanContract.HistoricalAlgorithm,reviewSha256=D(historical),review=historical,historicalInvocationSha256=oldInvocation,historicalCommandSha256=CommandSha,intentSha256=CommandSha,source=src,candidate=partial,sourceProofSha256=D(proof),sourceProof=proof,outputProof=new{invented="intentionally invalid"},dtsNormalizationSha256=new string('a',64),fullDecodePerformed=true,terminalReceiptEligible=false,executable=false,archiveEligible=false};
+            var review=new{algorithm=ManagedRecoveryPlanContract.Algorithm,recoveryReview=historical,approvedRecoveryEvidenceSha256=D(prior),confirmStagingOnly=true};
+            string inv=FileIn(Parent,ManagedRecoveryPlanContract.InvocationName,ExecutionContract.Serialize(new{configuration=config,review,recovery=prior,toolsRoot=tools}));
+            string manager=FileIn(Dir("package/manager"),"Library.Manager.exe","Non-executable test sentinel.");
+            string companion=FileIn(Dir("package/companion"),"Library.Companion.exe","Non-executable test sentinel.");
+            var now=DateTimeOffset.UtcNow;var plan=new ManagedRecoveryPlan(1,commit,tree,inv,Hash(inv),D(review),D(prior),command,CommandSha,partial,manager,Hash(manager),companion,Hash(companion),now,now.AddMinutes(5),false);
+            Plan=FileIn(Parent,ManagedRecoveryPlanContract.PlanName,ExecutionContract.Serialize(plan));PlanSha=Hash(Plan);
+            _=ManagedRecoveryPlanContract.ReadApproved(Plan,PlanSha);
+        }
+        public void Dispose()=>Directory.Delete(Root,true);
+    }
+    [Fact]
+    public async Task WindowsExactSupervisedHostAdmitsRefusesAndStopsWithoutCatalog()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var fixture=new InventedAdmission();int port=FreePort();
+        var env=Env(fixture.Parent,fixture.Plan,fixture.PlanSha);
+        var builder=RecoveryWorkspaceHost.CreateSupervisedBuilder($"http://127.0.0.1:{port}",key=>env.GetValueOrDefault(key));
+        var options=builder.Configuration.GetSection("Library").Get<LibraryOptions>()!;ExecutionMode.Validate(options);
+        Assert.Equal(port,CandidateQueueFixture.ExplicitLoopbackPort(options,builder.Configuration));
+        builder.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,port));
+        var accepted=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName)!;Assert.True(accepted.IsRecovery);
+        var input=new Pipe();
+        var run=RecoveryWorkspaceHost.RunAsync(builder,accepted,true,()=>input.Reader.AsStream());
+        using var http=new HttpClient(new HttpClientHandler{UseProxy=false}){BaseAddress=new Uri($"http://127.0.0.1:{port}"),Timeout=TimeSpan.FromSeconds(3)};
+        try
+        {
+            JsonDocument? view=null;
+            for(int i=0;i<80;i++)
+            {
+                if(run.IsCompleted)await run;
+                try{using var response=await http.GetAsync("/api/native-candidates");if(response.IsSuccessStatusCode){view=JsonDocument.Parse(await response.Content.ReadAsStringAsync());break;}}
+                catch(HttpRequestException){}
+                await Task.Delay(125);
+            }
+            Assert.NotNull(view);using(view)
+            {
+                var json=view.RootElement;Assert.Equal("managed-recovery",json.GetProperty("mode").GetString());
+                Assert.Equal("queued",json.GetProperty("recovery").GetProperty("status").GetString());
+                Assert.Equal(fixture.PlanSha,json.GetProperty("recovery").GetProperty("recoveryPlanSha256").GetString());
+                using var execution=JsonDocument.Parse(await http.GetStringAsync("/api/execution"));
+                Assert.Equal("recovery",execution.RootElement.GetProperty("workspaceMode").GetString());
+                foreach(string route in new[]{"/api/catalog","/api/settings","/api/jobs","/api/deployment/readiness"})
+                    Assert.Equal(HttpStatusCode.NotFound,(await http.GetAsync(route)).StatusCode);
+                string recover=$"/api/native-candidates/{fixture.Job}/recover";
+                StringContent Body(string sha){var content=new StringContent(ExecutionContract.Serialize(new{expectedRevision=0,commandSha256=fixture.CommandSha,recoveryPlanSha256=sha}));content.Headers.ContentType=new MediaTypeHeaderValue("application/json");return content;}
+                Assert.Equal(HttpStatusCode.Forbidden,(await http.PostAsync(recover,Body(fixture.PlanSha))).StatusCode);
+                http.DefaultRequestHeaders.Add("X-Qualification-Control",json.GetProperty("controlToken").GetString());
+                Assert.Equal(HttpStatusCode.Conflict,(await http.PostAsync(recover,Body(new string('f',64)))).StatusCode);
+            }
+        }
+        finally
+        {
+            try{if(!run.IsCompleted)await input.Writer.WriteAsync("stop\n"u8.ToArray());}
+            finally
+            {
+                await input.Writer.CompleteAsync();
+                try{await run.WaitAsync(TimeSpan.FromSeconds(20));}finally{accepted.Stop();}
+            }
+        }
+        Assert.False(Directory.Exists(Path.Combine(fixture.Parent,"catalog")));
+        Assert.Single(Directory.GetFiles(Path.Combine(fixture.Parent,ManagedRecoveryAppSession.StateDirectory),"*.json"));
     }
 
     [Theory]

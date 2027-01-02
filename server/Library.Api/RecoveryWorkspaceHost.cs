@@ -41,6 +41,10 @@ internal static class RecoveryWorkspaceHost
             ["AllowedHosts"]="127.0.0.1"
         });
         builder.WebHost.UseKestrelCore();
+        // Empty builder deliberately omits the default application services.
+        // Register only the endpoint routing needed by this dedicated host;
+        // do not switch to the ordinary builder or load catalog services.
+        builder.Services.AddRouting();
         return builder;
     }
 
@@ -76,9 +80,9 @@ internal static class RecoveryWorkspaceHost
         finally{if(!ct.IsCancellationRequested)stop();}
     }
 
-    internal static async Task RunAsync(WebApplicationBuilder builder,CandidateQueueFixture accepted,bool supervised)
+    internal static async Task RunAsync(WebApplicationBuilder builder,CandidateQueueFixture accepted,bool supervised,Func<Stream>? testSupervisorInput=null)
     {
-        if(!accepted.IsRecovery)throw new InvalidOperationException("Recovery workspace requires exact admitted recovery.");
+        if(!accepted.IsRecovery||testSupervisorInput is not null&&!supervised)throw new InvalidOperationException("Recovery workspace requires exact admitted recovery.");
         var app=builder.Build();
         app.Lifetime.ApplicationStopping.Register(accepted.Stop);
         app.Use(async(context,next)=>
@@ -118,7 +122,7 @@ internal static class RecoveryWorkspaceHost
             // Manager owns redirected stdin and child lifetime. A dead or
             // closed supervisor stops this API even if the browser stays open.
             app.Lifetime.ApplicationStarted.Register(()=>
-                _=Task.Run(async()=>{using var input=Console.OpenStandardInput();
+                _=Task.Run(async()=>{using var input=(testSupervisorInput??Console.OpenStandardInput)();
                     await WaitForSupervisorAsync(input,app.Lifetime.StopApplication,app.Lifetime.ApplicationStopping);}));
         }
         await app.RunAsync();
