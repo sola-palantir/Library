@@ -102,10 +102,18 @@ test("catalog scan, copy preview, verified copy, metadata and disc plan", async 
   const exportResponse = await request.get("/api/export");
   expect(exportResponse.ok()).toBeTruthy();
   const exported = await exportResponse.json();
-  expect(exported.schemaVersion).toBe(6);
+  expect(exported.schemaVersion).toBe(7);
   expect(exported.derivedAssets).toEqual([]);
   expect(exported.processingLeases).toEqual([]);
   expect(exported.history.length).toBeGreaterThan(0);
+  // The normal catalog workflow must not activate the separately approved
+  // native promotion path. Schema 7 adds its protected ledger; the public
+  // export does not expose those private records, only ordinary audit history.
+  expect(
+    exported.history.filter((event: { action: string }) =>
+      event.action.startsWith("catalog-candidate-promotion-"),
+    ),
+  ).toEqual([]);
   const copied = exported.jobs.find(
     (j: { type: string; status: string }) =>
       j.type === "copy" && j.status === "completed",
