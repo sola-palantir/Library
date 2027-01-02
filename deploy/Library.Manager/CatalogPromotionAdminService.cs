@@ -175,7 +175,7 @@ internal static class CatalogPromotionAdminService
         {var d=new PromotionDirectory(p);holds.Add(d);return d;}
         FileStream HoldFile(string p,string digest)
         {var f=ManagedCandidateAppPlanContract.OpenVerifiedFile(p,digest);holds.Add(f);return f;}
-        internal LocalPins(StateStore store,CatalogPromotionAdminReview r)
+        internal LocalPins(StateStore store,CatalogPromotionAdminReview r,bool publication=false)
         {
             try
             {
@@ -203,7 +203,12 @@ internal static class CatalogPromotionAdminService
                     invocation.Configuration.Roots.Single(x=>x.Id=="stage"&&x.Role=="staging").Path==r.CopyPlan.StagedRoot,
                     "exact historical source/staging root mapping differs");
                 Source=HoldDirectory(r.CopyPlan.SourceRoot);Stage=HoldDirectory(r.CopyPlan.StagedRoot);
-                Library=HoldDirectory(r.CopyPlan.LibraryRoot);
+                if(publication)
+                {
+                    Library=PromotionDirectory.ForPublicationDestination(r.CopyPlan.LibraryRoot,r.Plan.PromotionId);
+                    holds.Add(Library);
+                }
+                else Library=HoldDirectory(r.CopyPlan.LibraryRoot);
                 Library.RequireDirectoryIdentity(r.CopyPlan.LibraryDirectoryIdentitySha256!);
                 Journal=HoldDirectory(r.CopyPlan.JournalRoot);Journal.RequireDirectoryIdentity(r.CopyPlan.JournalDirectoryIdentitySha256!);
                 Receipts=HoldDirectory(r.ReceiptRoot);Receipts.RequireDirectoryIdentity(r.ReceiptDirectoryIdentitySha256!);
@@ -311,7 +316,7 @@ internal static class CatalogPromotionAdminService
     {
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"trusted local Windows x64 administrator only");
         ArgumentNullException.ThrowIfNull(retain);
-        ValidateReview(r,approvedReviewSha,DateTimeOffset.UtcNow);using var pins=new LocalPins(store,r);
+        ValidateReview(r,approvedReviewSha,DateTimeOffset.UtcNow);using var pins=new LocalPins(store,r,publication:true);
         var (release,owned)=Current(store);var provision=Request(store.Installation,release,owned,r);ValidateAuthority(provision,authority,approvedAuthoritySha);
         Require(Convert.ToBase64String(localPublisher.ExportSubjectPublicKeyInfo())==r.PublisherPublicKeySpki,"local private publisher differs from independently reviewed public identity");
         Require(pins.Receipts.Names().Length==0,"fresh receipt directory required; no automatic retry");

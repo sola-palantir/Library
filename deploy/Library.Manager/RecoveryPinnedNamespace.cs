@@ -8,13 +8,19 @@ namespace Library.Manager;
 
 // Private installed-workspace namespace. Every actual directory is held from
 // its NTFS volume root, denying write/delete sharing, except the two exact
-// mutable controller/witness leaf directories; those deny delete sharing
-// while allowing authorized direct-child SQLite and witness updates. Files are opened
+// controller/witness leaves and one explicitly selected promotion destination
+// leaf. Those deny delete sharing while allowing authorized direct-child
+// SQLite/witness operations or the independent no-replace native publication.
+// Files are opened
 // OPEN_REPARSE_POINT via the expected physical path, checked for a single link
 // and exact path/identity, and held read-only while the child is alive.
 internal sealed class RecoveryPinnedNamespace : IDisposable
 {
-    internal sealed record DirectoryPin(string Lexical,string Physical,SafeFileHandle Handle,Identity Id,bool MutableControllerLeaf=false);
+    internal sealed record DirectoryPin(string Lexical,string Physical,SafeFileHandle Handle,Identity Id,
+        bool MutableControllerLeaf=false,bool MutablePromotionDestination=false)
+    {
+        internal bool MutableLeaf=>MutableControllerLeaf||MutablePromotionDestination;
+    }
     internal readonly record struct Identity(uint Volume,uint IndexHigh,uint IndexLow);
     sealed record FilePin(string Physical,FileStream Stream,Identity Id,long Bytes,string Sha);
     readonly Dictionary<string,DirectoryPin> dirs=new(StringComparer.Ordinal);
@@ -45,20 +51,26 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
         Library.Companion.Scope.Relative(part);
         Require(!part.Contains('/')&&part.Length<=255,"exact single path component required");
     }
-    DirectoryPin Add(string lexical,string physical,Identity? expected=null,bool mutableControllerLeaf=false)
+    DirectoryPin Add(string lexical,string physical,Identity? expected=null,bool mutableControllerLeaf=false,bool mutablePromotionDestination=false)
     {
-        var h=Open(physical,0x81,0x02200000,mutableControllerLeaf?3u:1u);
+        Require(!(mutableControllerLeaf&&mutablePromotionDestination),"exact directory pin purpose required");
+        bool mutable=mutableControllerLeaf||mutablePromotionDestination;
+        var h=Open(physical,0x81,0x02200000,mutable?3u:1u);
         try
         {
             var info=Info(h);var id=Id(info);
             Require((info.Attributes&0x410)==0x10&&Same(PathOf(h),physical)&&(expected is null||expected==id),"directory identity/path mismatch");
-            var pin=new DirectoryPin(lexical,physical,h,id,mutableControllerLeaf);dirs.Add(lexical,pin);return pin;
+            Require(!dirs.Values.Any(p=>p.Id==id&&(p.MutableLeaf||mutable)),
+                "mutable leaf already pinned or aliases an existing physical directory");
+            var pin=new DirectoryPin(lexical,physical,h,id,mutableControllerLeaf,mutablePromotionDestination);dirs.Add(lexical,pin);return pin;
         }
         catch{h.Dispose();throw;}
     }
-    public DirectoryPin PinDirectory(string lexical)
+    // Private strict traversal admits the already verified volume root as
+    // parent for a destination directly under the drive. Public PinDirectory
+    // still requires an exact local non-root path.
+    DirectoryPin PinStrictPath(string lexical)
     {
-        lexical=Library.Execution.ManagedCandidateAppPlanContract.Absolute(lexical);
         string root=Path.GetPathRoot(lexical)!;
         Require(root.Length==3&&root[1]==':'&&root[2]=='\\',"local drive required");
         if(!dirs.TryGetValue(root,out var current))
@@ -72,18 +84,52 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
             current=Add(root,physical,Id(info));
         }
         string path=root;
+        if(lexical!=root)
         foreach(string component in lexical[root.Length..].Split('\\'))
         {
             Component(component);path=Child(path,component);
             if(!dirs.TryGetValue(path,out var next))
                 next=Add(path,Child(current.Physical,component));
-            Require(!next.MutableControllerLeaf,"strict namespace cannot traverse or repin a mutable controller leaf");
+            Require(!next.MutableLeaf,"strict namespace cannot traverse or repin a mutable leaf");
             current=next;
         }
         // Exact lexical mapping independently checked while all ancestor
         // directory objects are held.
         AssertDirectory(current);
         return current;
+    }
+    public DirectoryPin PinDirectory(string lexical)=>
+        PinStrictPath(Library.Execution.ManagedCandidateAppPlanContract.Absolute(lexical));
+
+    void RequireStrictHeld(DirectoryPin pin)
+    {
+        Require(dirs.TryGetValue(pin.Lexical,out var exact)&&ReferenceEquals(exact,pin)&&!pin.MutableLeaf,
+            "exact held strict directory required");
+    }
+    // This is not a general mutable directory option. Only the selected
+    // non-root library destination leaf may allow WRITE sharing; every
+    // ancestor is held strict. Neither DELETE access nor DELETE sharing is
+    // granted, no existing pin is converted, and no child is traversable.
+    internal DirectoryPin PinMutablePromotionDestination(string lexical)
+    {
+        lexical=Library.Execution.ManagedCandidateAppPlanContract.Absolute(lexical);
+        _=Library.Execution.CatalogPromotionProvisionContract.LibraryRootId(lexical);
+        string name=Path.GetFileName(lexical);Component(name);
+        string parentPath=Path.GetDirectoryName(lexical)??throw Error();
+        var parent=PinStrictPath(parentPath);RequireStrictHeld(parent);AssertDirectory(parent);
+        Require(lexical==Child(parent.Lexical,name)&&!dirs.ContainsKey(lexical)&&!dirs.Values.Any(p=>p.MutablePromotionDestination),
+            "one fresh exact promotion destination leaf required");
+        var leaf=Add(lexical,Child(parent.Physical,name),mutablePromotionDestination:true);
+        try
+        {
+            AssertDirectory(leaf);AssertDirectory(parent);
+            Require(leaf.Id.Volume==parent.Id.Volume&&leaf.Id!=parent.Id,"promotion destination leaf physical identity differs");
+            return leaf;
+        }
+        catch
+        {
+            dirs.Remove(lexical);leaf.Handle.Dispose();throw;
+        }
     }
     // No generic mutable directory option. The installed candidate controller
     // owns exactly these two direct children of its already-held strict
@@ -92,7 +138,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     internal DirectoryPin PinMutableControllerLeaf(DirectoryPin parent,string name)
     {
         Require(name is "controller-state" or "admin-witness","only exact controller/witness leaf names are mutable");
-        Require(dirs.TryGetValue(parent.Lexical,out var existing)&&ReferenceEquals(existing,parent)&&!parent.MutableControllerLeaf,
+        Require(dirs.TryGetValue(parent.Lexical,out var existing)&&ReferenceEquals(existing,parent)&&!parent.MutableLeaf,
             "exact previously held strict controller parent required");
         string parentName=Path.GetFileName(parent.Lexical);
         string prefix=Library.Execution.ManagedCandidateAppPlanContract.FullTitleParentPrefix;
@@ -118,7 +164,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     {
         var info=Info(pin.Handle);
         Require((info.Attributes&0x410)==0x10&&Id(info)==pin.Id&&Same(PathOf(pin.Handle),pin.Physical),"pinned directory changed");
-        using var lexical=Open(pin.Lexical,0x81,0x02200000,pin.MutableControllerLeaf?3u:1u);
+        using var lexical=Open(pin.Lexical,0x81,0x02200000,pin.MutableLeaf?3u:1u);
         var check=Info(lexical);
         Require((check.Attributes&0x410)==0x10&&Id(check)==pin.Id&&Same(PathOf(lexical),pin.Physical),"lexical mapping changed");
     }
@@ -148,7 +194,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     }
     internal Identity AssertLease(DirectoryPin owner,FileStream lease)
     {
-        AssertDirectory(owner);
+        RequireStrictHeld(owner);AssertDirectory(owner);
         Require(lease.CanRead&&lease.CanWrite,"exact live installation lease required");
         var handle=lease.SafeFileHandle;var info=Info(handle);var identity=Id(info);
         Require((info.Attributes&0x410)==0&&info.Links==1&&identity.Volume==owner.Id.Volume&&
@@ -182,7 +228,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     }
     internal string[] Names(DirectoryPin dir)
     {
-        AssertDirectory(dir);
+        RequireStrictHeld(dir);AssertDirectory(dir);
         var names=new List<string>();
         var search=FindFirstFileW(Child(dir.Physical,"*"),out var data);
         if(search.IsInvalid)
@@ -204,7 +250,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     }
     internal void CreateFreshDirectory(DirectoryPin parent,string name)
     {
-        Component(name);
+        RequireStrictHeld(parent);Component(name);
         Require(name.StartsWith("library-recovery-runtime-",StringComparison.Ordinal)&&
             Guid.TryParseExact(name["library-recovery-runtime-".Length..],"N",out var id)&&id!=Guid.Empty,
             "fixed fresh recovery runtime directory");
@@ -220,7 +266,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     {
         Require(bytes is {Length:>0 and <=Library.Execution.InstalledCatalogCurrency.MaximumAuthorityBytes}&&
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))==approvedSha,"exact bounded returned public authority");
-        AssertDirectory(installation);
+        RequireStrictHeld(installation);AssertDirectory(installation);
         var owner=PinDirectory(Child(installation.Lexical,"configuration"));
         Require(owner.Physical==Child(installation.Physical,"configuration"),"exact installed configuration namespace");
         string name=Library.Execution.InstalledCatalogCurrency.AuthorityFileName(jobId,true);
@@ -249,6 +295,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     internal const string ReviewCredentialPrefix="library-review-access-";
     internal DirectoryPin CreateReviewCredentialRoot(DirectoryPin scratch,string id)
     {
+        RequireStrictHeld(scratch);
         Require(Guid.TryParseExact(id,"N",out var parsed)&&parsed!=Guid.Empty&&parsed.ToString("N")==id,"canonical credential identifier");
         AssertDirectory(scratch);string name=ReviewCredentialPrefix+id;
         Require(CreateDirectoryW(Child(scratch.Physical,name),IntPtr.Zero),"fresh review credential directory creation failed");
@@ -259,7 +306,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     static bool ReviewCredential(DirectoryPin owner)
     {
         string name=Path.GetFileName(owner.Lexical);
-        return name.StartsWith(ReviewCredentialPrefix,StringComparison.Ordinal)&&
+        return !owner.MutableLeaf&&name.StartsWith(ReviewCredentialPrefix,StringComparison.Ordinal)&&
             Guid.TryParseExact(name[ReviewCredentialPrefix.Length..],"N",out var id)&&id!=Guid.Empty&&name==ReviewCredentialPrefix+id.ToString("N");
     }
     internal FileStream CreateReviewWorkerLease(DirectoryPin owner)
@@ -345,6 +392,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     // skeleton. No arbitrary recursive directory creation or adoption.
     internal DirectoryPin CreateCandidateSkeleton(DirectoryPin scratch,string id)
     {
+        RequireStrictHeld(scratch);
         Require(Guid.TryParseExact(id,"N",out var parsed)&&parsed!=Guid.Empty&&parsed.ToString("N")==id,
             "canonical fresh candidate identifier");
         DirectoryPin ChildNew(DirectoryPin parent,string name)
@@ -369,7 +417,7 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
     {
         Require(Guid.TryParseExact(id,"N",out var parsed)&&parsed!=Guid.Empty&&parsed.ToString("N")==id,
             "canonical fresh promotion identifier");
-        Require(dirs.TryGetValue(scratch.Lexical,out var existing)&&ReferenceEquals(existing,scratch)&&!scratch.MutableControllerLeaf,
+        Require(dirs.TryGetValue(scratch.Lexical,out var existing)&&ReferenceEquals(existing,scratch)&&!scratch.MutableLeaf,
             "exact held scratch parent required");
         DirectoryPin ChildNew(DirectoryPin parent,string name)
         {

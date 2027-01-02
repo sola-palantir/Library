@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.ComponentModel;
 using System.Text;
 using Library.Companion;
 using Library.Execution;
@@ -82,4 +84,90 @@ public sealed partial class NativeCandidateTerminalTests
         }
         finally{Directory.Delete(parent,true);}
     }
+    [Fact]
+    public void WindowsMutablePromotionDestinationPinAllowsDirectRenameAndRejectsTraversalOrSubstitution()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        string parent=Path.Combine(Path.GetTempPath(),"library-promotion-pin-test-"+Id());
+        string destination=Path.Combine(parent,"destination"),source=Path.Combine(parent,"source"),nested=Path.Combine(destination,"nested");
+        Directory.CreateDirectory(nested);Directory.CreateDirectory(source);
+        try
+        {
+            using var pins=new RecoveryPinnedNamespace();
+            var strictParent=pins.PinDirectory(parent);var strictSource=pins.PinDirectory(source);
+            var leaf=pins.PinMutablePromotionDestination(destination);
+            Assert.True(leaf.MutablePromotionDestination);Assert.False(leaf.MutableControllerLeaf);
+            Assert.False(strictParent.MutableLeaf);Assert.False(strictSource.MutableLeaf);
+            Assert.Equal(strictParent.Physical.TrimEnd('\\')+"\\destination",leaf.Physical);
+            Assert.NotEqual(strictParent.Id,leaf.Id);
+            // A held FILE_ADD_FILE writer must coexist only at the selected
+            // destination, including repeated lexical physical revalidation.
+            using(var writer=ControllerPinProbe(destination,2,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero))
+            {
+                Assert.False(writer.IsInvalid);pins.AssertAll();
+            }
+            foreach(var strict in new[]{strictParent,strictSource})
+            {
+                using var refused=ControllerPinProbe(strict.Lexical,2,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+                int error=refused.IsInvalid?Marshal.GetLastWin32Error():0;
+                Assert.True(refused.IsInvalid);Assert.Equal(32,error);
+            }
+            // Actual existing Windows no-replace publication implementation
+            // with held outer strict ancestors and mutable destination pin.
+            byte[] bytes="invented exact promotion bytes"u8.ToArray();
+            using(var scope=new Scope(destination))
+            {
+                using(var partial=WindowsPublication.Open(scope,"invented.partial"))
+                {
+                    partial.Write(bytes);partial.Flush(true);
+                    WindowsPublication.Publish(scope,partial,"invented.mkv");pins.AssertAll();
+                }
+                Assert.Equal(bytes,File.ReadAllBytes(Path.Combine(destination,"invented.mkv")));
+                Assert.False(File.Exists(Path.Combine(destination,"invented.partial")));
+                using(var collision=WindowsPublication.Open(scope,"collision.partial"))
+                {
+                    collision.Write("different invented bytes"u8);collision.Flush(true);
+                    var failure=Assert.Throws<Win32Exception>(()=>WindowsPublication.Publish(scope,collision,"invented.mkv"));
+                    Assert.Equal(183,failure.NativeErrorCode);
+                }
+            }
+            Assert.Equal(bytes,File.ReadAllBytes(Path.Combine(destination,"invented.mkv")));
+            Assert.True(File.Exists(Path.Combine(destination,"collision.partial")));
+            foreach(var path in new[]{destination,parent})
+            {
+                string moved=path+"-substitution";
+                var failure=Record.Exception(()=>Directory.Move(path,moved));
+                Assert.True(failure is IOException or UnauthorizedAccessException);
+                Assert.True(Directory.Exists(path));Assert.False(Directory.Exists(moved));
+            }
+            Assert.Throws<IOException>(()=>pins.PinDirectory(destination));
+            Assert.Throws<IOException>(()=>pins.PinDirectory(nested));
+            Assert.Throws<IOException>(()=>pins.PinMutablePromotionDestination(destination));
+            Assert.Throws<IOException>(()=>pins.PinMutablePromotionDestination(nested));
+            Assert.Throws<IOException>(()=>pins.PinMutablePromotionDestination(source));
+            using(var strictFirst=new RecoveryPinnedNamespace())
+            {
+                _=strictFirst.PinDirectory(source);
+                Assert.Throws<IOException>(()=>strictFirst.PinMutablePromotionDestination(source));
+            }
+            Assert.Throws<IOException>(()=>pins.PinMutableControllerLeaf(leaf,"controller-state"));
+            string alias=Path.Combine(parent,"DESTINATION");
+            var aliasFailure=Record.Exception(()=>pins.PinDirectory(alias));
+            Assert.True(aliasFailure is IOException or InvalidDataException);
+            string sha=Convert.ToHexStringLower(SHA256.HashData(bytes));
+            Assert.Throws<IOException>(()=>pins.PinFile(Path.Combine(destination,"invented.mkv"),sha));
+            Assert.Throws<IOException>(()=>pins.Names(leaf));
+            Assert.Throws<IOException>(()=>pins.CreateFreshDirectory(leaf,"library-recovery-runtime-"+Id()));
+            Assert.Throws<IOException>(()=>pins.CreateCandidateSkeleton(leaf,Id()));
+            Assert.Throws<IOException>(()=>pins.CreatePromotionSkeleton(leaf,Id()));
+            Assert.Throws<IOException>(()=>pins.CreateReviewCredentialRoot(leaf,Id()));
+            Assert.Throws<IOException>(()=>pins.CreateReviewWorkerLease(leaf));
+            Assert.Throws<IOException>(()=>pins.CreateOrdinaryCatalogAuthority(leaf,Id(),bytes,sha));
+            Assert.Empty(Directory.GetFileSystemEntries(nested));
+            Assert.Empty(Directory.GetFileSystemEntries(source));
+            pins.AssertAll(true);
+        }
+        finally{Directory.Delete(parent,true);}
+    }
+
 }

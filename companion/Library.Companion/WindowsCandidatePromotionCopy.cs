@@ -124,7 +124,7 @@ internal static class WindowsCandidatePromotionCopy
         cancellation.ThrowIfCancellationRequested();
         using var sourceRoot=new PromotionDirectory(roots[0]);
         using var stageRoot=new PromotionDirectory(roots[1]);
-        using var library=new PromotionDirectory(roots[2]);
+        using var library=PromotionDirectory.ForPublicationDestination(roots[2],plan.PromotionId);
         using var journal=new PromotionDirectory(roots[3]);
         var scopes=new[]{sourceRoot,stageRoot,library,journal};
         for(int i=0;i<scopes.Length;i++)for(int j=i+1;j<scopes.Length;j++)
@@ -196,16 +196,19 @@ internal static class WindowsCandidatePromotionCopy
 }
 
 // Narrow local namespace; no ordinary Scope modifications. Every physical
-// ancestor is held with actual directory-list access and read-only sharing.
+// ancestor and nonpublication leaf keeps actual list access/read-only sharing.
+// Only the exact reviewed publication destination leaf also permits WRITE
+// sharing (never DELETE), needed by NTFS to rename its already exclusive child.
 internal sealed class PromotionDirectory:IDisposable
 {
     const uint DirectoryRead=0x81,GenericRead=0x80000000,GenericWrite=0x40000000,DeleteAccess=0x10000;
-    const uint ShareRead=1,OpenExisting=3,CreateNew=1,DirectoryFlags=0x02200000,FileFlags=0x00200000,WriteThrough=0x80000000;
+    const uint ShareRead=1,ShareReadWrite=3,OpenExisting=3,CreateNew=1,DirectoryFlags=0x02200000,FileFlags=0x00200000,WriteThrough=0x80000000;
     const uint DirectoryAttribute=0x10,ReparseAttribute=0x400;
     internal readonly record struct FileIdentity(uint Volume,uint IndexHigh,uint IndexLow);
-    sealed record HeldDirectory(SafeFileHandle Handle,string Path,FileIdentity Identity);
+    sealed record HeldDirectory(SafeFileHandle Handle,string Path,FileIdentity Identity,uint Sharing);
     readonly List<HeldDirectory> directories=[];
     readonly string lexical;
+    readonly string? publicationFinal;
     readonly HeldDirectory root;
     bool disposed;
     internal string Physical=>root.Path;
@@ -227,8 +230,16 @@ internal sealed class PromotionDirectory:IDisposable
     static IOException NativeError(string operation)=>new("Candidate promotion namespace refused: "+operation+".");
     static bool EqualPath(string a,string b)=>string.Equals(a,b,StringComparison.Ordinal);
     static string Child(string root,string name)=>root.TrimEnd('\\')+"\\"+name;
-    public PromotionDirectory(string path)
+    public PromotionDirectory(string path):this(path,null){}
+    internal static PromotionDirectory ForPublicationDestination(string path,string promotionId)
     {
+        Require(Guid.TryParseExact(promotionId,"N",out var id)&&id!=Guid.Empty&&id.ToString("N")==promotionId,
+            "exact reviewed promotion identity required for destination publication");
+        return new PromotionDirectory(path,WindowsCandidatePromotionCopy.Destination(promotionId));
+    }
+    private PromotionDirectory(string path,string? publicationFinal)
+    {
+        this.publicationFinal=publicationFinal;
         lexical=ManagedCandidateAppPlanContract.Absolute(path);
         try
         {
@@ -237,8 +248,12 @@ internal sealed class PromotionDirectory:IDisposable
             var info=Info(initial);string physical=FinalPath(initial);
             Require((info.Attributes&(DirectoryAttribute|ReparseAttribute))==DirectoryAttribute&&IsVolumeRoot(physical)&&IsNtfs(initial),"local NTFS volume root required");
             AddDirectory(physical,physical,Identity(info));
-            foreach(var part in lexical[drive.Length..].Split('\\'))
-            {ValidateComponent(part);physical=Child(physical,part);AddDirectory(physical,physical,null);}
+            var parts=lexical[drive.Length..].Split(Path.DirectorySeparatorChar);
+            for(int i=0;i<parts.Length;i++)
+            {
+                string part=parts[i];ValidateComponent(part);physical=Child(physical,part);
+                AddDirectory(physical,physical,null,i==parts.Length-1&&publicationFinal is not null?ShareReadWrite:ShareRead);
+            }
             root=directories[^1];AssertDirectories();
         }
         catch{Dispose();throw;}
@@ -286,9 +301,9 @@ internal sealed class PromotionDirectory:IDisposable
         return GetVolumeInformationByHandleW(root,null,0,out _,out _,out _,fs,(uint)fs.Capacity)&&
             fs.ToString().Equals("NTFS",StringComparison.Ordinal);
     }
-    HeldDirectory AddDirectory(string openPath,string expectedPath,FileIdentity? expectedIdentity)
+    HeldDirectory AddDirectory(string openPath,string expectedPath,FileIdentity? expectedIdentity,uint sharing=ShareRead)
     {
-        var handle=OpenNative(openPath,DirectoryRead,ShareRead,OpenExisting,DirectoryFlags);
+        var handle=OpenNative(openPath,DirectoryRead,sharing,OpenExisting,DirectoryFlags);
         try
         {
             var info=Info(handle);
@@ -297,7 +312,7 @@ internal sealed class PromotionDirectory:IDisposable
                 EqualPath(FinalPath(handle),expectedPath)&&(expectedIdentity is null||expectedIdentity==id),
                 "directory identity/path differs");
             if(directories.Count>0)Require(id.Volume==directories[0].Identity.Volume,"directory crosses physical volume");
-            var held=new HeldDirectory(handle,expectedPath,id);
+            var held=new HeldDirectory(handle,expectedPath,id,sharing);
             directories.Add(held);return held;
         }
         catch{handle.Dispose();throw;}
@@ -313,7 +328,7 @@ internal sealed class PromotionDirectory:IDisposable
         }
         void Check(string path,HeldDirectory expected)
         {
-            using var h=OpenNative(path,DirectoryRead,ShareRead,OpenExisting,DirectoryFlags);
+            using var h=OpenNative(path,DirectoryRead,expected.Sharing,OpenExisting,DirectoryFlags);
             var info=Info(h);Require((info.Attributes&(DirectoryAttribute|ReparseAttribute))==DirectoryAttribute&&
                 Identity(info)==expected.Identity&&EqualPath(FinalPath(h),expected.Path),"lexical root changed");
         }
@@ -358,11 +373,18 @@ internal sealed class PromotionDirectory:IDisposable
         catch{if(stream is not null)stream.Dispose();else h.Dispose();throw;}
     }
     internal FileStream Read(string name)=>Open(name,GenericRead,ShareRead,OpenExisting,FileAccess.Read);
-    internal FileStream Create(string name,bool publishable)=>Open(name,
-        GenericRead|GenericWrite|(publishable?DeleteAccess:0),0,CreateNew,FileAccess.ReadWrite);
+    internal FileStream Create(string name,bool publishable)
+    {
+        Require(publicationFinal is null?!publishable:publishable&&name==publicationFinal+".partial",
+            "only the exact reviewed publication destination may reserve its fixed publishable partial");
+        return Open(name,GenericRead|GenericWrite|(publishable?DeleteAccess:0),0,CreateNew,FileAccess.ReadWrite);
+    }
     internal void Publish(FileStream file,string from,string to)
     {
+        Require(publicationFinal is not null&&from==publicationFinal+".partial"&&to==publicationFinal,
+            "only the exact reviewed partial may be published to its fixed unused final name");
         AssertRegular(from,file);RequireAbsent(to);ValidateComponent(to);
+        var identity=Identity(Info(file.SafeFileHandle));
         // Exact handle rename, no replace; no source/stage handle ever has DELETE.
         var name=Encoding.Unicode.GetBytes(Child(lexical,to));
         int offset=IntPtr.Size==8?20:12,size=checked(offset+name.Length+2);
@@ -372,10 +394,15 @@ internal sealed class PromotionDirectory:IDisposable
             for(int i=0;i<size;i++)Marshal.WriteByte(buffer,i,0);
             Marshal.WriteInt32(buffer,IntPtr.Size==8?16:8,name.Length);
             Marshal.Copy(name,0,IntPtr.Add(buffer,offset),name.Length);
-            Require(SetFileInformationByHandle(file.SafeFileHandle,3,buffer,(uint)size),"no-replace publication failed; partial retained");
+            if(!SetFileInformationByHandle(file.SafeFileHandle,3,buffer,(uint)size))
+            {
+                int error=Marshal.GetLastWin32Error();
+                throw NativeError("no-replace publication failed; partial retained; Win32 error "+error.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
         }
         finally{Marshal.FreeHGlobal(buffer);}
         AssertRegular(to,file);
+        Require(Identity(Info(file.SafeFileHandle))==identity,"renamed publication file identity changed");
     }
     public void Dispose()
     {

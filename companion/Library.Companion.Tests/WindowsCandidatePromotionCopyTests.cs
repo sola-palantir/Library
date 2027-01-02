@@ -189,6 +189,33 @@ public sealed class WindowsCandidatePromotionCopyTests
         Assert.Throws<IOException>(()=>f.Run());f.Empty();
     }
     [Fact]
+    public void WindowsExactPublicationLeafSupportsNestedPinsAndStillDeniesNamespaceMutation()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var f=new Fixture();
+        var source=File.ReadAllBytes(f.Source);var stage=File.ReadAllBytes(f.Stage);
+        string finalName=WindowsCandidatePromotionCopy.Destination(f.Plan.PromotionId),partialName=finalName+".partial";
+        using(var strict=new PromotionDirectory(f.Plan.LibraryRoot))
+        {
+            Assert.Throws<IOException>(()=>strict.Create(partialName,true));
+            f.Empty();
+        }
+        Assert.Throws<IOException>(()=>PromotionDirectory.ForPublicationDestination(f.Plan.LibraryRoot,"not-a-reviewed-promotion"));
+        using var publisherPin=PromotionDirectory.ForPublicationDestination(f.Plan.LibraryRoot,f.Plan.PromotionId);
+        using var managerPin=PromotionDirectory.ForPublicationDestination(f.Plan.LibraryRoot,f.Plan.PromotionId);
+        Assert.Throws<IOException>(()=>managerPin.Create("wrong.partial",true));
+        Assert.Throws<IOException>(()=>managerPin.Create(partialName,false));f.Empty();
+        Assert.True(Record.Exception(()=>Directory.Move(f.Plan.LibraryRoot,f.Plan.LibraryRoot+".renamed")) is IOException or UnauthorizedAccessException);
+        Assert.True(Record.Exception(()=>Directory.Move(Path.Combine(f.Home,"ancestor"),Path.Combine(f.Home,"renamed"))) is IOException or UnauthorizedAccessException);
+        var result=f.Run();
+        Assert.Equal(stage,File.ReadAllBytes(f.Target));Assert.Equal(source,File.ReadAllBytes(f.Source));Assert.Equal(stage,File.ReadAllBytes(f.Stage));
+        Assert.False(File.Exists(f.Partial));Assert.True(result.IndependentFinalReadback);
+        managerPin.RequireDirectoryIdentity(f.Plan.LibraryDirectoryIdentitySha256!);publisherPin.RequireDirectoryIdentity(f.Plan.LibraryDirectoryIdentitySha256!);
+        Assert.Throws<IOException>(()=>f.Run()); // no retry, no overwrite
+        Assert.Equal(stage,File.ReadAllBytes(f.Target));Assert.False(File.Exists(f.Partial));
+    }
+
+    [Fact]
     public void WindowsPhysicalNamespacePinsAndRejectsAliases()
     {
         if(!OperatingSystem.IsWindows())return;

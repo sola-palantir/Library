@@ -50,7 +50,7 @@ internal static class WindowsCandidatePromotionPublisher
         // Never publish inside the historical controller/journal, retained
         // app package, or tool/state namespace, even through drive aliases.
         // These real directory-chain pins remain live during native copy.
-        using var libraryPin=new PromotionDirectory(copyPlan.LibraryRoot);
+        using var libraryPin=PromotionDirectory.ForPublicationDestination(copyPlan.LibraryRoot,copyPlan.PromotionId);
         if(plan.LibraryDirectoryIdentitySha256 is {} approvedIdentity)libraryPin.RequireDirectoryIdentity(approvedIdentity);
         using var newJournalPin=new PromotionDirectory(copyPlan.JournalRoot);
         if(copyPlan.JournalDirectoryIdentitySha256 is {} approvedJournal)newJournalPin.RequireDirectoryIdentity(approvedJournal);

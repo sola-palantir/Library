@@ -251,7 +251,7 @@ internal static class InstalledPromotionWizard
         string stage=invocation.Configuration.Roots.Single(x=>x.Id=="stage"&&x.Role=="staging").Path;
         string destination=Absolute(ui.Folder("Choose the exact distinct local NTFS library destination"));
         string scratch=Absolute(ui.Folder("Choose a separate local NTFS parent for promotion review, journal and signed receipt"));
-        var destinationPin=pinned.PinDirectory(destination);var scratchPin=pinned.PinDirectory(scratch);
+        var destinationPin=pinned.PinMutablePromotionDestination(destination);var scratchPin=pinned.PinDirectory(scratch);
         string libraryDirectoryIdentitySha256=PinnedDirectoryIdentity(destinationPin);
         string promotionId=Id(),rootName=RecoveryPinnedNamespace.PromotionWorkspacePrefix+promotionId;
         string projected=scratchPin.Physical.TrimEnd('\\')+"\\"+rootName;
