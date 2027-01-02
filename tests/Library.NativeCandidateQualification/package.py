@@ -106,7 +106,8 @@ def main():
             shutil.copyfile(harness / name, package / name)
         (source / 'QualificationProvenance.cs').write_text(
             f'// Generated from exact checked-out Git source tree.\ninternal static class QualificationProvenance {{\n'
-            f'    internal const string Commit = "{commit}";\n    internal const string Tree = "{tree}";\n}}\n', encoding='utf-8')
+            f'    internal const string Commit = "{commit}";\n    internal const string Tree = "{tree}";\n'
+            '    internal const string InstalledReleaseVersion = "";\n    internal const string InstalledReleaseManifestSha256 = "";\n}\n', encoding='utf-8')
         run(['dotnet', 'build', str(source / 'Rf20Harness.csproj'), '-c', 'Release'], checkout, env=env)
         compiled = source / 'bin/Release/net10.0'
         shutil.copyfile(compiled / 'Rf20Harness.dll', package / 'Rf20Harness.dll')
