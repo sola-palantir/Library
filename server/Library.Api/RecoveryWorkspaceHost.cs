@@ -87,9 +87,11 @@ internal static class RecoveryWorkspaceHost
         finally{if(!ct.IsCancellationRequested)stop();}
     }
 
-    internal static async Task RunAsync(WebApplicationBuilder builder,CandidateQueueFixture accepted,bool supervised,Func<Stream>? testSupervisorInput=null,bool fullTitle=false)
+    internal static async Task RunAsync(WebApplicationBuilder builder,CandidateQueueFixture accepted,bool supervised,Func<Stream>? testSupervisorInput=null,bool fullTitle=false,
+        Func<Action,CancellationToken,Task>? candidateStopWatch=null)
     {
-        if((fullTitle?!supervised||!accepted.IsManagedFullTitle:!accepted.IsRecovery)||testSupervisorInput is not null&&!supervised)
+        if((fullTitle?!supervised||!accepted.IsManagedFullTitle||candidateStopWatch is null||testSupervisorInput is not null:
+                !accepted.IsRecovery||candidateStopWatch is not null)||testSupervisorInput is not null&&!supervised)
             throw new InvalidOperationException("Supervised workspace requires exact admitted scope.");
         var app=builder.Build();
         app.Lifetime.ApplicationStopping.Register(accepted.Stop);
@@ -131,8 +133,15 @@ internal static class RecoveryWorkspaceHost
             // Manager owns redirected stdin and child lifetime. A dead or
             // closed supervisor stops this API even if the browser stays open.
             app.Lifetime.ApplicationStarted.Register(()=>
-                _=Task.Run(async()=>{using var input=(testSupervisorInput??Console.OpenStandardInput)();
-                    await WaitForSupervisorAsync(input,app.Lifetime.StopApplication,app.Lifetime.ApplicationStopping);}));
+                _=Task.Run(async()=>{
+                    if(fullTitle)
+                        await candidateStopWatch!(app.Lifetime.StopApplication,app.Lifetime.ApplicationStopping);
+                    else
+                    {
+                        using var input=(testSupervisorInput??Console.OpenStandardInput)();
+                        await WaitForSupervisorAsync(input,app.Lifetime.StopApplication,app.Lifetime.ApplicationStopping);
+                    }
+                }));
         }
         await app.RunAsync();
     }

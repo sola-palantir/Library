@@ -15,7 +15,8 @@ namespace Library.Api;
 // No environment value, local HTTP caller, or frame alone grants admission.
 internal sealed class InstalledCandidateSupervisor:IDisposable
 {
-    readonly SafeFileHandle pipe,process,lease;
+    readonly SafeFileHandle process,lease;
+    readonly InstalledCandidateStopPipe stopPipe;
     readonly WindowsRecoveryControllerScope home,release,manager,api,events,configuration;
     readonly FileStream managerImage,apiImage,manifest,installation,authorityFile;
     readonly string managerNative,apiNative;
@@ -26,7 +27,7 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
     bool disposed;
     internal CandidateSupervisorStartup Startup{get;}
     internal InstalledCatalogCurrencyAuthority Authority{get;}
-    internal Stream Input{get;}
+    Stream Input{get;}
     static void Require([DoesNotReturnIf(false)]bool ok,string reason)
     {if(!ok)throw new IOException("Installed candidate supervisor refused: "+reason+".");}
     static bool Same(string a,string b)=>a.Equals(b,StringComparison.Ordinal);
@@ -58,12 +59,6 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
         Require((info.Attributes&0x410)==0&&info.Links==1,"single-link regular file required");
         return $"{info.Volume}:{info.IndexHigh}:{info.IndexLow}";
     }
-    static int PipePeer(SafeFileHandle h)
-    {
-        Require(GetFileType(h)==3,"actual private pipe required");
-        Require(GetNamedPipeClientProcessId(h,out uint pid)&&pid>0&&pid<=int.MaxValue,"actual private pipe peer unavailable");
-        return (int)pid;
-    }
     static byte[] ReadBoundedFrame(SafeFileHandle h,Stream input)
     {
         var timer=Stopwatch.StartNew();
@@ -88,7 +83,7 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Installed Windows x64 candidate supervisor required.");
         var h=new SafeFileHandle(GetStdHandle(-10),false);
         Require(!h.IsInvalid,"private inherited stdin missing");
-        var peer=PipePeer(h);var input=new FileStream(h,FileAccess.Read,1,false);
+        var peer=InstalledCandidateStopPipe.ReadPeer(h);var input=new FileStream(h,FileAccess.Read,1,false);
         try
         {
             var frame=CandidateSupervisorStartup.Decode(ReadBoundedFrame(h,input));
@@ -100,7 +95,7 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
     }
     InstalledCandidateSupervisor(SafeFileHandle pipe,Stream input,CandidateSupervisorStartup startup)
     {
-        this.pipe=pipe;Input=input;Startup=startup;
+        stopPipe=new(pipe,input);Input=input;Startup=startup;
         process=OpenProcess(0x00101040,false,(uint)startup.ManagerPid); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION | DUP_HANDLE
         Require(!process.IsInvalid,"actual supervisor process unavailable");
         lease=new SafeFileHandle(new IntPtr(startup.LeaseHandle),true);
@@ -163,7 +158,7 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
     internal void AssertLive()
     {
         ObjectDisposedException.ThrowIf(disposed,this);
-        Require(PipePeer(pipe)==Startup.ManagerPid&&WaitForSingleObject(process,0)==258&&Same(Image(process),managerNative),
+        Require(stopPipe.Peer()==Startup.ManagerPid&&WaitForSingleObject(process,0)==258&&Same(Image(process),managerNative),
             "private supervisor peer changed or exited");
         home.AssertDirectories();release.AssertDirectories();manager.AssertDirectories();api.AssertDirectories();events.AssertDirectories();configuration.AssertDirectories();
         Require(Same(FinalPath(lease,1),home.SupervisorPhysicalRoot.TrimEnd('\\')+"\\manager.lock")&&ObserveIdentity(lease)==Startup.LeaseIdentity,
@@ -208,6 +203,7 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
         Require(NativeReceiptRoundtrip.Digest(ManagedCandidateAppPlanContract.ReadApproved(Startup.PlanPath,Startup.PlanSha256))==
             NativeReceiptRoundtrip.Digest(plan),"reviewed candidate plan changed");
     }
+    internal Task WaitForStopAsync(Action stop,CancellationToken ct)=>stopPipe.WaitForStopAsync(stop,ct);
     public void Dispose()
     {
         if(disposed)return;disposed=true;
@@ -219,8 +215,6 @@ internal sealed class InstalledCandidateSupervisor:IDisposable
     [StructLayout(LayoutKind.Sequential)] struct NativeInfo
     { public uint Attributes;public System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow; }
     [DllImport("kernel32.dll",SetLastError=true)]static extern IntPtr GetStdHandle(int n);
-    [DllImport("kernel32.dll",SetLastError=true)]static extern uint GetFileType(SafeFileHandle h);
-    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]static extern bool GetNamedPipeClientProcessId(SafeFileHandle h,out uint pid);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)]static extern bool PeekNamedPipe(SafeFileHandle h,IntPtr buffer,uint bytes,IntPtr read,out uint available,IntPtr left);
     [DllImport("kernel32.dll",SetLastError=true)]static extern SafeFileHandle OpenProcess(uint rights,[MarshalAs(UnmanagedType.Bool)]bool inherit,uint pid);
     [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)] [return:MarshalAs(UnmanagedType.Bool)]static extern bool QueryFullProcessImageNameW(SafeFileHandle h,uint flags,StringBuilder name,ref uint length);

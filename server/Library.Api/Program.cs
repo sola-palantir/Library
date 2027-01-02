@@ -46,7 +46,7 @@ if(candidateQueue?.IsRecovery==true)
 }
 if(supervisedCandidate&&candidateQueue?.IsManagedFullTitle==true)
 {
-    await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervised:true,testSupervisorInput:()=>candidateSupervisor!.Input,fullTitle:true);
+    await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervised:true,fullTitle:true,candidateStopWatch:candidateSupervisor!.WaitForStopAsync);
     return;
 }
 if(supervisedWorkspace)throw new InvalidOperationException("Supervised workspace admission refused.");
