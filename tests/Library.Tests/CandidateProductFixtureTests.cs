@@ -122,6 +122,33 @@ public sealed class CandidateProductFixtureTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch.Parent));
     }
     [Fact]
+    public void RecoveryScopeCannotReuseNormalEnvironmentOrState()
+    {
+        using var scratch=new Scratch();var options=scratch.Options();
+        options.CandidateQueueFixture=false;options.CandidateRecoveryScope=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"Production"));
+        options.CandidateRecoveryScope=false;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateRecovery"));
+        options.CandidateQueueFixture=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateRecovery"));
+        options.CandidateRecoveryScope=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"Production"));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateQualification"));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateFullTitle"));
+        options.CandidateFullTitleScope=true;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateRecovery"));
+        options.CandidateFullTitleScope=false;
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateRecovery"));
+        options.CandidateManagedPlanPath=Path.Combine(scratch.Parent,"managed-recovery-plan.json");
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateRecovery"));
+        options.CandidateManagedPlanSha256=new string('a',64);
+        options.Roots.Add(new("live","Live media","/media",@"C:\media","source"));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.CreateIfRequested(options,"CandidateRecovery"));
+        Assert.Throws<InvalidOperationException>(()=>CandidateQueueFixture.ExplicitLoopbackPort(options,Configuration("http://0.0.0.0:5080")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(scratch.Parent));
+    }
+
+    [Fact]
     public void ExpiredFullTitleActiveFailureUsesConservativeSweepAndRetainsActiveSlot()
     {
         using var scratch=new Scratch();var options=scratch.Options();

@@ -7,7 +7,7 @@ public static class Program
 {
     public static int Main(string[] args)
     {
-        if(args.Length>0&&args[0]=="candidate-session")
+        if(args.Length>0&&args[0] is "candidate-session" or "candidate-recovery-session")
             return ManagedCandidateSession.RunAsync(args).GetAwaiter().GetResult();
         try
         {

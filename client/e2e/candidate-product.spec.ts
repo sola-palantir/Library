@@ -544,3 +544,216 @@ test("full-title scope presentation distinguishes fixed approval from generated 
   await expect(start).toHaveCount(0);
   expect(mutations).toBe(0);
 });
+
+// Browser projection only. It intercepts every recovery operation locally,
+// exercises exact UI request shapes and never contacts a native worker.
+test("invented recovery projection separates verification, cancellation and recovered staging evidence", async ({
+  page,
+}, testInfo) => {
+  test.skip(enabled, "Separate catalog-only invented recovery presentation");
+  const hash = "a".repeat(64),
+    id = "b".repeat(32);
+  let planSha = "c".repeat(64);
+  const profile = "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
+  const source = {
+    rootId: "source",
+    relativePath: "invented-recovery.mkv",
+    observation: { bytes: 1000, ticks: 1, identity: "1:2:3" },
+    sha256: hash,
+  };
+  const command = {
+    sourceReview: {
+      review: {
+        source,
+        sourceAssetId: 1,
+        sourceCopyId: 1,
+        originalLanguages: ["eng"],
+        tracks: [{ index: 1, language: "eng", role: "main" }],
+        confirmSourceComplete: true,
+      },
+      algorithm: "avc-unspecified-colour-reviewed-pps-whole-title-v2",
+    },
+    sourceProofSha256: hash,
+    jobId: id,
+    targetRootId: "stage",
+    profile,
+    confirmFullTitle: true,
+    dtsDurationPolicy: "diagnostic-dts-hdma-matroska-default-duration-v1",
+  };
+  const candidate = {
+    rootId: "stage",
+    relativePath: "reviewed-pps-nvenc-cq24-" + id + ".mkv.partial",
+    observation: { bytes: 500, ticks: 2, identity: "4:5:6" },
+    sha256: "d".repeat(64),
+  };
+  const now = Date.now();
+  let status = "queued",
+    revision = 1,
+    expired = true,
+    reconcile = false,
+    complete = false;
+  const projection = () => ({
+    mode: "managed-recovery",
+    label: "Invented browser projection only · no native recovery",
+    controlToken: hash,
+    jobs: [],
+    recovery: {
+      jobId: id,
+      command,
+      commandSha256: hash,
+      recoveryPlanSha256: planSha,
+      reviewSha256: hash,
+      approvedRecoveryEvidenceSha256: hash,
+      historicalCandidate: candidate,
+      reconcile,
+      approvedFromUtc: new Date(now - 60000).toISOString(),
+      approvedUntilUtc: new Date(
+        now + (expired ? -1000 : 3600000),
+      ).toISOString(),
+      status,
+      revision,
+      claimId: status === "queued" ? null : id,
+      phase: status === "queued" ? null : "recovery-completed",
+      sequence: status === "queued" ? null : 12,
+      lastContactUtc: status === "queued" ? null : new Date(now).toISOString(),
+      completedCandidate: complete
+        ? {
+            ...candidate,
+            relativePath: candidate.relativePath.replace(/\.partial$/, ""),
+          }
+        : null,
+      resultSha256: complete ? hash : null,
+      failureCategory: null,
+      launchAllowed: status === "queued",
+      cancelAllowed: status === "queued" || status === "running",
+      terminalReceiptEligible: false,
+      archiveEligible: false,
+      executable: false,
+    },
+  });
+  const requests: { url: string; body: unknown; token: string | undefined }[] =
+    [];
+  await page.route("**/api/native-candidates**", async (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ status: 200, json: projection() });
+    requests.push({
+      url: route.request().url(),
+      body: route.request().postDataJSON(),
+      token: route.request().headers()["x-qualification-control"],
+    });
+    // Explicitly simulate lost response: no network request, no retry.
+    if (route.request().url().endsWith("/recover")) {
+      status = "running";
+      revision++;
+      return route.abort();
+    }
+    if (route.request().url().endsWith("/control")) {
+      status = "cancel-requested";
+      revision++;
+      return route.fulfill({ status: 200, json: projection() });
+    }
+    return route.abort();
+  });
+  await page.route("**/api/execution", async (route) => {
+    const actual = await route.fetch();
+    await route.fulfill({
+      response: actual,
+      json: { ...(await actual.json()), candidateQueueEnabled: true },
+    });
+  });
+  await navigate(page);
+  await page
+    .getByRole("button", { name: "Candidate jobs", exact: true })
+    .click();
+  const card = page.getByTestId("recovery-card");
+  const refresh = page.getByRole("button", { name: "Refresh candidate queue" });
+  const resume = page.getByRole("button", {
+    name: "Resume verification",
+    exact: true,
+  });
+  await expect(page.getByTestId("candidate-mode")).toContainText(
+    "Approved recovery",
+  );
+  await expect(card).toContainText("No encode FPS, percent, ETA");
+  await expect(card.getByTestId("recovery-approval")).toContainText(
+    "Not active",
+  );
+  await expect(resume).toHaveCount(0);
+  expired = false;
+  reconcile = true;
+  await refresh.click();
+  await expect(
+    page.getByRole("button", {
+      name: "Reconcile final candidate",
+      exact: true,
+    }),
+  ).toBeVisible();
+  reconcile = false;
+  await refresh.click();
+  await expect(resume).toBeVisible();
+  await expect(card).toContainText(planSha);
+  await expect(page.getByTestId("job-fps")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Start approved candidate", exact: true }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("invented-recovery-approved.png"),
+    fullPage: true,
+  });
+  await resume.click();
+  await expect(card.getByTestId("recovery-status")).toHaveText(
+    "Verification active",
+  );
+  await expect(resume).toHaveCount(0);
+  await expect(card.getByTestId("recovery-phase")).toContainText(
+    "acceptance pending",
+  );
+  await expect(card.getByTestId("recovery-completed-evidence")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Pause", exact: true }),
+  ).toHaveCount(0);
+  expect(requests).toHaveLength(1);
+  expect(requests[0].url).toContain("/" + id + "/recover");
+  expect(requests[0].body).toEqual({
+    expectedRevision: 1,
+    commandSha256: hash,
+    recoveryPlanSha256: planSha,
+  });
+  expect(requests[0].token).toBe(hash);
+  await page
+    .getByRole("button", { name: "Request cancel", exact: true })
+    .click();
+  await expect(card.getByTestId("recovery-status")).toHaveText(
+    "Cancellation requested",
+  );
+  await expect(card.getByTestId("recovery-completed-evidence")).toHaveCount(0);
+  expect(requests).toHaveLength(2);
+  expect(requests[1].body).toEqual({ expectedRevision: 2, action: "cancel" });
+  status = "review-required";
+  revision++;
+  await refresh.click();
+  await expect(card.getByTestId("recovery-status")).toHaveText(
+    "Review required",
+  );
+  await expect(resume).toHaveCount(0);
+  // A separate invented plan and fresh page, never success from the cancelled session.
+  planSha = "e".repeat(64);
+  status = "recovery-completed";
+  complete = true;
+  revision = 20;
+  await navigate(page);
+  await page
+    .getByRole("button", { name: "Candidate jobs", exact: true })
+    .click();
+  const evidence = card.getByTestId("recovery-completed-evidence");
+  await expect(evidence).toContainText("no ordinary terminal receipt");
+  await expect(evidence).toContainText("Historical encoder metrics");
+  await expect(evidence).toContainText(candidate.sha256);
+  await expect(page.getByTestId("completed-evidence")).toHaveCount(0);
+  await expect(resume).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("invented-recovery-result.png"),
+    fullPage: true,
+  });
+  expect(requests).toHaveLength(2);
+});

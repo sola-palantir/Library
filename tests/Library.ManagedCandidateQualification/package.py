@@ -138,7 +138,7 @@ def main():
         if not (www / 'index.html').is_file() or not any((www / 'assets').glob('*.js')):
             raise SystemExit('Actual built React static assets missing.')
         shutil.copyfile(checkout / 'LICENSE', package / 'LICENSE-Library.txt')
-        for name in ('README.md', 'qualify-managed-app.ps1'):
+        for name in ('README.md', 'qualify-managed-app.ps1', 'qualify-managed-recovery-refusal.ps1'):
             shutil.copyfile(checkout / 'tests/Library.ManagedCandidateQualification' / name, package / name)
         shutil.copyfile(provenance, package / 'QualificationProvenance.cs')
         files = []
@@ -149,7 +149,7 @@ def main():
                 files.append({'path': path.relative_to(package).as_posix(), 'sha256': sha(path), 'bytes': path.stat().st_size})
         if len({f['path'].casefold() for f in files}) != len(files):
             raise SystemExit('Windows case-colliding package paths are not permitted.')
-        manifest = {'scope': 'invented-only managed native candidate qualification; never install or use production media/catalog',
+        manifest = {'scope': 'invented-only managed native candidate qualification plus separately admin-reviewed isolated staging recovery and refusal qualification; never install or use production media/catalog',
                     'source_commit': commit, 'git_tree': tree, 'sdk': sdk_actual, 'node': node,
                     'target': 'disposable Windows x64 self-contained .NET 10',
                     'private_runtimes': runtimes, 'files': files}

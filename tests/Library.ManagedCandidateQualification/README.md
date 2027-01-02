@@ -155,3 +155,33 @@ port. It refuses inputs outside the separately generated scratch and strict
 invented proof shape. CPU and GPU require distinct fresh preparations.
 Cancellation dispositions are unchanged; no actual user media, install,
 production deployment, overwrite or archive is involved.
+
+## Managed recovery scope and genuine native refusal qualification
+
+The package now also contains the separate staging-only Candidate Jobs recovery
+mode. See `docs/native-candidate-managed-app.md` (same exact repository commit)
+for the local administrator `candidate-prepare-recovery` command and explicit
+fresh/reconcile authority. No automatic admission or production installation.
+Existing strict/generated dispatch is unchanged.
+
+For a bounded actual native refusal check, independently verify this exact
+package's outer ZIP checksum and manifest as above, then create a fresh empty
+local NTFS scratch directory named `library-managed-recovery-refusal-<UUID>`:
+
+```powershell
+$test = Join-Path $env:USERPROFILE ('library-managed-recovery-refusal-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $test -ErrorAction Stop | Out-Null
+& "$package\qualify-managed-recovery-refusal.ps1" -Package $package `
+  -TestParent $test -ApprovedManifestSha256 '<independently verified exact manifest SHA-256>' -Port 5097
+```
+
+The runner creates deliberately invalid typed recovery evidence from invented
+nonmedia sentinels only, starts the real isolated API, tests missing token and
+wrong plan SHA, starts the exact approved invented refusal, checks actual native
+worker refusal/exit and exact durable review-required state, refuses replay,
+and verifies source/partial hashes plus unchanged empty native state. It must
+never show a completed candidate. No genuine DTS-HD MA fixture is synthesized;
+this cannot qualify a successful recovery. The native success path requires a
+separately approved genuine historical DTS proof and candidate, and actual
+native fresh/reconcile proof. The existing browser tests are separate invented
+projection tests, not native positive qualification.

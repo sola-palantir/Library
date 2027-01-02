@@ -16,6 +16,11 @@ import {
   encodeDuration,
   parseCandidateQueue,
   receiptVerificationView,
+  canRecoverCandidate,
+  recoveryApprovalActive,
+  recoveryRequest,
+  recoveryStatus,
+  recoveryPhase,
 } from "./candidateQueue";
 import type {
   CandidateRequestAction,
@@ -23,6 +28,7 @@ import type {
   CandidateMode,
   CandidateQueueView,
   CandidateScope,
+  CandidateRecovery,
 } from "./candidateQueue";
 import "./candidateJobs.css";
 
@@ -551,6 +557,224 @@ function CandidateCard({
   );
 }
 
+function RecoveryCard({
+  recovery,
+  online,
+  controlsEnabled,
+  attempted,
+  onControl,
+}: {
+  recovery: CandidateRecovery;
+  online: boolean;
+  controlsEnabled: boolean;
+  attempted: boolean;
+  onControl: (action: "recover" | "cancel") => void;
+}) {
+  const active =
+    recovery.status === "running" || recovery.status === "cancel-requested";
+  const complete = recovery.status === "recovery-completed";
+  const approvalActive = recoveryApprovalActive(recovery);
+  const phase = recoveryPhase(recovery, online);
+  const final = recovery.completedCandidate;
+  return (
+    <article
+      className="candidate-card"
+      data-testid="recovery-card"
+      data-job-id={recovery.jobId}
+    >
+      <header>
+        <div>
+          <h3>
+            {recovery.reconcile
+              ? "Reconcile verified final candidate"
+              : "Resume retained-partial verification"}
+          </h3>
+          <p>
+            {candidateProfile(recovery.command.profile)} · historical encode
+            profile only
+          </p>
+        </div>
+        <span
+          className={
+            "candidate-status " +
+            (complete ? "accepted" : active ? "active" : "review")
+          }
+          data-testid="recovery-status"
+        >
+          {recoveryStatus(recovery)}
+        </span>
+      </header>
+      <div className="candidate-card-body">
+        <section className="candidate-progress">
+          <h4>Verification only · encoder will not run</h4>
+          <div
+            className={
+              "candidate-receipt-observation " + (phase.recent ? "recent" : "")
+            }
+          >
+            <h4 data-testid="recovery-phase">{phase.label}</h4>
+            <p className="candidate-note" data-testid="recovery-contact">
+              {phase.contact}
+            </p>
+            <Facts
+              items={[
+                ["Observed UTC", utc(recovery.lastContactUtc)],
+                ["Observation sequence", integer(recovery.sequence)],
+                ["Claim ID", recovery.claimId, true],
+                ["Revision", recovery.revision],
+              ]}
+            />
+            <p className="candidate-note">
+              Verification phases may repeat for the retained partial and final
+              path. No encode FPS, percent, ETA or estimated completion is
+              reported.
+            </p>
+          </div>
+          <section
+            className="candidate-recovery-approval"
+            data-testid="recovery-approval"
+          >
+            <h4>Fixed administrator approval window</h4>
+            <Facts
+              items={[
+                [
+                  "Mode",
+                  recovery.reconcile
+                    ? "Reconcile only · no new publication"
+                    : "Verify retained partial · staging publication",
+                ],
+                ["Approved from UTC", utc(recovery.approvedFromUtc)],
+                ["Approved until UTC", utc(recovery.approvedUntilUtc)],
+                [
+                  "Authority",
+                  approvalActive
+                    ? "Within approved window"
+                    : "Not active · no automatic renewal",
+                ],
+              ]}
+            />
+          </section>
+          <div className="candidate-controls">
+            {canRecoverCandidate(recovery, attempted) && (
+              <button
+                className="primary"
+                data-action="recover"
+                disabled={!controlsEnabled}
+                onClick={() => onControl("recover")}
+              >
+                {recovery.reconcile
+                  ? "Reconcile final candidate"
+                  : "Resume verification"}
+              </button>
+            )}
+            {recovery.cancelAllowed && (
+              <button
+                className="candidate-cancel"
+                data-action="cancel"
+                disabled={!controlsEnabled}
+                onClick={() => onControl("cancel")}
+              >
+                {active ? "Request cancel" : "Cancel recovery"}
+              </button>
+            )}
+          </div>
+          <p className="candidate-note" data-testid="recovery-control-note">
+            {recovery.status === "cancel-requested"
+              ? "Stop requested · cancellation not confirmed. No retry."
+              : active
+                ? "Recovery cannot pause or resume while active. Cancellation requests a stop; it does not confirm one."
+                : attempted && recovery.status === "queued"
+                  ? "Recovery request already sent. Refresh for disposition; no automatic retry."
+                  : recovery.status === "review-required"
+                    ? "Recovery is uncertain or refused. Requires separate operator review; no rerun encode or automatic retry."
+                    : "This is a one-use request for the exact approved recovery plan, not a new encode."}
+          </p>
+          {recovery.failureCategory && (
+            <p className="candidate-note">
+              Controller disposition: {recovery.failureCategory}
+            </p>
+          )}
+        </section>
+        <section className="candidate-review">
+          <h4>Immutable recovery review</h4>
+          <Facts
+            items={[
+              ["Historical job ID", recovery.jobId, true],
+              [
+                "Source SHA-256",
+                recovery.command.sourceReview.review.source.sha256,
+                true,
+              ],
+              ["Command SHA-256", recovery.commandSha256, true],
+              [
+                "Source proof SHA-256",
+                recovery.command.sourceProofSha256,
+                true,
+              ],
+              [
+                "Exact recovery plan SHA-256",
+                recovery.recoveryPlanSha256,
+                true,
+              ],
+              ["Recovery review SHA-256", recovery.reviewSha256, true],
+              [
+                "Approved recovery evidence SHA-256",
+                recovery.approvedRecoveryEvidenceSha256,
+                true,
+              ],
+              [
+                "Historical retained partial",
+                recovery.historicalCandidate.relativePath,
+              ],
+              ["Staging root", recovery.historicalCandidate.rootId],
+              ["Candidate SHA-256", recovery.historicalCandidate.sha256, true],
+              [
+                "Candidate bytes",
+                size(recovery.historicalCandidate.observation.bytes),
+              ],
+              [
+                "Candidate identity",
+                recovery.historicalCandidate.observation.identity,
+                true,
+              ],
+            ]}
+          />
+        </section>
+      </div>
+      {complete && final && recovery.resultSha256 && (
+        <section
+          className="candidate-evidence accepted"
+          data-testid="recovery-completed-evidence"
+        >
+          <h4>Recovered staging candidate · no ordinary terminal receipt</h4>
+          <p>
+            Controller accepted authenticated staging-only recovery evidence.
+            This is not new encoding, archive approval, or source replacement
+            authority. This page does not re-inspect current bytes.
+          </p>
+          <Facts
+            items={[
+              ["Final relative path", final.relativePath],
+              ["Final staging root", final.rootId],
+              ["Final candidate SHA-256", final.sha256, true],
+              ["Final candidate bytes", size(final.observation.bytes)],
+              ["Verified recovery result SHA-256", recovery.resultSha256, true],
+              [
+                "Historical job",
+                "Review required · recovery evidence separate",
+              ],
+              ["Terminal receipt eligible", "False"],
+              ["Archive eligible", "False"],
+              ["Executable", "False"],
+              ["Historical encoder metrics", "Unavailable"],
+            ]}
+          />
+        </section>
+      )}
+    </article>
+  );
+}
+
 export function CandidateJobs() {
   const [view, setView] = useState<CandidateQueueView | null>(null);
   const [online, setOnline] = useState(false);
@@ -569,6 +793,7 @@ export function CandidateJobs() {
   // and revision, even when the response is lost. The durable one-use launch
   // disposition still governs after navigation/reload.
   const attemptedStarts = useRef(new Set<string>());
+  const attemptedRecoveries = useRef(new Set<string>());
   const controlRequest = useRef<AbortController | null>(null);
   const inFlight = useRef<{
     controller: AbortController;
@@ -769,8 +994,115 @@ export function CandidateJobs() {
     }
   }
 
+  async function controlRecovery(
+    clicked: CandidateRecovery,
+    action: "recover" | "cancel",
+  ) {
+    if (controlPending.current || !alive.current) return;
+    const epoch = generation.current;
+    controlPending.current = true;
+    setBusy(true);
+    let outcome: { text: string; error: boolean } | null = null;
+    try {
+      if (inFlight.current) await inFlight.current.promise;
+      if (!alive.current || generation.current !== epoch) return;
+      const latest = current.current;
+      const row = latest?.recovery;
+      if (
+        !connected.current ||
+        latest?.mode !== "managed-recovery" ||
+        !latest.controlToken ||
+        !row ||
+        row.jobId !== clicked.jobId ||
+        row.revision !== clicked.revision ||
+        row.commandSha256 !== clicked.commandSha256 ||
+        row.recoveryPlanSha256 !== clicked.recoveryPlanSha256 ||
+        (action === "recover"
+          ? !canRecoverCandidate(
+              row,
+              attemptedRecoveries.current.has(row.recoveryPlanSha256),
+            )
+          : !row.cancelAllowed)
+      ) {
+        outcome = {
+          text: "Recovery state changed or is unavailable. Review current disposition before control.",
+          error: true,
+        };
+        return;
+      }
+      if (action === "recover")
+        attemptedRecoveries.current.add(row.recoveryPlanSha256);
+      const controller = new AbortController();
+      controlRequest.current = controller;
+      try {
+        const response = await fetch(
+          "/api/native-candidates/" +
+            encodeURIComponent(row.jobId) +
+            (action === "recover" ? "/recover" : "/control"),
+          {
+            method: "POST",
+            cache: "no-store",
+            credentials: "same-origin",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              "X-Qualification-Control": latest.controlToken,
+            },
+            body: JSON.stringify(
+              action === "recover"
+                ? recoveryRequest(row)
+                : { expectedRevision: row.revision, action },
+            ),
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(15000),
+            ]),
+          },
+        );
+        outcome = response.ok
+          ? {
+              text:
+                action === "recover"
+                  ? "Recovery request accepted. Waiting for authenticated verification observations and disposition."
+                  : "Cancellation request accepted · stop not confirmed.",
+              error: false,
+            }
+          : {
+              text:
+                "Recovery control refused (HTTP " +
+                response.status +
+                "). Refreshing disposition; no automatic retry.",
+              error: true,
+            };
+      } catch {
+        outcome = {
+          text: "Recovery control outcome unknown. Refreshing disposition; no automatic retry.",
+          error: true,
+        };
+      } finally {
+        if (controlRequest.current === controller)
+          controlRequest.current = null;
+      }
+      if (alive.current && generation.current === epoch && !(await refresh())) {
+        outcome = {
+          text: "Recovery outcome not confirmed by current controller state. Refresh before taking further action.",
+          error: true,
+        };
+      }
+    } finally {
+      if (alive.current && generation.current === epoch) {
+        controlPending.current = false;
+        setBusy(false);
+        if (outcome) setMessage(outcome);
+      }
+    }
+  }
+
   const mode = view?.mode;
-  const native = mode === "native-evidence" || mode === "managed-native";
+  const native =
+    mode === "native-evidence" ||
+    mode === "managed-native" ||
+    mode === "managed-recovery";
   const modeView = candidateModePresentation(mode, view?.scope);
   const approvalActive = view ? fullTitleApprovalActive(view) : false;
   const jobs = view?.jobs ?? [];
@@ -779,7 +1111,9 @@ export function CandidateJobs() {
   const controlsEnabled =
     online &&
     !busy &&
-    (mode === "invented-queue" || mode === "managed-native") &&
+    (mode === "invented-queue" ||
+      mode === "managed-native" ||
+      mode === "managed-recovery") &&
     !!view?.controlToken;
   return (
     <section
@@ -856,7 +1190,7 @@ export function CandidateJobs() {
           {message.text}
         </div>
       )}
-      {view && (
+      {view && mode !== "managed-recovery" && (
         <div className="candidate-summary" aria-label="Candidate queue summary">
           {[
             [count(["queued", "paused"]), "Pending / paused"],
@@ -879,13 +1213,31 @@ export function CandidateJobs() {
       )}
       <div className="candidate-heading">
         <h2>
-          <Layers3 size={18} /> Candidate queue
+          <Layers3 size={18} />{" "}
+          {mode === "managed-recovery"
+            ? "Retained candidate recovery"
+            : "Candidate queue"}
         </h2>
         <span className="muted">
-          {view ? jobs.length + (jobs.length === 1 ? " job" : " jobs") : ""}
+          {mode === "managed-recovery"
+            ? "1 approved recovery"
+            : view
+              ? jobs.length + (jobs.length === 1 ? " job" : " jobs")
+              : ""}
         </span>
       </div>
       <div className="candidate-list">
+        {mode === "managed-recovery" && view?.recovery && (
+          <RecoveryCard
+            recovery={view.recovery}
+            online={online}
+            controlsEnabled={controlsEnabled}
+            attempted={attemptedRecoveries.current.has(
+              view.recovery.recoveryPlanSha256,
+            )}
+            onControl={(action) => void controlRecovery(view.recovery!, action)}
+          />
+        )}
         {jobs.map((job) => (
           <CandidateCard
             job={job}
@@ -899,7 +1251,7 @@ export function CandidateJobs() {
             onControl={(row, action) => void control(row, action)}
           />
         ))}
-        {!jobs.length && (
+        {!jobs.length && mode !== "managed-recovery" && (
           <div className="empty">
             <Layers3 size={30} />
             <h3>

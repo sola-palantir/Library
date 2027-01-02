@@ -300,3 +300,127 @@ editorial clocks and normalized DTS final-path terminal receipts remain
 separately unqualified for this scope and fail closed; never strip metadata.
 Candidate completion does not grant archive eligibility, catalog import or
 promotion; physical optical qualification remains separate.
+
+## Explicit staged verification recovery in Candidate jobs
+
+Recovery is an independently approved **staging-only** operation, distinct from
+ordinary candidate dispatch. It adopts the exact genuine, abandoned, historical
+opted-in DTS duration command and read-only proof produced by the PR30 verifier
+and PR31 completion procedure. It does not synthesize a historical managed job,
+change a historical command, create an encoding claim, release an unrelated
+managed queue slot, or make a normal signed terminal worker receipt. Ordinary
+strict managed dispatch still refuses both optional policies; its historical
+jobs cannot be converted by this recovery mode. A strict job without the exact
+previously opted-in DTS historical provenance is not eligible for this path.
+
+Use the exact manifest-verified managed qualification package, not a normal
+installed instance. Source, prior state, stage, tools, package and the new
+controller must be physically separate local NTFS roots. Preserve the genuine
+historical invocation, prior evidence, `.partial` observation and journals
+unchanged. For already recovered staging candidates use `reconcile` **only**
+with a separately approved exact plan; the native verifier fresh-proves the
+final file and compares the actual existing recovered-completion marker. It
+will refuse mismatched, torn, colliding, missing or unqualified evidence.
+
+### Prepare, review and run
+
+1. Begin with the **canonical typed completion invocation** from the genuine
+   existing PR31 review, including the exact historical review, approved PR30
+   recovery evidence, original `configuration`, and pinned `toolsRoot`. The
+   completion review must have `confirmStagingOnly:true`. Read-only digest
+   preview via `run-reviewed-pps-abandoned-completion.ps1 -ShowDigest` from
+   the prior approved package can establish its exact review and prior-evidence
+   digests. No new source scan or encode is implied by plan preparation.
+2. Create a fresh new local NTFS `library-candidate-recovery-<lowercase 32-hex
+   UUID>` parent, physically separate from all media/state/tools/package
+   roots. Put only a byte-exact copy of the existing canonical typed completion
+   invocation here as `recovery-invocation.json`; do not reformat or edit its
+   contents. Use a fresh path and no overwrite. Independently review the
+   existing historical command, source/candidate proof, raw invocation SHA,
+   review SHA, prior recovery evidence SHA, current exact package provenance,
+   apphost hashes, and **fresh** or **reconcile** choice. Approve an absolute
+   UTC window of at most 12 hours (must be active at launch, no auto renewal).
+3. In that approved local session, create the exact plan only:
+
+```powershell
+.\companion\Library.Companion.exe candidate-prepare-recovery `
+    '<new parent>\managed-recovery-plan.json' `
+    '<exact recovery-invocation.json SHA-256>' '<approved review SHA-256>' `
+    '<approved recovery evidence SHA-256>' '<current package commit>' '<current package tree>' `
+    '<package>\manager\Library.Manager.exe' '<Manager SHA-256>' '<Companion SHA-256>' `
+    '<approved-from UTC O incl +00:00>' '<approved-until UTC O incl +00:00>' `
+    reconcile
+```
+
+Use `fresh` for a previously uncompleted abandoned partial with no recovery
+markers; `reconcile` for the exact previously approved interrupted or completed
+recovery lineage, never automatic retry. This command validates the exact
+structural proof and physical root mapping, creates the fixed new plan with
+`CreateNew`, and prints its SHA-256. It opens no source or candidate media,
+creates no controller state and launches no worker. A refusal is exit 2.
+Independently review the new plan bytes and approve its exact SHA before startup:
+
+```powershell
+$env:ASPNETCORE_ENVIRONMENT = 'CandidateRecovery'
+$env:Library__CandidateQueueFixture = 'true'
+$env:Library__CandidateRecoveryScope = 'true'
+$env:Library__ExecutionBackend = 'windows-worker'
+$env:Library__DataPath = '<new parent>\catalog'
+$env:Library__CandidateManagedPlanPath = '<new parent>\managed-recovery-plan.json'
+$env:Library__CandidateManagedPlanSha256 = '<independently approved exact plan SHA-256>'
+.\api\Library.Api.exe --urls http://127.0.0.1:5080
+```
+
+No live roots, installed credentials, generic file selection, or network bind
+are permitted. The actual Candidate jobs tab shows the recovery card, exact
+review and source/candidate digest, expiration and separately authorized mode.
+Click **Resume verification** (or **Reconcile final candidate**) to consume the
+one exact approval; the API checks revision, job, command and plan digest and
+local token before creating a durable one-attempt claim. No rerun encoding.
+The pinned Manager and Companion launch on private signed pipes; preflight,
+source/output/DTS/decode and staging checkpoints are genuine phase events,
+not elapsed percentage or FPS/ETA. A repeated current phase reports liveness
+only. **Cancel** requests cooperative stop; it is never active pause, nor a
+promise that a native publication already performed can be undone.
+
+The independent ephemeral receipt key is learned only on the exact pinned
+private process launch. The native worker runs the real staging recovery core,
+rechecks the actual final candidate and the exact recovery/historical journal
+under the existing exclusive lock, then signs the separate recovery result.
+The API accepts only that claim-bound signed staging result after clean process
+exit, current authority and unchanged controller journal. A recovered staging
+card is not normal candidate terminal receipt, archival eligibility, or
+production authorization. No source/catalog/Plex writes or promotion.
+
+### Interruption and durability
+
+`recovery-controller-state` is a distinct write-once, hash-chained one-attempt
+journal. The controller holds local NTFS volume/ancestor/parent and state
+directory handles against write/delete sharing for its lifetime, creates the
+state atomically in the exact resolved physical namespace, and opens only
+fixed direct-child journal names without following reparse points. Journal
+files are checked as singly linked regular files at the scoped volume GUID
+path, with identity and bytes matched before receipt admission; the exact
+approved plan and invocation handles are also held. Competing namespace
+changes, replacement files and unexpected entries fail closed. Native state, reservation and previous evidence are unchanged except
+for the separately approved native staging transition and its own genuine
+recovery journals. Failure, expiry, cancel, unconfirmed disconnect, interrupted
+publication or process loss leave a review-required/tombstoned attempt. A
+restarted server refuses reuse of that controller directory (even if completed)
+rather than trusting a persisted self-declared key or issuing a fresh claim.
+The exact durable result and native journals remain for offline inspection.
+To continue after an interrupted attempt or show a completed lineage again,
+obtain a separate exact admin-reviewed `reconcile` plan in a **new** isolated
+controller directory. This is not an automatic recovery scheduler and does not
+release normal managed reservations. Durable read-only reopening with a pinned
+admin witness and integration of the normal strict interrupted-job type are
+still separate work; no production deployment or live catalog activation.
+
+The managed package's `qualify-managed-recovery-refusal.ps1` exercise creates
+only deliberately malformed, invented structural proof and nonmedia sentinel
+files. It checks real API admission/token/digest refusal, actual pinned
+Manager/Companion process refusal, durable one-attempt failure, replay rejection
+and unchanged source/partial. A successful native result would fail this test.
+Browser tests separately exercise explicitly invented projection and user
+controls. Real native positive qualification requires separately approved actual
+DTS-HD MA recovery lineage and exact manifest, not fabricated PCM-as-DTS media.

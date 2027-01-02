@@ -40,7 +40,7 @@ internal static class ManagedCandidateSession
         finally{child.Dispose();} // EOF is delivered to the actual Companion
     }
     static Task ForwardOutput(Stream child,Stream downstream,CancellationToken ct)=>Relay(child,downstream,ct);
-    static async Task DrainDiagnostics(Stream child)
+    static async Task DrainDiagnostics(Stream child,bool recovery)
     {
         // Only small fixed-schema native phase/category diagnostics permitted.
         // Continue draining after the cap so stderr cannot block the child.
@@ -58,7 +58,7 @@ internal static class ManagedCandidateSession
                         var text=Encoding.ASCII.GetString(line,0,used).TrimEnd('\r');
                         const string prefix="dispatch-child phase=";
                         int separator=text.IndexOf(" category=",StringComparison.Ordinal);
-                        if(text=="candidate-worker refused"||(text.StartsWith(prefix,StringComparison.Ordinal)&&separator>prefix.Length&&
+                        if(text=="candidate-worker refused"||recovery&&text=="candidate-recovery-worker refused"||(text.StartsWith(prefix,StringComparison.Ordinal)&&separator>prefix.Length&&
                             text[prefix.Length..separator] is "local-invocation-preflight" or "write-hello" or "receive-start-frame" or
                                 "decode-start-schema" or "validate-start-binding" or "recheck-start-inputs" or "native-execution" or
                                 "recheck-native-result" or "receive-receipt-challenge" or "validate-receipt-challenge" or "native-receipt-reproof" or
@@ -99,7 +99,7 @@ internal static class ManagedCandidateSession
     }
     internal static async Task<int> RunAsync(string[] args)
     {
-        if(args.Length!=5||args[0]!="candidate-session"||!OperatingSystem.IsWindows()||!Environment.Is64BitProcess||
+        if(args.Length!=5||args[0] is not ("candidate-session" or "candidate-recovery-session")||!OperatingSystem.IsWindows()||!Environment.Is64BitProcess||
             !Console.IsInputRedirected||!Console.IsOutputRedirected)
         {Console.Error.WriteLine("candidate-session refused");return 2;}
         try
@@ -113,28 +113,39 @@ internal static class ManagedCandidateSession
             Require(Path.IsPathFullyQualified(planPath)&&Path.GetFullPath(planPath)==planPath);
             using var planScope=new Scope(Path.GetDirectoryName(planPath)!);
             using var planFile=planScope.Read(Path.GetFileName(planPath));
-            var plan=ManagedCandidateAppPlanContract.ReadApproved(planPath,approvedSha);
+            bool recovery=args[0]=="candidate-recovery-session";
+            // Separate explicit plan parser and fixed child mode; the strict
+            // candidate plan path and deadline are unchanged.
+            ManagedCandidateAppPlan? candidatePlan=null;
+            ManagedRecoveryPlan? recoveryPlan=null;
+            if(recovery)recoveryPlan=ManagedRecoveryPlanContract.ReadApproved(planPath,approvedSha);
+            else candidatePlan=ManagedCandidateAppPlanContract.ReadApproved(planPath,approvedSha);
+            string managerPath=recoveryPlan?.ManagerExecutable??candidatePlan!.ManagerExecutable;
+            string managerSha=recoveryPlan?.ManagerSha256??candidatePlan!.ManagerSha256;
+            string companionPath=recoveryPlan?.CompanionExecutable??candidatePlan!.CompanionExecutable;
+            string companionSha=recoveryPlan?.CompanionSha256??candidatePlan!.CompanionSha256;
             Require(Hash(planFile)==approvedSha);
             string? processPath=Environment.ProcessPath;
-            Require(processPath is not null&&processPath.Equals(plan.ManagerExecutable,StringComparison.OrdinalIgnoreCase)&&
+            Require(processPath is not null&&processPath.Equals(managerPath,StringComparison.OrdinalIgnoreCase)&&
                 Path.GetFileName(processPath).Equals("Library.Manager.exe",StringComparison.OrdinalIgnoreCase)&&
-                Path.GetFileName(plan.CompanionExecutable).Equals("Library.Companion.exe",StringComparison.OrdinalIgnoreCase));
-            using var managerScope=new Scope(Path.GetDirectoryName(plan.ManagerExecutable)!);
-            using var companionScope=new Scope(Path.GetDirectoryName(plan.CompanionExecutable)!);
-            using var managerExe=managerScope.Read(Path.GetFileName(plan.ManagerExecutable));
-            using var companionExe=companionScope.Read(Path.GetFileName(plan.CompanionExecutable));
+                Path.GetFileName(companionPath).Equals("Library.Companion.exe",StringComparison.OrdinalIgnoreCase));
+            using var managerScope=new Scope(Path.GetDirectoryName(managerPath)!);
+            using var companionScope=new Scope(Path.GetDirectoryName(companionPath)!);
+            using var managerExe=managerScope.Read(Path.GetFileName(managerPath));
+            using var companionExe=companionScope.Read(Path.GetFileName(companionPath));
             var managerObservation=WindowsPublication.Observe(managerExe,true);
             var companionObservation=WindowsPublication.Observe(companionExe,true);
             var planObservation=WindowsPublication.Observe(planFile,true);
-            Require(Hash(managerExe)==plan.ManagerSha256&&Hash(companionExe)==plan.CompanionSha256);
-            var start=new ProcessStartInfo(plan.CompanionExecutable)
+            Require(Hash(managerExe)==managerSha&&Hash(companionExe)==companionSha);
+            var start=new ProcessStartInfo(companionPath)
             {
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
                 RedirectStandardOutput=true,RedirectStandardError=true,
-                WorkingDirectory=Path.GetDirectoryName(plan.CompanionExecutable)!
+                WorkingDirectory=Path.GetDirectoryName(companionPath)!
             };
-            foreach(var argument in new[]{"candidate-worker",planPath,approvedSha,args[3],session})start.ArgumentList.Add(argument);
-            using var timeout=new CancellationTokenSource(ManagedCandidateAppPlanContract.Remaining(plan,DateTimeOffset.UtcNow));
+            foreach(var argument in new[]{recovery?"candidate-recovery-worker":"candidate-worker",planPath,approvedSha,args[3],session})start.ArgumentList.Add(argument);
+            using var timeout=new CancellationTokenSource(recovery?ManagedRecoveryPlanContract.Remaining(recoveryPlan!,DateTimeOffset.UtcNow):
+                ManagedCandidateAppPlanContract.Remaining(candidatePlan!,DateTimeOffset.UtcNow));
             timeout.Token.ThrowIfCancellationRequested();
             using var child=Process.Start(start)??throw new IOException("Candidate worker process unavailable.");
             ConsoleCancelEventHandler cancel=(_,e)=>{e.Cancel=true;timeout.Cancel();};
@@ -149,7 +160,7 @@ internal static class ManagedCandidateSession
                 // deserialization or generic command execution in the relay.
                 upstream=Task.Run(()=>ForwardInput(input,childInput,timeout.Token));
                 downstream=Task.Run(()=>ForwardOutput(child.StandardOutput.BaseStream,output,timeout.Token));
-                stderr=Task.Run(()=>DrainDiagnostics(child.StandardError.BaseStream));
+                stderr=Task.Run(()=>DrainDiagnostics(child.StandardError.BaseStream,recovery));
                 var exited=child.WaitForExitAsync();
                 var cancellation=Task.Delay(Timeout.InfiniteTimeSpan,timeout.Token);
                 var first=await Task.WhenAny(upstream,downstream,exited,cancellation);
@@ -161,8 +172,8 @@ internal static class ManagedCandidateSession
                 // The child may exit before the final output frame is drained.
                 using var drain=new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 await downstream.WaitAsync(drain.Token);await stderr.WaitAsync(drain.Token);
-                Require(WindowsPublication.Observe(managerExe,true)==managerObservation&&Hash(managerExe)==plan.ManagerSha256&&
-                    WindowsPublication.Observe(companionExe,true)==companionObservation&&Hash(companionExe)==plan.CompanionSha256&&
+                Require(WindowsPublication.Observe(managerExe,true)==managerObservation&&Hash(managerExe)==managerSha&&
+                    WindowsPublication.Observe(companionExe,true)==companionObservation&&Hash(companionExe)==companionSha&&
                     WindowsPublication.Observe(planFile,true)==planObservation&&Hash(planFile)==approvedSha);
                 clean=child.ExitCode==0;
                 return child.ExitCode;

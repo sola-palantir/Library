@@ -138,6 +138,7 @@ internal static partial class NativeReceiptQualification
     public static async Task<int> Main(string[] args)
     {
         if(args.Length>0&&args[0]=="--dispatch-child")return await ManagedDispatchWorker.RunAsync(args);
+        if(args.Length>0&&args[0]=="--prepare-managed-recovery-refusal")return PrepareManagedRecoveryRefusal(args);
         if(args.Length>0&&args[0]=="--prepare-managed-app")return PrepareManagedApp(args);
         if(args.Length>0&&args[0]=="--prepare-managed-full-title")return PrepareManagedFullTitle(args);
         if(args.Length>0&&args[0]=="--verify-managed-slot")return VerifyManagedSlot(args);

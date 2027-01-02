@@ -8,8 +8,12 @@ public static class Program
     {
         if(args.Length>0&&args[0]=="candidate-worker")
             return ManagedCandidateWorkerEntry.RunAsync(args).GetAwaiter().GetResult();
+        if(args.Length>0&&args[0]=="candidate-recovery-worker")
+            return ManagedRecoveryWorkerEntry.RunAsync(args).GetAwaiter().GetResult();
         if(args.Length>0&&args[0]=="candidate-prepare-full-title")
             return ManagedFullTitlePlanPreparation.Run(args);
+        if(args.Length>0&&args[0]=="candidate-prepare-recovery")
+            return ManagedRecoveryPlanPreparation.Run(args);
         try
         {
             if (args.SequenceEqual(new[] { "--version" })) { Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return 0; }
