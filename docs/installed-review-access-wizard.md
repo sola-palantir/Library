@@ -38,7 +38,8 @@ owned Docker container ID and request digest. The Manager inspects the actual
 Ready retained Docker image, container, mount and port before and after the
 fixed private administrative command. It refuses existing static review,
 candidate scope or alternate config environment. The admin command receives
-the canonical profile **hash only** (no raw token, tool path or media), and
+the canonical profile (approved folder, origin, expiry and token **hash**;
+no raw token, tool path or media), and
 returns exact public receipt. It does not Connect, scan or encode. The
 original local bearer token is used later only by the established read-only
 worker authentication protocol to its explicitly approved local API; it is
@@ -61,3 +62,26 @@ readback and collision/rename/write refusal; it is not an actual provisioned
 credential. The existing DPAPI test covers invented bytes. A generated
 installed Windows/Docker qualification with actual local worker Connect,
 scan, revoke, expiry and duplicate refusal is required before real use.
+
+### Lifecycle limits
+
+This release permits one create-only approved hash-only profile per ordinary
+container/data lineage, and at most a one-hour explicit Connect lease within
+its seven-day authorization. Disconnect stops the lease; Forget access
+durably revokes the identity. Expiry, revocation, a replaced/torn profile or an
+older incompatible durable identity cannot be cleared by the browser, by
+restarting the worker, or by retrying the fixed admin command. No automatic or
+manual replacement/re-authorization mechanism is implemented in this slice.
+Do not delete the protected record or catalog state to recreate access.
+
+An ordinary service restart in the **same** container/volume clears the active
+lease; the previously authorized, still-active and unrevoked local profile
+can Connect again explicitly. An update/offline restore makes a fresh catalog
+volume using the existing SQLite snapshot; it carries catalog settings and the
+durable connection identity/revocation record, but does **not** activate/copy
+the protected source profile, per-job container signing keys, or the local
+DPAPI credential. A restored/updated installation with a previously recorded
+identity may therefore require a separate reviewed reauthorization/migration
+(which is intentionally not offered yet). Prior volumes are retained, never
+silently adopted as current. Rollback after ResumeIntent remains refused.
+No ordinary candidate starts from an old or absent authority.

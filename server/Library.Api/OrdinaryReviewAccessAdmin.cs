@@ -17,14 +17,8 @@ internal static class OrdinaryReviewAccessAdmin
         try
         {
             Require(args.Length==8&&args[0]=="--admin-review-access"&&OperatingSystem.IsLinux()&&Console.IsInputRedirected&&
-                Environment.GetEnvironmentVariable("Library__DataPath")==DataRoot&&
-                Environment.GetEnvironmentVariable("Library__ExecutionBackend")==ExecutionMode.Windows&&
+                OrdinaryInstalledEnvironment.IsExactCurrent()&&
                 OrdinaryCatalogAuthorityService.NativeContainer(Environment.MachineName)&&
-                Environment.GetEnvironmentVariable("LIBRARY_CONFIG") is null&&
-                !Environment.GetEnvironmentVariables().Keys.Cast<object>().Select(k=>k.ToString()??"").Any(k=>
-                    k.StartsWith("Library__ReadOnlyConnection",StringComparison.OrdinalIgnoreCase)||
-                    k.StartsWith("Library__ReviewSession",StringComparison.OrdinalIgnoreCase)||
-                    k.StartsWith("Library__Candidate",StringComparison.OrdinalIgnoreCase))&&
                 !File.Exists(Path.Combine(DataRoot,"deployment-paused")),"exact ordinary current container administration required");
             Require(int.TryParse(args[6],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out int port)&&
                 args[6]==port.ToString(System.Globalization.CultureInfo.InvariantCulture),"canonical installed catalog port required");

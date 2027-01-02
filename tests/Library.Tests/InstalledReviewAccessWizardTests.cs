@@ -19,7 +19,8 @@ public sealed class InstalledReviewAccessWizardTests
             $"library-{install.Id}-{Id()}-data",$"library-{install.Id}-{Id()}-api");
         string[] ordinary=["Library__DataPath=/data","Library__ExecutionBackend=windows-worker"];
         string Inspect(string[] env,string host="abcdef123456")=>JsonSerializer.Serialize(new[]{new{Id=Container,Name="/"+release.Container,Image=release.ImageId,
-            Config=new{Hostname=host,Labels=new Dictionary<string,string>{{"com.library.install",install.Id}},Env=env},
+            Config=new{Hostname=host,Labels=new Dictionary<string,string>{{"com.library.install",install.Id}},
+                Entrypoint=new[]{"dotnet","Library.Api.dll"},Cmd=(string[]?)null,WorkingDir="/app",User="app",Env=env},
             State=new{Running=true,Health=new{Status="healthy"}},HostConfig=new{ReadonlyRootfs=true,PortBindings=new Dictionary<string,object>
                 {{"8080/tcp",new[]{new{HostIp="127.0.0.1",HostPort=install.Port.ToString()}}}}},
             Mounts=new[]{new{Type="volume",Name=release.Volume,Destination="/data",RW=true}}}});

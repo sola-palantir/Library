@@ -19,7 +19,7 @@ public sealed class DockerCatalogAuthorityProvisionerTests
         var container=JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(new[]{new{
             Id=H('c'),Name="/"+release.Container,Image=release.ImageId,
             Config=new{Labels=new Dictionary<string,string>{{"com.library.install",install.Id}},Hostname=new string('c',12),
-                Env=new[]{"Library__DataPath=/data","Library__ExecutionBackend=windows-worker"}},
+                Entrypoint=new[]{"dotnet","Library.Api.dll"},Cmd=Array.Empty<string>(),WorkingDir="/app",User="app",Env=new[]{"Library__DataPath=/data","Library__ExecutionBackend=windows-worker"}},
             State=new{Running=true,Health=new{Status="healthy"}},
             HostConfig=new{ReadonlyRootfs=true,PortBindings=new Dictionary<string,object>{{"8080/tcp",new[]{new{HostIp="127.0.0.1",HostPort="5088"}}}}},
             Mounts=new[]{new{Type="volume",Name=release.Volume,Destination="/data",RW=true}}
@@ -50,6 +50,10 @@ public sealed class DockerCatalogAuthorityProvisionerTests
             (c,v)=>c[0]!["Name"]="/different",
             (c,v)=>c[0]!["Config"]!["Labels"]!["com.library.install"]=Id(),
             (c,v)=>c[0]!["Config"]!["Hostname"]="unexpected",
+            (c,v)=>c[0]!["Config"]!["Entrypoint"]=new JsonArray("sh","-c"),
+            (c,v)=>c[0]!["Config"]!["Cmd"]=new JsonArray("--Library:CandidateQueueFixture=true"),
+            (c,v)=>c[0]!["Config"]!["WorkingDir"]="/other",
+            (c,v)=>c[0]!["Config"]!["User"]="root",
             (c,v)=>c[0]!["State"]!["Running"]=false,
             (c,v)=>c[0]!["State"]!["Health"]!["Status"]="unhealthy",
             (c,v)=>c[0]!["HostConfig"]!["ReadonlyRootfs"]=false,
@@ -66,6 +70,47 @@ public sealed class DockerCatalogAuthorityProvisionerTests
             Assert.Throws<InvalidDataException>(()=>DockerCatalogAuthorityProvisioner.VerifyInspection(f.Install,f.Release,f.Container.ToJsonString(),f.Volume.ToJsonString()));
         }
     }
+    [Theory]
+    [InlineData("LIBRARY_CONFIG=/data/alternate.json")]
+    [InlineData("library_config=")]
+    [InlineData("Library__ReviewSession__SessionId=invented")]
+    [InlineData("LIBRARY__READONLYCONNECTION__FOLDER=C:\\Invented")]
+    [InlineData("Library:ReadOnlyConnection:AccessId=invented")]
+    [InlineData("Library__CandidateFullTitleScope=false")]
+    [InlineData("Library__EnableSampleEncode=false")]
+    [InlineData("Library__Roots__0__WindowsPath=C:\\Invented")]
+    [InlineData("Library__FfprobePath=/tmp/other")]
+    [InlineData("Library__DataPath=/data")]
+    [InlineData("library__executionbackend=windows-worker")]
+    [InlineData("ASPNETCORE_ENVIRONMENT=CandidateFullTitle")]
+    [InlineData("ASPNETCORE_URLS=http://127.0.0.1:8081")]
+    [InlineData("DOTNET_ENVIRONMENT=Development")]
+    [InlineData("DOTNET_STARTUP_HOOKS=/tmp/injected.dll")]
+    [InlineData("ConnectionStrings__Catalog=alternate")]
+    public void BothOrdinaryManagerInspectorsAndSharedContainerScopeRefuseOverrides(string extra)
+    {
+        var f=Fixture();
+        f.Container[0]!["Config"]!["Env"]!.AsArray().Add(extra);
+        var vars=f.Container[0]!["Config"]!["Env"]!.AsArray().Select(x=>x!.GetValue<string>()).ToArray();
+        Assert.False(OrdinaryInstalledEnvironment.IsExactDockerInspection(vars));
+        Assert.Throws<InvalidDataException>(()=>DockerCatalogAuthorityProvisioner.VerifyInspection(f.Install,f.Release,f.Container.ToJsonString(),f.Volume.ToJsonString()));
+        Assert.Throws<InvalidDataException>(()=>DockerReviewAccessProvisioner.VerifyInspection(f.Install,f.Release,f.Container.ToJsonString(),f.Volume.ToJsonString()));
+    }
+
+    [Fact]
+    public void OrdinaryEnvironmentAcceptsOnlyCanonicalInstalledLibraryAndBindingDefaults()
+    {
+        var exact=new[]{"Library__DataPath=/data","Library__ExecutionBackend=windows-worker",
+            "Library__FfprobePath=/usr/bin/ffprobe","Library__FfmpegPath=/usr/bin/ffmpeg",
+            "LIBRARY_MANAGED_START_PAUSED=1","ASPNETCORE_HTTP_PORTS=8080","PATH=/usr/bin","DOTNET_RUNNING_IN_CONTAINER=true"};
+        Assert.True(OrdinaryInstalledEnvironment.IsExactDockerInspection(exact));
+        var map=exact.Select(x=>x.Split('=',2)).Select(x=>new KeyValuePair<string,string?>(x[0],x[1]));
+        Assert.True(OrdinaryInstalledEnvironment.IsExact(map));
+        Assert.False(OrdinaryInstalledEnvironment.IsExactDockerInspection(exact[1..]));
+        Assert.False(OrdinaryInstalledEnvironment.IsExactDockerInspection(exact.Append("ASPNETCORE_HTTP_PORTS=8080")));
+        Assert.False(OrdinaryInstalledEnvironment.IsExactDockerInspection(exact.Select(x=>x.Replace("ASPNETCORE_HTTP_PORTS=8080","ASPNETCORE_HTTP_PORTS=8081"))));
+    }
+
     [Fact]
     public void WindowsWizardFreshSkeletonAndPerJobPublicAuthorityNeverAdoptAnExistingPath()
     {

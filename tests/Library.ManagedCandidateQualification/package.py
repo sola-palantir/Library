@@ -138,7 +138,7 @@ def main():
         if not (www / 'index.html').is_file() or not any((www / 'assets').glob('*.js')):
             raise SystemExit('Actual built React static assets missing.')
         shutil.copyfile(checkout / 'LICENSE', package / 'LICENSE-Library.txt')
-        for name in ('README.md', 'qualify-managed-app.ps1', 'qualify-managed-recovery-refusal.ps1'):
+        for name in ('README.md', 'qualify-managed-app.ps1', 'qualify-managed-recovery-refusal.ps1', 'qualify-installed-review-access.ps1'):
             shutil.copyfile(checkout / 'tests/Library.ManagedCandidateQualification' / name, package / name)
         shutil.copyfile(provenance, package / 'QualificationProvenance.cs')
         files = []

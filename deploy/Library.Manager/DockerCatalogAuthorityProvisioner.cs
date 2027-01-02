@@ -34,6 +34,12 @@ internal static class DockerCatalogAuthorityProvisioner
             S(config.GetProperty("Labels"),"com.library.install")==installation.Id&&S(config,"Hostname")==id[..12]&&
             state.GetProperty("Running").GetBoolean()&&S(state.GetProperty("Health"),"Status")=="healthy"&&
             host.GetProperty("ReadonlyRootfs").GetBoolean(),"actual current owned healthy retained container required");
+        Require(config.GetProperty("Entrypoint").ValueKind==JsonValueKind.Array&&
+            config.GetProperty("Entrypoint").EnumerateArray().Select(x=>x.GetString()).SequenceEqual(new[]{"dotnet","Library.Api.dll"})&&
+            (config.GetProperty("Cmd").ValueKind==JsonValueKind.Null||
+                config.GetProperty("Cmd").ValueKind==JsonValueKind.Array&&config.GetProperty("Cmd").GetArrayLength()==0)&&
+            S(config,"WorkingDir")=="/app"&&S(config,"User")=="app",
+            "exact retained image entrypoint with no alternate command, work directory or user required");
         Require(S(volume,"Name")==release.Volume&&S(volume.GetProperty("Labels"),"com.library.install")==installation.Id&&
             S(volume,"Driver")=="local","actual current owned local catalog volume required");
         var mounts=container.GetProperty("Mounts").EnumerateArray().Where(m=>S(m,"Type")!="tmpfs").ToArray();
@@ -44,14 +50,8 @@ internal static class DockerCatalogAuthorityProvisioner
             S(ports[0],"HostIp")=="127.0.0.1"&&S(ports[0],"HostPort")==installation.Port.ToString(CultureInfo.InvariantCulture),
             "exact installed catalog-only loopback binding required");
         var env=config.GetProperty("Env").EnumerateArray().Select(e=>e.GetString()??"").ToArray();
-        Require(env.Count(e=>e.StartsWith("Library__ExecutionBackend=",StringComparison.OrdinalIgnoreCase))==1&&
-            env.Contains("Library__ExecutionBackend=windows-worker",StringComparer.Ordinal)&&
-            env.Count(e=>e.StartsWith("Library__DataPath=",StringComparison.OrdinalIgnoreCase))==1&&
-            env.Contains("Library__DataPath=/data",StringComparer.Ordinal)&&
-            !env.Any(e=>e.StartsWith("Library__CandidateQueueFixture=",StringComparison.OrdinalIgnoreCase)||
-                e.StartsWith("Library__CandidateManagedPlan",StringComparison.OrdinalIgnoreCase)||
-                e.StartsWith("Library__CandidateRecoveryScope=",StringComparison.OrdinalIgnoreCase)),
-            "ordinary installed catalog, never arbitrary native fixture host");
+        Require(OrdinaryInstalledEnvironment.IsExactDockerInspection(env),
+            "exact ordinary installed catalog-only environment; alternate, legacy or fixture configuration refused");
         return new(id,release.ImageId,release.Volume,release.Container);
     }
     internal static VerifiedOwnedCatalogContainer Inspect(Installation installation,Release release)=>

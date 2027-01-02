@@ -29,10 +29,9 @@ public sealed class ReadOnlyConnection
     // ordinary Linux-in-Docker runtime, not by a new option or HTTP input.
     internal ReadOnlyConnection(LibraryOptions options,IDbContextFactory<Catalog> factory,OrdinaryReviewAccessStorage? installed)
     {this.options=options;this.factory=factory;this.installed=installed;}
-    static bool CanUseInstalled(LibraryOptions options)=>OperatingSystem.IsLinux()&&options.DataPath=="/data"&&
-        OrdinaryCatalogAuthorityService.NativeContainer(Environment.MachineName)&&options.ExecutionBackend==ExecutionMode.Windows&&
-        !options.CandidateQueueFixture&&!options.CandidateFullTitleScope&&!options.CandidateRecoveryScope&&
-        options.ReadOnlyConnection is null&&options.ReviewSession is null;
+    static bool CanUseInstalled(LibraryOptions options)=>OperatingSystem.IsLinux()&&
+        OrdinaryCatalogAuthorityService.NativeContainer(Environment.MachineName)&&OrdinaryInstalledEnvironment.IsExactCurrent()&&
+        OrdinaryCatalogAuthorityService.ExactOrdinaryOptions(options);
     public ReviewConnectionProfile? Profile
     {
         get

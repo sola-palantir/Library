@@ -12,18 +12,8 @@ internal static class DockerReviewAccessProvisioner
 {
     static void Require(bool ok,string reason)
     {if(!ok)throw new InvalidDataException("Installed review access provision refused: "+reason+".");}
-    internal static VerifiedOwnedCatalogContainer VerifyInspection(Installation installation,Release release,string containerJson,string volumeJson)
-    {
-        var owned=DockerCatalogAuthorityProvisioner.VerifyInspection(installation,release,containerJson,volumeJson);
-        using var doc=JsonDocument.Parse(containerJson,new JsonDocumentOptions{MaxDepth=32,AllowDuplicateProperties=false});
-        var env=doc.RootElement[0].GetProperty("Config").GetProperty("Env").EnumerateArray().Select(x=>(x.GetString()??"").Split('=',2)[0]).ToArray();
-        Require(!env.Any(x=>x.Equals("LIBRARY_CONFIG",StringComparison.OrdinalIgnoreCase)||
-            x.StartsWith("Library__ReadOnlyConnection",StringComparison.OrdinalIgnoreCase)||
-            x.StartsWith("Library__ReviewSession",StringComparison.OrdinalIgnoreCase)||
-            x.StartsWith("Library__Candidate",StringComparison.OrdinalIgnoreCase)),
-            "only actual ordinary catalog; no static review or candidate scope");
-        return owned;
-    }
+    internal static VerifiedOwnedCatalogContainer VerifyInspection(Installation installation,Release release,string containerJson,string volumeJson)=>
+        DockerCatalogAuthorityProvisioner.VerifyInspection(installation,release,containerJson,volumeJson);
     internal static VerifiedOwnedCatalogContainer Inspect(Installation installation,Release release)=>
         InspectAsync(installation,release,CancellationToken.None).GetAwaiter().GetResult();
     static async Task<VerifiedOwnedCatalogContainer> InspectAsync(Installation installation,Release release,CancellationToken token)

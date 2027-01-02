@@ -20,7 +20,14 @@ internal sealed class OrdinaryCatalogAuthorityService
     {if(!ok)throw new InvalidDataException("Ordinary catalog authority refused: "+reason+".");}
     internal static bool NativeContainer(string host)=>host is {Length:12}&&host.All(char.IsAsciiHexDigitLower)&&host.Any(c=>c!='0');
     public OrdinaryCatalogAuthorityService(LibraryOptions options,ReadOnlyReview review)
-        :this(options,review,options.DataPath,Environment.MachineName,OperatingSystem.IsLinux()&&options.DataPath=="/data"&&NativeContainer(Environment.MachineName)){}
+        :this(options,review,options.DataPath,Environment.MachineName,OperatingSystem.IsLinux()&&NativeContainer(Environment.MachineName)&&
+            OrdinaryInstalledEnvironment.IsExactCurrent()&&ExactOrdinaryOptions(options)){}
+    internal static bool ExactOrdinaryOptions(LibraryOptions options)=>options.DataPath=="/data"&&options.ExecutionBackend==ExecutionMode.Windows&&
+        options.ReviewSession is null&&options.ReadOnlyConnection is null&&options.WorkerQualification is null&&
+        options.Roots is {Count:0}&&!options.CandidateQueueFixture&&!options.CandidateFullTitleScope&&!options.CandidateRecoveryScope&&
+        options.CandidateManagedPlanPath is null&&options.CandidateManagedPlanSha256 is null&&
+        !options.EnableSampleEncode&&!options.EnableSampleRemux&&!options.EnableSampleHandoff&&options.SampleHandoffGrant is null&&
+        options.FfprobePath=="/usr/bin/ffprobe"&&options.FfmpegPath=="/usr/bin/ffmpeg";
     // Internal generated test scope only; normal API has fixed /data and
     // actual Docker hostname. No environment flag or HTTP path overrides it.
     internal OrdinaryCatalogAuthorityService(LibraryOptions options,ReadOnlyReview review,string root,string host,bool container)
@@ -99,8 +106,7 @@ internal static class OrdinaryCatalogAuthorityAdmin
             // No command or environment is supplied by a browser. Require
             // the normal image's ordinary worker runtime and private stdin.
             Require(args.Length==6&&args[0]=="--admin-candidate-authority"&&OperatingSystem.IsLinux()&&Console.IsInputRedirected&&
-                Environment.GetEnvironmentVariable("Library__DataPath")==DataRoot&&
-                Environment.GetEnvironmentVariable("Library__ExecutionBackend")==ExecutionMode.Windows&&
+                OrdinaryInstalledEnvironment.IsExactCurrent()&&
                 OrdinaryCatalogAuthorityService.NativeContainer(Environment.MachineName)&&!File.Exists(Path.Combine(DataRoot,"deployment-paused")),
                 "fixed trusted ordinary container command required");
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));

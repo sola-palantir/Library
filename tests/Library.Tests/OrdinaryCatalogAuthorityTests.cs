@@ -15,6 +15,21 @@ namespace Library.Tests;
 
 public sealed class OrdinaryCatalogAuthorityTests
 {
+    [Fact]
+    public void ActualOrdinaryRuntimeOptionsRefuseAlternateMergedConfiguration()
+    {
+        LibraryOptions Exact()=>new(){DataPath="/data",ExecutionBackend=ExecutionMode.Windows,
+            FfprobePath="/usr/bin/ffprobe",FfmpegPath="/usr/bin/ffmpeg"};
+        Assert.True(OrdinaryCatalogAuthorityService.ExactOrdinaryOptions(Exact()));
+        foreach(Action<LibraryOptions> change in new Action<LibraryOptions>[]{
+            o=>o.DataPath="/other",o=>o.FfprobePath="/tmp/other",o=>o.EnableSampleEncode=true,
+            o=>o.CandidateManagedPlanPath="/tmp/unreviewed",o=>o.CandidateQueueFixture=true,
+            o=>o.Roots.Add(new("other","other","/other",@"C:\Invented","source"))})
+        {
+            var options=Exact();change(options);Assert.False(OrdinaryCatalogAuthorityService.ExactOrdinaryOptions(options));
+        }
+    }
+
     static string Id()=>Guid.NewGuid().ToString("N");
     static string H(char value)=>new(value,64);
     static string D<T>(T value)=>InstalledCatalogCurrency.Digest(value);
