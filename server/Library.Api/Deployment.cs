@@ -26,6 +26,17 @@ public static class Deployment
         using var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fd, true);
         if (Native.fsync(fd) != 0) throw new IOException("Deployment directory fsync failed.");
     }
+    internal static Task<int> UnresolvedPromotions(Catalog db)=>Task.FromResult(PromotionMaintenanceIntegrity.Validate(db));
+    internal static async Task Quiesce(Catalog db,LibraryOptions options)
+    {
+        // Default SQLite writer transaction serializes this check and the
+        // durable marker with approval/admission transactions. Their commit
+        // guards must also refuse a marker written before their reservation.
+        await using var tx=await db.Database.BeginTransactionAsync();
+        if(await UnresolvedPromotions(db)!=0)
+            throw new InvalidOperationException("Unresolved promotion reservation prevents managed maintenance; leave the catalog Ready and reconcile the promotion first.");
+        Pause(options);await tx.CommitAsync();
+    }
     public static async Task<int> Active(Catalog db) => await db.Jobs.CountAsync(j => j.Status == "running" || j.Status == "auditing") + await db.ProcessingLeases.CountAsync();
     public static async Task<object> Readiness(Catalog db, LibraryOptions options,ReadOnlyConnection? connection=null)
     {
@@ -42,7 +53,7 @@ public static class Deployment
         }
         finally { await db.Database.CloseConnectionAsync(); }
         return new { ready = true, version = ReleaseInfo.Version, protocol = ReleaseInfo.Protocol, deploymentProtocol = ReleaseInfo.DeploymentProtocol,
-            catalogSchema = CatalogSchema.Version, mode = ReleaseInfo.Mode, paused = Paused(options), activeJobs = await Active(db),
+            catalogSchema = CatalogSchema.Version, mode = ReleaseInfo.Mode, paused = Paused(options), activeJobs = await Active(db), unresolvedPromotions=await UnresolvedPromotions(db),
             production = false, pairing = false, readOnlyAccessConfigured = connection?.Configured??(options.ReadOnlyConnection != null), backend = options.ExecutionBackend };
     }
     public static void MapDeployment(this WebApplication app)
@@ -51,11 +62,11 @@ public static class Deployment
         app.MapPost("/api/deployment/quiesce", async (Catalog db, LibraryOptions o,ReadOnlyConnection connection) =>
         {
             if (ExecutionMode.IsLocal(o)) throw new InvalidOperationException("Managed updates require the Windows control plane; Linux jobs need a separate maintenance procedure.");
-            Pause(o); return Results.Ok(await Readiness(db, o,connection));
+            await Quiesce(db,o); return Results.Ok(await Readiness(db, o,connection));
         });
         app.MapPost("/api/deployment/resume", async (Catalog db, LibraryOptions o,ReadOnlyConnection connection) =>
         {
-            if (ExecutionMode.IsLocal(o) || await Active(db) != 0) throw new InvalidOperationException("Active or unreconciled work prevents resume.");
+            if (ExecutionMode.IsLocal(o) || await Active(db) != 0 || await UnresolvedPromotions(db)!=0) throw new InvalidOperationException("Active or unreconciled work prevents resume.");
             await Readiness(db, o,connection);
             // Only our maintenance marker is removed. No catalog, media or journal deletion.
             File.Delete(Marker(o)); return Results.Ok(await Readiness(db, o,connection));
@@ -87,8 +98,15 @@ public static class Deployment
         if (check.ExecuteScalar() != null) throw new InvalidDataException("Backup source foreign-key integrity failed.");
         check.CommandText = "SELECT (SELECT COUNT(*) FROM Jobs WHERE Status IN ('running','auditing')) + (SELECT COUNT(*) FROM ProcessingLeases)";
         if (Convert.ToInt32(check.ExecuteScalar()) != 0) throw new IOException("Unreconciled work prevents snapshot.");
+        if(schema>=7)
+        {
+            using var history=new Catalog(new DbContextOptionsBuilder<Catalog>().UseSqlite(input).Options);
+            if(PromotionMaintenanceIntegrity.Validate(history)!=0)throw new IOException("Unresolved promotion reservation prevents snapshot.");
+        }
         var output = Path.Combine(destination, "catalog.db");
-        using (var target = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = output, Pooling = false }.ToString())) { target.Open(); input.BackupDatabase(target); using var c = target.CreateCommand(); c.CommandText = "PRAGMA integrity_check"; if ((string?)c.ExecuteScalar() != "ok") throw new IOException("Backup integrity failed."); }
+        using (var target = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = output, Pooling = false }.ToString())) { target.Open(); input.BackupDatabase(target); using var c = target.CreateCommand(); c.CommandText = "PRAGMA integrity_check"; if ((string?)c.ExecuteScalar() != "ok") throw new IOException("Backup integrity failed.");
+            if(schema>=7){using var restored=new Catalog(new DbContextOptionsBuilder<Catalog>().UseSqlite(target).Options);
+                if(PromotionMaintenanceIntegrity.Validate(restored)!=0)throw new IOException("Restored promotion history unresolved.");} }
         using (var file = new FileStream(output, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) file.Flush(true);
         Pause(new LibraryOptions { DataPath = destination });
         using var read = File.OpenRead(output);
@@ -98,6 +116,32 @@ public static class Deployment
         using var receipt = new FileStream(Path.Combine(destination, "snapshot.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
         JsonSerializer.Serialize(receipt, result); receipt.Flush(true); SyncDirectory(destination); return result;
     }
+    // Only an independently owned stopped volume is mounted read-only at
+    // /source by Manager. Never open an active SQLite/WAL database immutable.
+    internal static object OfflinePromotionReadiness(string source)
+    {
+        if(Directory.EnumerateFileSystemEntries(source).Any(p=>(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0))
+            throw new IOException("Linked offline catalog data refused.");
+        var database=Path.Combine(source,"catalog.db");
+        if(new[]{"-wal","-shm","-journal"}.Any(s=>File.Exists(database+s)))
+            throw new IOException("Offline catalog is not a closed standalone database.");
+        using var sourceFile=new FileStream(database,FileMode.Open,FileAccess.Read,FileShare.Read);
+        string sha256=Convert.ToHexStringLower(SHA256.HashData(sourceFile));long bytes=sourceFile.Length;
+        using var input=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=new Uri(database).AbsoluteUri+"?immutable=1",
+            Mode=SqliteOpenMode.ReadOnly,Pooling=false}.ToString());input.Open();
+        using var command=input.CreateCommand();command.CommandText="PRAGMA quick_check";
+        if((string?)command.ExecuteScalar()!="ok")throw new InvalidDataException("Offline catalog integrity failed.");
+        command.CommandText="PRAGMA user_version";int schema=Convert.ToInt32(command.ExecuteScalar());
+        if(schema!=CatalogSchema.Version||schema<7)throw new InvalidDataException("Exact offline promotion catalog schema required.");
+        command.CommandText="PRAGMA foreign_key_check";if(command.ExecuteScalar()!=null)throw new InvalidDataException("Offline catalog foreign-key integrity failed.");
+        using var history=new Catalog(new DbContextOptionsBuilder<Catalog>().UseSqlite(input).Options);
+        int unresolvedPromotions=PromotionMaintenanceIntegrity.Validate(history);
+        sourceFile.Position=0;
+        if(sourceFile.Length!=bytes||Convert.ToHexStringLower(SHA256.HashData(sourceFile))!=sha256||
+            new[]{"-wal","-shm","-journal"}.Any(s=>File.Exists(database+s)))
+            throw new IOException("Offline promotion catalog changed during validation.");
+        return new{schema,unresolvedPromotions,sha256,bytes};
+    }
     public static async Task<int> Command(string[] args)
     {
         try
@@ -105,6 +149,8 @@ public static class Deployment
             object result;
             if (args.Length == 2 && args[1] == "version") result = ReleaseInfo.Describe();
             else if (args.Length is 4 or 5 && args[1] == "snapshot") result = Snapshot(args[2], args[3], args.Length == 5 ? args[4] : null);
+            else if(args.Length==3&&args[1]=="unresolved-promotions"&&args[2]=="/source")
+                result=OfflinePromotionReadiness(args[2]);
             else if (args.Length == 2 && args[1] == "health")
             {
                 using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };

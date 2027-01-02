@@ -18,14 +18,24 @@ public sealed class Coordinator(StateStore store, IRuntime runtime, TimeSpan? wa
         var manifest = Bundle.Read(bundle, digest);
         if (previous != null && manifest.CatalogSchema < previous.Candidate.Schema) throw new IOException("Schema downgrade refused.");
         if (previous?.Candidate.ManifestSha256 == digest) throw new IOException("This release is already installed.");
+        // Refuse unresolved promotion without journal/resource/marker
+        // mutation. Quiesce also performs the same race-safe server check;
+        // do not write Prepared until it succeeds. A crash in this narrow
+        // interval leaves the previous Ready catalog paused, not replaced.
+        if(previous is not null)
+        {
+            runtime.VerifyMaintenancePreflight(previous.Candidate);
+            runtime.Pause();Wait(previous.Candidate,paused:true,drain:true);
+        }
         var relative = "releases/" + Guid.NewGuid().ToString("N"); var path = Path.Combine(store.Home, relative);
         Bundle.Stage(bundle, digest, path); runtime.Load(path, manifest);
+        if(previous is not null)Wait(previous.Candidate,paused:true,drain:true);
         var state = new UpdateState("Prepared", NewRelease(relative, digest, manifest), previous?.Candidate, null);
         Save(state); // Before any resource creation/stop: uncertain outcomes stay discoverable.
         runtime.CreateVolume(state.Candidate.Volume);
         if (state.Previous != null)
         {
-            runtime.Pause(); Wait(state.Previous, paused: true, drain: true);
+            Wait(state.Previous,paused:true,drain:true);
             Save(state = state with { Phase = "Quiesced" });
             runtime.Stop(state.Previous);
         }
@@ -75,6 +85,7 @@ public sealed class Coordinator(StateStore store, IRuntime runtime, TimeSpan? wa
         var state = value ?? store.Read() ?? throw new IOException("No installed release.");
         if (state.Phase is not ("Ready" or "ResumeIntent")) throw new IOException("Interrupted update: run recover first.");
         Bundle.Verify(Path.Combine(store.Home, state.Candidate.Directory), state.Candidate.ManifestSha256);
+        runtime.VerifyMaintenancePreflight(state.Candidate,allowStopped:true);
         runtime.Start(state.Candidate);
         // Managed container startup always pauses before serving. Start intentionally
         // releases only the catalog UI; production execution remains disabled.
@@ -85,6 +96,7 @@ public sealed class Coordinator(StateStore store, IRuntime runtime, TimeSpan? wa
     {
         var state = store.Read() ?? throw new IOException("No installation.");
         if (state.Phase != "Ready") throw new IOException("Unfinished update; use recover.");
+        runtime.VerifyMaintenancePreflight(state.Candidate);
         runtime.Pause(); Wait(state.Candidate, true, true); runtime.Stop(state.Candidate);
     }
     public void Rollback()
@@ -97,8 +109,10 @@ public sealed class Coordinator(StateStore store, IRuntime runtime, TimeSpan? wa
     {
         var current = store.Read() ?? throw new IOException("No installation.");
         if (current.Phase != "Ready") throw new IOException("Recover the unfinished update first.");
+        runtime.VerifyMaintenancePreflight(current.Candidate);
+        runtime.Pause();Wait(current.Candidate,true,true);
         var state = current with { Phase = "Prepared", Previous = current.Candidate };
-        Save(state); runtime.Pause(); Wait(state.Candidate, true, true); runtime.Stop(state.Candidate);
+        Save(state);runtime.Stop(state.Candidate);
         var name = store.BackupLocal(); Save(state = state with { Phase = "LocalBackup", Backup = name });
         var frozen = NewRelease(state.Candidate.Directory, state.Candidate.ManifestSha256, Bundle.Verify(Path.Combine(store.Home, state.Candidate.Directory), state.Candidate.ManifestSha256));
         store.WriteNew($"backups/{name}/intent.json", frozen); runtime.CreateVolume(frozen.Volume);
@@ -133,6 +147,22 @@ public sealed class Coordinator(StateStore store, IRuntime runtime, TimeSpan? wa
         Bundle.Verify(Path.Combine(store.Home, state.Candidate.Directory), state.Candidate.ManifestSha256);
         runtime.Start(state.Candidate); Wait(state.Candidate, true, true); Resume(state);
     }
+    static void VerifyIdentity(Ready status,Release release)
+    {
+        if(status.Version!=release.Version||status.CatalogSchema!=release.Schema||status.Protocol!=ReleaseInfo.Protocol||
+            status.DeploymentProtocol!=ReleaseInfo.DeploymentProtocol||status.Mode!=ReleaseInfo.Mode||status.Backend!="windows-worker"||
+            status.Production||status.Pairing||status.ActiveJobs<0)
+            throw new InvalidDataException("Readiness identity/compatibility mismatch.");
+        if(status.UnresolvedPromotions is <0||release.Schema>=7&&status.UnresolvedPromotions is null)
+            throw new InvalidDataException("Missing or malformed unresolved promotion readiness.");
+        if(status.UnresolvedPromotions is >0)
+            throw new InvalidDataException("Unresolved promotion reservation prevents managed maintenance; reconcile while the catalog is Ready.");
+    }
+    internal static void VerifyMaintenanceStatus(Ready status,Release release)
+    {
+        VerifyIdentity(status,release);
+        if(!status.ReadyState)throw new IOException("Current managed catalog is not ready for maintenance preflight.");
+    }
     void Wait(Release release, bool? paused, bool drain)
     {
         var end = DateTime.UtcNow + timeout; Exception? last = null;
@@ -141,8 +171,7 @@ public sealed class Coordinator(StateStore store, IRuntime runtime, TimeSpan? wa
             try
             {
                 var status = runtime.Status();
-                if (status.Version != release.Version || status.CatalogSchema != release.Schema || status.Protocol != ReleaseInfo.Protocol || status.DeploymentProtocol != ReleaseInfo.DeploymentProtocol || status.Mode != ReleaseInfo.Mode || status.Backend != "windows-worker" || status.Production || status.Pairing)
-                    throw new InvalidDataException("Readiness identity/compatibility mismatch.");
+                VerifyIdentity(status,release);
                 if (status.ReadyState && (!paused.HasValue || status.Paused == paused) && (!drain || status.ActiveJobs == 0)) return;
                 last = new IOException("Active/unreconciled work or maintenance/readiness state prevents update.");
             }

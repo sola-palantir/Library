@@ -39,6 +39,8 @@ public static class BackupStaging
         {
             foreach (var file in files)
             {
+                var assetId=await db.Copies.Where(x=>x.Id==file.CopyId).Select(x=>x.AssetId).SingleAsync(ct);
+                await CatalogPromotionLedger.RefuseArchiveOrCopy(db,assetId,ct);
                 await Check(); var target = disc.Id + "/" + file.Path;
                 if (!storage.Exists(request.RootId, target))
                 {

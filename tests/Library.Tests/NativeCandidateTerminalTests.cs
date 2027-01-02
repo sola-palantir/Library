@@ -18,7 +18,7 @@ namespace Library.Tests;
 // Invented controller and key material only. Structural fixture JSON is not
 // proof of a real encode; the separate native qualification harness must use
 // the actual freshly reverified exporter while retaining private key custody.
-public sealed class NativeCandidateTerminalTests
+public sealed partial class NativeCandidateTerminalTests
 {
     private readonly ITestOutputHelper output;
     public NativeCandidateTerminalTests(ITestOutputHelper output)=>this.output=output;
@@ -37,9 +37,9 @@ public sealed class NativeCandidateTerminalTests
     // Invented minimal structural JSON, not a native media proof. A pinned
     // local signing key proves which process possessed that key, not which
     // media bytes actually exist or whether a decode was performed.
-    private static NativeReceiptPayload Fixture(ECDsa key, int ordinal = 1, bool dts = false)
+    private static NativeReceiptPayload Fixture(ECDsa key, int ordinal = 1, bool dts = false, bool directSource = false)
     {
-        var source = new WorkerSource("source", $"invented/source-{ordinal}.mkv",new(10000,1,$"123:4:{ordinal}"),H('1'));
+        var source = new WorkerSource("source", directSource?$"source-{ordinal}.mkv":$"invented/source-{ordinal}.mkv",new(10000,1,$"123:4:{ordinal}"),H('1'));
         var review = new AvcUnspecifiedSourceReview(source,100+ordinal,200+ordinal,["eng"],[new(1,"eng","main")],true);
         var sourceReview = new AvcReviewedPpsSourceReview(review,ReviewedPpsCandidateContract.SourceAlgorithm);
         var capability = new NativeCandidateCapability(1,I('a'),new string('b',40),
@@ -564,9 +564,9 @@ public sealed class NativeCandidateTerminalTests
     private static readonly string[] ReproofPhases = ["receipt-hash-before","preflight-inventory","preflight-frames",
         "preflight-packets","verify-inventory","verify-frames","verify-packets","verify-decode","verify-hashes","receipt-hash-after"];
 
-    private static NativeReceiptPayload LongFixture(ECDsa key)
+    private static NativeReceiptPayload LongFixture(ECDsa key,bool directSource=false)
     {
-        var original=Fixture(key);var b=original.Challenge.Binding;
+        var original=Fixture(key,directSource:directSource);var b=original.Challenge.Binding;
         var grant=b.Grant with {IssuedUtc=Now,ExpiresUtc=Now.AddHours(24)};
         var approval=b.Approval with {IssuedUtc=Now,ExpiresUtc=grant.ExpiresUtc,GrantSha256=D(grant)};
         b=b with {Grant=grant,Approval=approval,ExpiresUtc=approval.ExpiresUtc,ClaimedUtc=Now};
@@ -577,9 +577,9 @@ public sealed class NativeCandidateTerminalTests
 
     private static (NativeCandidateTerminalPairing Pairing,NativeCandidateResultBinding Binding,
         NativeCandidateTerminalAuthorization Authorization,NativeReceiptPayload Payload) PrepareLong(
-        NativeCandidateQueueStore store,ECDsa key)
+        NativeCandidateQueueStore store,ECDsa key,bool directSource=false)
     {
-        var p=LongFixture(key);
+        var p=LongFixture(key,directSource);
         var pairing=Pairing(store,p,key) with {IssuedUtc=Now,ExpiresUtc=Now.AddHours(24)};
         store.ProvisionTerminalPairing(pairing,D(pairing),Now);
         var b=AdmitClaim(store,p);
@@ -959,6 +959,199 @@ public sealed class NativeCandidateTerminalTests
         string? baseline=Run(false);
         Assert.Null(Run(true));
         output.WriteLine(baseline is null?"A/B: strict directory sharing did not prevent these actual witnessed writes.":"A/B: strict baseline refused; mutable exact leaves passed.");
+    }
+
+    // These structural receipts exercise real persisted cryptographic history,
+    // not actual native media verification or permission to promote files.
+    [Fact]
+    public void StoppedEvidenceReaderReturnsExactHistoricalReceiptWithoutChangingAnyBytes()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        var signed=SignedJson(prepared.Payload,key);
+        var completed=db.Store.AcceptTerminalReceipt(signed,b.ClaimRevision,Now).CompletedCandidate!;
+        var request=new NativeCandidateTerminalEvidenceReview(db.Store.InstanceId,b.Command.JobId,D(b.Command),Raw(signed));
+        var paths=new[]{db.Pathname,db.Witness,db.Witness+".lock"};
+        var before=paths.Select(File.ReadAllBytes).ToArray();
+        var beforeNames=paths.SelectMany(p=>Directory.GetFiles(Path.GetDirectoryName(p)!)).Distinct().Order().ToArray();
+        var proof=NativeCandidateQueueStore.ReadCompletedTerminalEvidence(db.Pathname,db.Witness,request);
+        Assert.Equal("native-candidate-terminal-readonly-evidence-v1",proof.Algorithm);
+        Assert.Equal(request.QueueInstanceId,proof.QueueInstanceId);Assert.True(proof.WitnessGeneration>0);
+        Assert.Equal(D(b.Command),D(proof.Command));Assert.Equal(completed,proof.Completed);
+        Assert.Equal(signed,proof.SignedReceiptJson);Assert.False(proof.PromotionAuthorized);
+        Assert.False(proof.Completed.ArchiveEligible);Assert.False(proof.Completed.Executable);
+        Assert.Equal(Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),proof.PairedPublicKeySpki);
+        var receipt=JsonSerializer.Deserialize<NativeSignedReceipt>(proof.SignedReceiptJson,ExecutionContract.Json)!;
+        NativeReceiptRoundtrip.Verify(receipt,prepared.Payload.Challenge,Convert.FromBase64String(proof.PairedPublicKeySpki),completed.AcceptedUtc);
+        var repeated=NativeCandidateQueueStore.ReadCompletedTerminalEvidence(db.Pathname,db.Witness,request);
+        Assert.Equal(Json(proof),Json(repeated));
+        foreach(var wrong in new[]{request with {QueueInstanceId=Id()},request with {JobId=Id()},
+            request with {CommandSha256=H('e')},request with {SignedReceiptSha256=H('e')},request with {SignedReceiptSha256=H('0')}})
+            Refuse(()=>NativeCandidateQueueStore.ReadCompletedTerminalEvidence(db.Pathname,db.Witness,wrong));
+        for(int i=0;i<paths.Length;i++)Assert.Equal(before[i],File.ReadAllBytes(paths[i]));
+        Assert.Equal(beforeNames,paths.SelectMany(p=>Directory.GetFiles(Path.GetDirectoryName(p)!)).Distinct().Order().ToArray());
+        Refuse(()=>db.Open().AcceptTerminalReceipt(signed,b.ClaimRevision,Now));
+    }
+
+    [Theory]
+    [InlineData("active-lock")]
+    [InlineData("missing-witness")]
+    [InlineData("missing-lock")]
+    [InlineData("pending-witness")]
+    [InlineData("journal")]
+    [InlineData("wal")]
+    [InlineData("shm")]
+    [InlineData("changed-receipt")]
+    [InlineData("active-job")]
+    [InlineData("queued-job")]
+    [InlineData("witness-corrupt")]
+    [InlineData("stale-db")]
+    [InlineData("wal-mode")]
+    public void StoppedEvidenceReaderFailsClosedWithoutRepairingIncompleteOrChangedHistory(string reason)
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        var signed=SignedJson(prepared.Payload,key);
+        if(reason=="stale-db")File.Copy(db.Pathname,db.Rollback);
+        db.Store.AcceptTerminalReceipt(signed,b.ClaimRevision,Now);
+        var request=new NativeCandidateTerminalEvidenceReview(db.Store.InstanceId,b.Command.JobId,D(b.Command),Raw(signed));
+        FileStream? held=null;
+        try
+        {
+            switch(reason)
+            {
+                case "active-lock":held=new FileStream(db.Witness+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None);break;
+                case "missing-witness":File.Delete(db.Witness);break;
+                case "missing-lock":File.Delete(db.Witness+".lock");break;
+                case "pending-witness":File.WriteAllText(db.Witness+".next","invented-torn");break;
+                case "journal":File.WriteAllText(db.Pathname+"-journal","invented-torn");break;
+                case "wal":File.WriteAllText(db.Pathname+"-wal","invented-torn");break;
+                case "shm":File.WriteAllText(db.Pathname+"-shm","invented-torn");break;
+                case "changed-receipt":db.Corrupt("UPDATE terminal_receipts SET receipt_json='{}'");break;
+                case "witness-corrupt":File.WriteAllText(db.Witness,"{}");break;
+                case "stale-db":File.Copy(db.Rollback,db.Pathname,true);break;
+                case "wal-mode":db.Corrupt("PRAGMA journal_mode=WAL;");break;
+                case "queued-job":
+                case "active-job":
+                    var next=Fixture(key,2).Challenge.Binding;
+                    db.Store.Admit(next.Command,next.Capability,next.Grant,next.Approval,Now);
+                    if(reason=="active-job")db.Store.Claim(next.Command.JobId,0,next.Capability.WorkerId,Now);
+                    break;
+            }
+            var names=new[]{Path.GetDirectoryName(db.Pathname)!,Path.GetDirectoryName(db.Witness)!}.SelectMany(Directory.GetFiles).Order().ToArray();
+            var before=names.Where(p=>held is null||p!=db.Witness+".lock").ToDictionary(p=>p,File.ReadAllBytes);
+            Refuse(()=>NativeCandidateQueueStore.ReadCompletedTerminalEvidence(db.Pathname,db.Witness,request));
+            Assert.Equal(names,new[]{Path.GetDirectoryName(db.Pathname)!,Path.GetDirectoryName(db.Witness)!}.SelectMany(Directory.GetFiles).Order().ToArray());
+            foreach(var pair in before)Assert.Equal(pair.Value,File.ReadAllBytes(pair.Key));
+        }
+        finally{held?.Dispose();}
+    }
+
+    [Fact]
+    public void ReadOnlyEvidenceReaderAcceptsReadOnlyFileAttributesWithoutOpeningWriteHandles()
+    {
+        using var db=new TempDb();using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=Prepare(db.Store,Fixture(key),key);var b=prepared.Binding;
+        var signed=SignedJson(prepared.Payload,key);
+        db.Store.AcceptTerminalReceipt(signed,b.ClaimRevision,Now);
+        var request=new NativeCandidateTerminalEvidenceReview(db.Store.InstanceId,b.Command.JobId,D(b.Command),Raw(signed));
+        var paths=new[]{db.Pathname,db.Witness,db.Witness+".lock"};
+        var original=paths.Select(File.GetAttributes).ToArray();
+        try
+        {
+            for(int i=0;i<paths.Length;i++)File.SetAttributes(paths[i],original[i]|FileAttributes.ReadOnly);
+            var bytes=paths.Select(File.ReadAllBytes).ToArray();
+            var proof=NativeCandidateQueueStore.ReadCompletedTerminalEvidence(db.Pathname,db.Witness,request);
+            Assert.Equal(signed,proof.SignedReceiptJson);
+            for(int i=0;i<paths.Length;i++)
+            {
+                Assert.True(File.GetAttributes(paths[i]).HasFlag(FileAttributes.ReadOnly));
+                Assert.Equal(bytes[i],File.ReadAllBytes(paths[i]));
+            }
+        }
+        finally{for(int i=0;i<paths.Length;i++)File.SetAttributes(paths[i],original[i]);}
+    }
+
+    [Fact]
+    public void CatalogPromotionRequiresExactHistoricalSignedStrictPlanAndSeparatePinnedPublisher()
+    {
+        using var db=new TempDb();using var worker=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var publisher=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var foreign=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var prepared=PrepareLong(db.Store,worker,directSource:true);
+        var challenge=prepared.Payload.Challenge;var command=prepared.Binding.Command;
+        long sequence=0;var at=Now;long revision=0;
+        foreach(string phase in ReproofPhases)
+        {
+            at=at.AddSeconds(1);
+            revision=db.Store.ReportReceiptVerification(challenge,Heartbeat(challenge,++sequence,phase),at).State.Revision;
+        }
+        var signed=SignedJson(prepared.Payload,worker);
+        at=at.AddSeconds(1);
+        var accepted=db.Store.AcceptTerminalReceipt(signed,revision,at).CompletedCandidate!;
+        var evidence=NativeCandidateQueueStore.ReadCompletedTerminalEvidence(db.Pathname,db.Witness,
+            new(db.Store.InstanceId,command.JobId,D(command),Raw(signed)));
+        var source=command.SourceReview.Review.Source;
+        var mappingPath=@"C:\Invented-Source";
+        var root="review-"+DerivedMedia.Digest(mappingPath.ToUpperInvariant())[..24];
+        var selection=new CatalogCandidateSelection(1,command.SourceReview.Review.SourceCopyId,
+            command.SourceReview.Review.SourceAssetId,1,2,3,root,source.RelativePath,"source","observed",
+            CatalogCandidateObservation.From(source.Observation),null,null,Id(),
+            CatalogCandidateSelectionContract.RootMappingIdentity(root,"source",mappingPath),command.Profile,
+            command.SourceReview.Review.OriginalLanguages,command.SourceReview.Review.Tracks,true,
+            CatalogCandidateSelectionContract.ProofRequired,[]);
+        var history=new CatalogPromotionHistory(1,evidence.QueueInstanceId,evidence.WitnessGeneration,
+            evidence.WitnessStateSha256,H('a'),challenge.InvocationSha256,selection,D(selection),accepted.SignedReceiptSha256,
+            evidence.SignedReceiptJson,evidence.PairedPublicKeySpki,accepted.AcceptedUtc);
+        // Browser review identifiers are not authority. Only the signed
+        // history already read from this settled witnessed queue may match.
+        var reviewExport=new CatalogStagingReview(1,evidence.QueueInstanceId,command.JobId,D(command),
+            accepted.SignedReceiptSha256,history.ApprovedCandidatePlanSha256,history.SelectionSha256);
+        CatalogStagingReviewContract.MatchHistory(reviewExport,history);
+        foreach(var wrong in new[]{reviewExport with{QueueInstanceId=Id()},reviewExport with{JobId=Id()},
+            reviewExport with{CommandSha256=H('e')},reviewExport with{SignedReceiptSha256=H('e')},
+            reviewExport with{ApprovedCandidatePlanSha256=H('e')},reviewExport with{CatalogSelectionSha256=H('e')}})
+            Refuse(()=>CatalogStagingReviewContract.MatchHistory(wrong,history));
+        string historySha=D(history),publisherKey=Convert.ToBase64String(publisher.ExportSubjectPublicKeyInfo());
+        var rootMapping=CatalogCandidatePromotionContract.LibraryRootMapping("library-a",@"D:\Invented-Library");
+        var plan=CatalogCandidatePromotionContract.Prepare(history,historySha,Id(),"library-a",rootMapping,publisherKey,at,at.AddHours(1));
+        Assert.False(plan.ArchiveEligible);Assert.False(plan.Executable);Assert.True(plan.PreserveOriginal);Assert.True(plan.PreserveStaged);
+        Assert.Equal(accepted.Candidate,plan.Staged);
+        foreach(var bad in new[]{
+            history with {WitnessGeneration=history.WitnessGeneration+1},
+            history with {ApprovedCandidatePlanSha256=H('e')},
+            history with {SignedReceiptJson=history.SignedReceiptJson+" "},
+            history with {Selection=selection with {TitleRevision=25}},
+            history with {PairedPublicKeySpki=Convert.ToBase64String(foreign.ExportSubjectPublicKeyInfo())}})
+            Refuse(()=>CatalogCandidatePromotionContract.ValidateHistory(bad,historySha));
+        // A fresh self-computed digest cannot replace the independently pinned
+        // history; wrong key still fails actual cryptographic verification.
+        var rekeyed=history with {PairedPublicKeySpki=Convert.ToBase64String(foreign.ExportSubjectPublicKeyInfo())};
+        Refuse(()=>CatalogCandidatePromotionContract.ValidateHistory(rekeyed,D(rekeyed)));
+        foreach(var bad in new[]{
+            plan with {Destination="source-1.mkv"},plan with {LibraryRootId="source"},plan with {Staged=plan.Original},
+            plan with {ExpiresUtc=at.AddHours(13)},plan with {PublisherKeySha256=H('d')},
+            plan with {Original=plan.Original with {Sha256=H('f')}},plan with {ArchiveEligible=true}})
+            Refuse(()=>CatalogCandidatePromotionContract.ValidatePlan(bad,history,historySha,publisherKey,at));
+        var result=new CatalogPromotionPublication(1,D(plan),historySha,history.SelectionSha256,
+            history.SignedReceiptSha256,H('b'),plan.Original,plan.Staged,
+            new(plan.LibraryRootId,plan.Destination,new(plan.Staged.Observation.Bytes,9,"999:2:3"),plan.Staged.Sha256),
+            H('c'),H('d'),H('e'),at,true,true,true);
+        CatalogPromotionSignedPublication SignResult(CatalogPromotionPublication publication,ECDsa key)=>
+            new(publication,Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes(Json(publication)),
+                HashAlgorithmName.SHA256,DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+        CatalogCandidatePromotionContract.VerifyPublication(SignResult(result,publisher),plan,D(plan),publisherKey,at);
+        foreach(var bad in new[]{result with {IndependentReadback=false},result with {OriginalRetained=false},
+            result with {StagedRetained=false},result with {Published=result.Published with {Sha256=H('f')}},
+            result with {Published=result.Published with {Observation=plan.Staged.Observation}},
+            result with {VerifiedSha256=result.IntentSha256},result with {ArchiveEligible=true}})
+            Refuse(()=>CatalogCandidatePromotionContract.VerifyPublication(SignResult(bad,publisher),plan,D(plan),publisherKey,at));
+        Refuse(()=>CatalogCandidatePromotionContract.VerifyPublication(SignResult(result,foreign),plan,D(plan),publisherKey,at));
+        Refuse(()=>CatalogCandidatePromotionContract.VerifyPublication(SignResult(result,publisher),plan,H('e'),publisherKey,at));
+        Refuse(()=>CatalogCandidatePromotionContract.VerifyPublication(SignResult(result,publisher),plan,D(plan),publisherKey,plan.ExpiresUtc));
+        // All observations above remain historical: no promotion operation or
+        // catalog mutation was invoked in this structural signature test.
+        Assert.Equal("candidate-completed",db.Open().Get(command.JobId).State.Status);
     }
 
 }

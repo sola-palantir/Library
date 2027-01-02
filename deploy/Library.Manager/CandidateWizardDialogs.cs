@@ -13,7 +13,7 @@ internal static class CandidateWizardDialogs
     internal static bool Confirm(string message,string title=Title)=>MessageBoxW(IntPtr.Zero,message,title,0x00000124)==6; // Yes/No, default No
     internal static void Info(string message,string title=Title)=>_=MessageBoxW(IntPtr.Zero,message,title,0x40);
     internal static void Error(string message,string title=Title)=>_=MessageBoxW(IntPtr.Zero,message,title,0x10);
-    internal static string? Selection()
+    internal static string? Selection(string title="Choose exported, reviewed Library candidate selection")
     {
         const int capacity=32768;
         IntPtr file=Marshal.AllocHGlobal(capacity*2);
@@ -23,7 +23,7 @@ internal static class CandidateWizardDialogs
         {
             Marshal.WriteInt16(file,0);
             var request=new OpenFile{Size=Marshal.SizeOf<OpenFile>(),Filter=filter,
-                File=file,MaxFile=capacity,Title="Choose exported, reviewed Library candidate selection",
+                File=file,MaxFile=capacity,Title=title,
                 Flags=0x80000|0x1000|0x800|0x8,DefaultExtension="json"};
             if(GetOpenFileNameW(request))return Marshal.PtrToStringUni(file);
             if(CommDlgExtendedError()!=0)throw new IOException("The local selection dialog refused.");

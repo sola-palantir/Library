@@ -1,12 +1,32 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Library.Api;
 
 public static class CatalogSchema
 {
-    public const int Version = 6;
+    public const int Version = 7;
     public static void Initialize(Catalog db)
     {
+        // Inspect the actual pre-existing schema before EnsureCreated may
+        // create anything. A current-version empty/damaged catalog is not
+        // a fresh installation, nor may a downgraded version flag silently
+        // recreate existing promotion history or guards.
+        db.Database.OpenConnection();
+        try
+        {
+            using var preflight=db.Database.GetDbConnection().CreateCommand();
+            preflight.CommandText="PRAGMA user_version";int existing=Convert.ToInt32(preflight.ExecuteScalar());
+            if(existing>Version)throw new InvalidOperationException("Catalog was created by a newer Library version; refusing to open it.");
+            if(existing==Version)PromotionMaintenanceIntegrity.VerifyGuards(db);
+            else
+            {
+                preflight.CommandText="SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'CatalogPromotion%' OR tbl_name IN ('CatalogPromotions','CatalogPromotionNativeAdmissions')";
+                if(Convert.ToInt32(preflight.ExecuteScalar())!=0)
+                    throw new InvalidDataException("Pre-existing promotion schema with an older version marker; offline review required.");
+            }
+        }
+        finally{db.Database.CloseConnection();}
         db.Database.EnsureCreated();
         db.Database.OpenConnection();
         try
@@ -30,6 +50,7 @@ public static class CatalogSchema
                 while (reader.Read()) jobColumns.Add(reader.GetString(1));
             }
             using var transaction = db.Database.BeginTransaction();
+            if(version==Version)PromotionMaintenanceIntegrity.VerifyGuards(db);
             if (!jobColumns.Contains("ProgressJson"))
                 db.Database.ExecuteSqlRaw("ALTER TABLE Jobs ADD COLUMN ProgressJson TEXT NOT NULL DEFAULT '{{}}';");
             if (!columns.Contains("FileIdentity"))
@@ -52,7 +73,12 @@ public static class CatalogSchema
             db.Database.ExecuteSqlRaw(BackupDomain.SchemaSql);
             db.Database.ExecuteSqlRaw(PreservationService.SchemaSql);
             db.Database.ExecuteSqlRaw(DerivedCatalog.SchemaSql);
-            db.Database.ExecuteSqlRaw("PRAGMA user_version = 6;");
+            if(version<7)db.Database.ExecuteSqlRaw(CatalogPromotionLedger.SchemaSql);
+            // Never repair a schema-seven promotion guard; both the exact
+            // known DDL variant and historical ledger must validate before
+            // catalog initialization can commit.
+            _=PromotionMaintenanceIntegrity.Validate(db);
+            db.Database.ExecuteSqlRaw("PRAGMA user_version = 7;");
             transaction.Commit();
         }
         finally { db.Database.CloseConnection(); }

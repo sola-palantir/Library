@@ -100,7 +100,7 @@ public sealed class DerivedMediaTests
         {
             using var db = new Catalog(new DbContextOptionsBuilder<Catalog>().UseSqlite("Data Source=" + Path.Combine(home, "catalog.db")).Options);
             CatalogSchema.Initialize(db);
-            db.Database.ExecuteSqlRaw("DROP TABLE DerivedAssets; DROP TABLE ProcessingLeases; PRAGMA user_version = 5;");
+            db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS CatalogPromotionNativeAdmissions; DROP TABLE IF EXISTS CatalogPromotions; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoUpdate; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoDelete; DROP TABLE DerivedAssets; DROP TABLE ProcessingLeases; PRAGMA user_version = 5;");
             db.History.Add(new() { Action = "before-migration", Detail = "retain" }); db.SaveChanges();
             CatalogSchema.Initialize(db); CatalogSchema.Initialize(db);
             Assert.Single(db.History.Where(h => h.Action == "before-migration"));

@@ -217,12 +217,13 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
         catch(InvalidDataException){return null;}
     }
 
-    async Task<CatalogCandidateSelectionPreview> BuildCandidateSelection(Catalog db,CatalogCandidateSelectionRequest request,CancellationToken ct)
+    async Task<CatalogCandidateSelectionPreview> BuildCandidateSelection(Catalog db,CatalogCandidateSelectionRequest request,CancellationToken ct,bool ownsTransaction=true)
     {
         CatalogCandidateSelectionContract.ValidateRequest(request);
         // Catalog-only read transaction. No worker command, queue state,
         // catalog SHA, processing lease, file access or audit mutation.
-        await using var transaction=await db.Database.BeginTransactionAsync(ct);
+        await using var transaction=ownsTransaction?await db.Database.BeginTransactionAsync(ct):null;
+        if(!ownsTransaction&&db.Database.CurrentTransaction is null)throw new InvalidOperationException("Catalog selection CAS requires live caller transaction.");
         var copy=await db.Copies.AsNoTracking().SingleOrDefaultAsync(c=>c.Id==request.CopyId,ct)
             ??throw new ArgumentException("Unknown catalog copy.");
         if(copy.AssetId!=request.AssetId||copy.ScanId!=request.ExpectedScanId||copy.Role!="source"||copy.State!="observed"||copy.DiscId is not null)
@@ -260,7 +261,7 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
         // A grant can be revoked or switched concurrently with catalog read.
         // Recheck the exact mapping before handing off informational bytes.
         if(CurrentCandidateRoot(copy)!=mapping)throw new IOException("Native review folder approval is no longer current.");
-        await transaction.CommitAsync(ct);
+        if(transaction is not null)await transaction.CommitAsync(ct);
         return result;
     }
     public Task<CatalogCandidateSelectionPreview> SelectCandidate(CatalogCandidateSelectionRequest request,CancellationToken ct)=>
@@ -277,6 +278,18 @@ public sealed class ReadOnlyReview(LibraryOptions options, IDbContextFactory<Cat
                 throw new IOException("Catalog source selection changed; review and approve new exact selection.");
             return current;
         },ct);
+    }
+    // The promotion importer already owns the catalog transaction and global
+    // mutation coordination. Do not take a second SQLite transaction or the
+    // service's asynchronous gate within it. Re-derive the exact same row,
+    // scan, active mapping and title revision in the final atomic CAS.
+    internal async Task VerifyCandidateSelectionInTransaction(Catalog db,CatalogCandidateSelectionVerifyRequest request,CancellationToken ct)
+    {
+        var approved=CatalogCandidateSelectionContract.ReadApproved(Encoding.UTF8.GetBytes(request.SelectionJson),request.SelectionSha256);
+        var current=await BuildCandidateSelection(db,new(approved.CopyId,approved.AssetId,approved.Profile,
+            approved.OriginalLanguages,approved.Tracks,approved.ConfirmSourceComplete,approved.ScanId!),ct,false);
+        if(current.SelectionJson!=request.SelectionJson||current.SelectionSha256!=request.SelectionSha256)
+            throw new IOException("Current catalog selection changed inside promotion transaction.");
     }
     async Task Sweep(Catalog db, bool restart, CancellationToken ct)
     {

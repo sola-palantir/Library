@@ -76,7 +76,7 @@ public sealed class IntegrityTests : IDisposable
         Assert.Equal(System.Text.Json.JsonValueKind.Null, evidence.GetProperty("totalBytes").ValueKind);
         using var db = factory.CreateDbContext();
         db.Database.ExecuteSqlRaw("ALTER TABLE Jobs DROP COLUMN ProgressJson;");
-        db.Database.ExecuteSqlRaw("PRAGMA user_version = 4;");
+        db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS CatalogPromotionNativeAdmissions; DROP TABLE IF EXISTS CatalogPromotions; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoUpdate; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoDelete; PRAGMA user_version = 4;");
         CatalogSchema.Initialize(db); CatalogSchema.Initialize(db);
         var retained = db.Jobs.AsNoTracking().Single(x => x.Id == scan.Id);
         Assert.Equal("{}", retained.ProgressJson); Assert.Equal("completed", retained.Status);
@@ -331,7 +331,7 @@ public sealed class IntegrityTests : IDisposable
     {
         var source = await Source(); Assert.Equal("completed", (await Run("copy", Plan(source, "legacy.mkv"))).Status);
         await using var db = factory.CreateDbContext();
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Copies DROP COLUMN FileIdentity;");
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS CatalogPromotionNativeAdmissions; DROP TABLE IF EXISTS CatalogPromotions; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoUpdate; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoDelete; ALTER TABLE Copies DROP COLUMN FileIdentity; PRAGMA user_version=3;");
         CatalogSchema.Initialize(db); CatalogSchema.Initialize(db);
         Assert.Equal(1, await db.Titles.CountAsync()); Assert.Equal(2, await db.Copies.CountAsync());
         var library = await db.Copies.SingleAsync(x => x.Role == "library"); Assert.Null(library.Sha256); Assert.Null(library.FileIdentity); Assert.Equal("online", library.State);

@@ -20,6 +20,7 @@ import { SampleRemuxReview } from "./SampleRemuxReview";
 import { SampleFolder } from "./SampleFolder";
 import { EncodingReview } from "./EncodingReview";
 import { CandidateSelectionReview } from "./CandidateSelectionReview";
+import { CandidatePromotionReview } from "./CandidatePromotionReview";
 import {
   nativeSelectionEvidence,
   type NativeSelectionEvidence,
@@ -145,6 +146,9 @@ export function MediaReview({
       (r) =>
         r.copy.id === candidateEvidence.copyId && String(r.copy.id) === copyId,
     );
+  const promotionRow = eligible.find(
+    (r) => r.copy.role === "source" && String(r.copy.id) === copyId,
+  );
   const exactEvidence = candidateRow
     ? nativeSelectionEvidence(candidateEvidence, candidateRow)
     : null;
@@ -489,6 +493,12 @@ export function MediaReview({
           evidence={exactEvidence}
           review={result?.review ?? null}
           originals={originals}
+        />
+      )}
+      {promotionRow && (
+        <CandidatePromotionReview
+          key={JSON.stringify(promotionRow)}
+          row={promotionRow}
         />
       )}
       {inspection && (

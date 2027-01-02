@@ -11,29 +11,31 @@ namespace Library.Tests;
 public sealed class DeploymentTests
 {
     static string NewDirectory() { var p = Path.Combine(Path.GetTempPath(), "library-deploy-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(p); return p; }
-    static (string Path, string Hash) BundleFixture(string version = "0.2.0-preview.1")
+    static (string Path, string Hash) BundleFixture(string version = "0.2.0-preview.1",int schema=6)
     {
         var path = NewDirectory(); var files = new List<Artifact>();
         foreach (var name in new[] { "image.tar", "companion/Library.Companion.exe", "manager/Library.Manager.exe" })
         { var file = Path.Combine(path, name); Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllText(file, "synthetic-" + version + name); files.Add(new(name, new FileInfo(file).Length, Bundle.HashFile(file))); }
-        File.WriteAllText(Path.Combine(path, "release.json"), JsonSerializer.Serialize(new Manifest(1, version, 1, 1, 6, "catalog-only", "sha256:" + new string('a', 64), "image.tar", false, files.ToArray()), Bundle.Json));
+        File.WriteAllText(Path.Combine(path, "release.json"), JsonSerializer.Serialize(new Manifest(1, version, 1, 1, schema, "catalog-only", "sha256:" + new string('a', 64), "image.tar", false, files.ToArray()), Bundle.Json));
         return (path, Bundle.HashFile(Path.Combine(path, "release.json")));
     }
     static StateStore Store() => new(Path.Combine(NewDirectory(), "install"), true, 5190);
     sealed class Runtime : IRuntime
     {
-        public bool Paused = true, BadHealth, BackupFails, ResumeFails;
-        public int Active, Snapshots, ResumeCount, Starts;
+        public bool Paused = true, BadHealth, BackupFails, ResumeFails, PauseRefused;
+        public int Active, Snapshots, ResumeCount, Starts, Loads, Stops, Pauses;
+        public int? Promotions=0;
         public Release? Current;
         public HashSet<string> Volumes = [];
-        public void Load(string path, Manifest m) { }
+        public void Load(string path, Manifest m) { Loads++; }
         public void CreateVolume(string name) { if (!Volumes.Add(name)) throw new IOException("collision"); }
         public void Start(Release release) { Current = release; Paused = true; Starts++; }
-        public void Stop(Release release) { }
+        public void Stop(Release release) { Stops++; }
         public SnapshotReceipt Snapshot(Release source, Release target, string? expectedHash = null, string? sourceOwner = null)
-        { if (BackupFails) throw new IOException("backup failed"); Snapshots++; return new(6, new string('b', 64), 100); }
-        public Ready Status() => new(!BadHealth, Current!.Version, 1, 1, 6, "catalog-only", Paused, Active, false, false, "windows-worker");
-        public void Pause() => Paused = true;
+        { if (BackupFails) throw new IOException("backup failed"); Snapshots++; return new(source.Schema, new string('b', 64), 100); }
+        public Ready Status() => new(!BadHealth, Current!.Version, 1, 1, Current.Schema, "catalog-only", Paused, Active, false, false, "windows-worker",
+            Current.Schema<7?null:Promotions);
+        public void Pause() {if(PauseRefused)throw new IOException("promotion won quiesce race");Pauses++;Paused=true;}
         public void Resume() { ResumeCount++; if (ResumeFails) throw new IOException("response lost"); Paused = false; }
     }
     [Fact] public void InstallAndUpdateKeepPreviousAndVerifiedSnapshot()
@@ -51,7 +53,7 @@ public sealed class DeploymentTests
     public void IncompatibleReleaseRejectedBeforeExecution(string field)
     {
         var a = BundleFixture(); var m = Bundle.Read(a.Path, a.Hash);
-        m = field switch { "Protocol" => m with { Protocol = 2 }, "Schema" => m with { CatalogSchema = 7 }, _ => m with { Mode = "production" } };
+        m = field switch { "Protocol" => m with { Protocol = 2 }, "Schema" => m with { CatalogSchema = 8 }, _ => m with { Mode = "production" } };
         Assert.Throws<InvalidDataException>(() => Bundle.Validate(m));
     }
     [Fact] public void PartialArtifactAndUntrustedManifestCannotBeStaged()
@@ -71,6 +73,91 @@ public sealed class DeploymentTests
         using var s = Store(); var r = new Runtime(); var c = new Coordinator(s, r, TimeSpan.Zero); var a = BundleFixture(); c.Apply(a.Path, a.Hash);
         r.Active = 1; var b = BundleFixture("0.2.0-preview.2"); Assert.Throws<IOException>(() => c.Apply(b.Path, b.Hash));
         Assert.True(r.Paused); Assert.Equal(0, r.Snapshots); Assert.Equal(1, r.ResumeCount);
+    }
+    [Theory]
+    [InlineData("apply",1)]
+    [InlineData("backup",1)]
+    [InlineData("stop",1)]
+    [InlineData("start",1)]
+    [InlineData("apply",null)]
+    [InlineData("backup",null)]
+    [InlineData("stop",null)]
+    [InlineData("start",null)]
+    public void SchemaSevenUnresolvedOrMissingPromotionReadinessRefusesBeforeAnyMutation(string operation,int? count)
+    {
+        using var store=Store();var runtime=new Runtime();var coordinator=new Coordinator(store,runtime,TimeSpan.Zero);
+        var initial=BundleFixture(schema:7);coordinator.Apply(initial.Path,initial.Hash);
+        var state=store.Read();var before=Directory.GetFileSystemEntries(store.Home,"*",SearchOption.AllDirectories).Order().ToArray();
+        int loads=runtime.Loads,volumes=runtime.Volumes.Count,pauses=runtime.Pauses,stops=runtime.Stops,starts=runtime.Starts,resumes=runtime.ResumeCount;
+        runtime.Promotions=count;
+        var next=BundleFixture("0.2.0-preview.2",schema:7);
+        Action task=operation switch{"apply"=>()=>coordinator.Apply(next.Path,next.Hash),"backup"=>coordinator.Backup,
+            "stop"=>coordinator.Stop,"start"=>()=>coordinator.Start(),_=>throw new InvalidOperationException()};
+        Assert.Throws<InvalidDataException>(task);
+        Assert.Equal(state,store.Read());Assert.Equal(before,Directory.GetFileSystemEntries(store.Home,"*",SearchOption.AllDirectories).Order().ToArray());
+        Assert.Equal((loads,volumes,pauses,stops,starts,resumes),(runtime.Loads,runtime.Volumes.Count,runtime.Pauses,runtime.Stops,runtime.Starts,runtime.ResumeCount));
+        Assert.False(runtime.Paused);
+    }
+    [Theory]
+    [InlineData("apply")]
+    [InlineData("backup")]
+    public void PromotionWinningQuiesceRaceRefusesBeforePreparedOrResourceCreation(string operation)
+    {
+        using var store=Store();var runtime=new Runtime();var coordinator=new Coordinator(store,runtime,TimeSpan.Zero);
+        var initial=BundleFixture(schema:7);coordinator.Apply(initial.Path,initial.Hash);
+        var state=store.Read();var before=Directory.GetFileSystemEntries(store.Home,"*",SearchOption.AllDirectories).Order().ToArray();
+        runtime.PauseRefused=true;var next=BundleFixture("0.2.0-preview.2",schema:7);
+        Assert.Throws<IOException>(()=>{if(operation=="apply")coordinator.Apply(next.Path,next.Hash);else coordinator.Backup();});
+        Assert.Equal(state,store.Read());Assert.Equal(before,Directory.GetFileSystemEntries(store.Home,"*",SearchOption.AllDirectories).Order().ToArray());
+        Assert.Equal(1,runtime.Loads);Assert.Single(runtime.Volumes);Assert.Equal(0,runtime.Stops);Assert.False(runtime.Paused);
+    }
+    [Theory]
+    [InlineData("{}",6,null)]
+    [InlineData("{\"unresolvedPromotions\":0}",7,0)]
+    [InlineData("{\"unresolvedPromotions\":3}",7,3)]
+    public void ExactPromotionReadinessLegacyFallbackAndCurrentCount(string json,int schema,int? count)
+    {using var document=JsonDocument.Parse(json);Assert.Equal(count,DockerRuntime.ReadPromotionCount(document.RootElement,schema));}
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"unresolvedPromotions\":-1}")]
+    [InlineData("{\"unresolvedPromotions\":null}")]
+    [InlineData("{\"unresolvedPromotions\":\"0\"}")]
+    [InlineData("{\"unresolvedPromotions\":0,\"unresolvedPromotions\":1}")]
+    public void CurrentPromotionReadinessMustBeExactNonnegativeInteger(string json)
+    {using var document=JsonDocument.Parse(json);Assert.Throws<InvalidDataException>(()=>DockerRuntime.ReadPromotionCount(document.RootElement,7));}
+    [Fact] public async Task OrdinaryRunningJobRemainsDrainableButDamagedHistoricalPromotionRefusesBeforePause()
+    {
+        var root=NewDirectory();var options=new LibraryOptions{DataPath=root};
+        var dbOptions=new DbContextOptionsBuilder<Catalog>().UseSqlite(new SqliteConnectionStringBuilder{
+            DataSource=Path.Combine(root,"catalog.db"),Pooling=false}.ToString()).Options;
+        using(var db=new Catalog(dbOptions))
+        {
+            CatalogSchema.Initialize(db);
+            db.Jobs.Add(new Operation{Status="running"});db.SaveChanges();
+            Assert.Equal(0,await Deployment.UnresolvedPromotions(db));
+            await Deployment.Quiesce(db,options);Assert.True(Deployment.Paused(options)); // ordinary job drains normally
+            File.Delete(Deployment.Marker(options));db.Jobs.Single().Status="completed";db.SaveChanges();
+            var title=new Title{Name="invented damaged historical row"};db.Titles.Add(title);db.SaveChanges();
+            var edition=new Edition{TitleId=title.Id};db.Editions.Add(edition);db.SaveChanges();
+            var asset=new Asset{EditionId=edition.Id,FileName="invented.mkv"};db.Assets.Add(asset);db.SaveChanges();
+            var copy=new PhysicalCopy{AssetId=asset.Id,RootId="invented",RelativePath=asset.FileName};db.Copies.Add(copy);db.SaveChanges();
+            // Matching identifiers alone must never synthesize a terminal
+            // promotion: these deliberately lack canonical signed history.
+            var row=new CatalogPromotionRecord{PromotionId="invented",SourceAssetId=asset.Id,SourceCopyId=copy.Id,
+                HistorySha256="invented",PlanSha256="invented",CandidateReceiptSha256="invented",LibraryRootId="target",
+                Destination="invented.mkv",ProvisionAuthoritySha256="invented",ReviewAccessRequestSha256="invented",LocalEvidenceSha256="invented"};
+            db.CatalogPromotions.Add(row);db.SaveChanges();
+            db.CatalogPromotionNativeAdmissions.Add(new(){PromotionId=row.PromotionId,Status="cancelled-before-start",
+                PlanSha256=row.PlanSha256,AuthoritySha256=row.ProvisionAuthoritySha256!,RequestSha256="invented",RequestJson="{}",ReceiptJson="{}"});
+            db.SaveChanges();
+            Assert.Throws<InvalidDataException>(()=>PromotionMaintenanceIntegrity.Validate(db));
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Deployment.Quiesce(db,options));
+            Assert.False(Deployment.Paused(options));
+        }
+        SqliteConnection.ClearAllPools();
+        Assert.Throws<InvalidDataException>(()=>Deployment.OfflinePromotionReadiness(root));
+        Deployment.Pause(options);var target=NewDirectory();
+        Assert.Throws<InvalidDataException>(()=>Deployment.Snapshot(root,target));Assert.Empty(Directory.GetFileSystemEntries(target));
     }
     [Fact] public void BackupFailureRetainsOriginalAndRecoverNeverUsesPartialCopy()
     {

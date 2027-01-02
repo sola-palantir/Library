@@ -94,7 +94,7 @@ public sealed class BackupWorkflowTests : IDisposable
     public async Task UpgradeDowngradesLegacyOpticalClaimsAndPreservesHistory()
     {
         await using var db = factory.CreateDbContext(); db.Discs.Add(new() { Status = "read-back-verified", Label = "LEGACY" }); await db.SaveChangesAsync();
-        await db.Database.ExecuteSqlRawAsync("PRAGMA user_version=3;"); CatalogSchema.Initialize(db); db.ChangeTracker.Clear();
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS CatalogPromotionNativeAdmissions; DROP TABLE IF EXISTS CatalogPromotions; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoUpdate; DROP TRIGGER IF EXISTS CatalogPromotionAuditNoDelete; PRAGMA user_version=3;"); CatalogSchema.Initialize(db); db.ChangeTracker.Clear();
         Assert.Equal("content-checked", (await db.Discs.SingleAsync()).Status);
         Assert.True(await db.History.AnyAsync(x => x.Action == "legacy-optical-claim-downgraded"));
     }

@@ -96,6 +96,40 @@ public sealed class WindowsRecoveryControllerScopeTests
         Directory.Move(Path.Combine(scratch.Root,"ancestor"),Path.Combine(scratch.Root,"released"));
     }
 
+    [Fact]
+    public void WindowsHistoricalStagingReviewPinsOnlyExactApprovedDirectChildNames()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var scratch=new Scratch();
+        string plan=ManagedCandidateAppPlanContract.PlanName, review=CatalogStagingReviewContract.FileName(new string('a',64));
+        string planPath=Path.Combine(scratch.Parent,plan),reviewPath=Path.Combine(scratch.Parent,review);
+        File.WriteAllText(planPath,"invented historical plan");File.WriteAllText(reviewPath,"invented review");
+        File.WriteAllText(Path.Combine(scratch.Parent,"other.json"),"invented other");
+        byte[] original=File.ReadAllBytes(reviewPath);
+        using(var scope=new WindowsRecoveryControllerScope(scratch.Parent))
+        {
+            // The original recovery namespace remains distinct; it cannot
+            // open historical plan/review names through its existing API.
+            Refused(()=>scope.OpenParentRead(plan));
+            Refused(()=>scope.OpenParentRead(review));
+            Refused(()=>scope.OpenHistoryParentRead("other.json"));
+            Refused(()=>scope.OpenHistoryParentRead("../"+review));
+            Refused(()=>scope.OpenHistoryParentRead(review+":stream"));
+            using var p=scope.OpenHistoryParentRead(plan);
+            using var r=scope.OpenHistoryParentRead(review);
+            Assert.False(p.CanWrite);Assert.False(r.CanWrite);
+            var planId=scope.AssertHistoryParentFile(plan,p);
+            var reviewId=scope.AssertHistoryParentFile(review,r);
+            Assert.NotEqual(planId,reviewId);
+            Refused(()=>scope.AssertHistoryParentFile(plan,r));
+            Refused(()=>File.Move(reviewPath,reviewPath+".renamed"));
+            Refused(()=>File.WriteAllText(reviewPath,"substitution"));
+            Assert.Equal(reviewId,scope.AssertHistoryParentFile(review,r));
+        }
+        Assert.Equal(original,File.ReadAllBytes(reviewPath));
+        Assert.False(Directory.Exists(Path.Combine(scratch.Parent,State)));
+    }
+
     // Independent native observation for the offline replacement regression;
     // no production scope internals or caller-supplied identity reused.
     static WindowsRecoveryControllerScope.FileIdentity ObserveIdentity(string path)
