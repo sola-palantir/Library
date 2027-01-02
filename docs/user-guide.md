@@ -8,14 +8,15 @@ Library is designed around a simple rule: **review before execution, verify befo
 
 | Mode | What is available | What is not available |
 | --- | --- | --- |
-| Standard Windows package | Catalog, imported metadata/preset review, preferences, catalog exports, software update discovery | Native production pairing, media processing, file-changing jobs and optical execution |
-| Separately approved read-only worker session | Limited scan of the authorized sample folder and saved native metadata inspection | Media writes, recursive scans, processing or arbitrary folder access |
-| Isolated strict full-title candidate session | One exact approved eligible SDR source, explicit CPU RF20 or GPU CQ24, monitored native candidate creation and staging-only proof | General media queue, HDR/DV authorization, automatic archive/import/deletion |
+| Standard Windows package (default) | Catalog, imported metadata/preset review, preferences, catalog exports, software update discovery | Automatic native production pairing, general file-changing jobs and optical execution |
+| Separately approved ordinary read-only worker session | Limited scan of the authorized local folder, saved native inspection and exact catalog selection | Media writes, recursive scans, encoding or arbitrary folder access |
+| Isolated ordinary strict full-title candidate session | One exact approved eligible 1080p AVC/MKV SDR source, explicit CPU RF20 or GPU CQ24, monitored native candidate creation and staging-only signed proof | General media queue, HDR/DV authorization, automatic archive/import/deletion |
+| Separately approved ordinary promotion | Stopped, signed ordinary candidate; native no-overwrite distinct copy; independent registration with separate approval | Recovered DTS/samples, source replacement, automatic registration, archive or live Plex |
 | Normal Recovery workspace entry | Informational launch guidance for the separate foreground recovery workspace | No recovery execution in the normal catalog; no ordinary catalog services in the dedicated recovery shell |
 | Isolated retained-candidate recovery session | One explicitly approved eligible historical DTS duration-normalization lineage: fresh verification or reconcile, no new encode | General retry, ordinary terminal receipt, original replacement, promotion or archive |
 | Linux synthetic development fixture | Catalog/copy/disc-planning and UI tests with invented data; invented queue controls | Real media/physical devices or proof of a native encode |
 
-**Preview availability is not authorization.** Candidate jobs is hidden in a standard installation. The integrated Recovery Workspace entry is informational. Its dedicated foreground runner requires the current retained release with the recovery capability, not a normal catalog executor. Native source-specific sessions require the matching verified package and local administrator-prepared exact plan. They run separately from the normal catalog and must not be pointed at real catalog data or an existing production deployment. Use the [managed app instructions](native-candidate-managed-app.md) rather than enabling development flags in an installed copy.
+**Preview availability is not authorization.** Candidate jobs is hidden in the default catalog-only view. The separately approved ordinary source workflow described below opens a dedicated foreground Candidate workspace; Recovery remains informational in the ordinary catalog and uses a distinct foreground runner. Both require the exact current retained release with the native capability and reviewed plan. Generated qualification tools and the development flags must never be pointed at a normal personal catalog. The P0 ordinary implementation has passed generated installed native CPU/GPU, same-folder renewal, promotion/registration, no-start cancellation and separate paused restore gates. The [PR 40](https://github.com/sola-palantir/Library/pull/40) actual rendered browser qualification also passed on generated SDR input: GPU CQ24 completed separately approved publication/registration; CPU RF20 completed the independently approved no-start cancellation after local publication was declined. Both proved the rendered selection download, explicit Start, staging review download, browser promotion approval, read-only terminal view and populated backup/offline restore. Neither path grants real-media authority. Real-source use, human playback/quality review, a live upgrade, and actual production activation are separate decisions; no existing catalog is automatically changed.
 
 ## 2. Install and maintain the standard package
 
@@ -144,17 +145,50 @@ Review:
 
 **Selection preview ready** means that the track review is usable, not that processing is approved or that playback is proven.
 
-### Optional read-only Windows inspection
+### Optional read-only Windows inspection and renewal
 
-A separate local authorization is required. Follow [Connect / Disconnect](read-only-connection.md) for approval and credential setup. After the approved companion is manually started:
+A separate local authorization is required. Use the exact current Ready
+installation's retained single-file native Manager, not an older release
+or a downloaded executable. In the examples below, `$nativeManager` is the
+verified executable at
+`<current retained release>/recovery-workspace/manager/Library.Manager.exe`.
 
-1. Open **Add sample folder** or **Media review** and **Connect Windows worker**.
-2. Review the exact folder and expiry; confirm **Connect within this approved folder and expiry**, then **Connect read-only**.
-3. When connected select **Add folder and scan read-only**. Only the top-level eight supported MKV/MP4/M4V/WebM files in the approved folder are eligible for this preview. Another folder requires new authorization.
-4. Choose a catalog file and **Inspect read-only** to review the saved observation.
-5. **Cancel scan** stops one scan; **Disconnect and cancel scans** ends the session. **Forget access** revokes the remembered authorization after confirmation.
+```powershell
+& $nativeManager review-access-wizard
+```
 
-Connections last at most one hour, bounded by the at-most-seven-day remembered authorization. Reconnect/restart does not extend access. API restart invalidates active connections; no automatic scan resume. If contact is lost or a request times out, refresh status before acting again. Saved reviews are available offline. The browser does not launch the read-only companion; no media hash, full decode or playback claim follows from a metadata scan.
+1. In the local wizard, review and choose the exact existing local NTFS source folder, the pinned FFprobe tools folder, and a disjoint credential parent. Separately approve creation of a fresh protected current-user DPAPI credential workspace and provisioning of the exact hash-only profile to the current installed catalog. The raw token is not exposed to the browser or stored in the container.
+2. Separately choose to start the local foreground read-only worker. In **Add sample folder** or **Media review**, choose **Connect Windows worker**. Review the exact folder and expiry, confirm **Connect within this approved folder and expiry**, then **Connect read-only**.
+3. When connected select **Add folder and scan read-only**. Only one to eight supported top-level MKV/MP4/M4V/WebM files in the approved folder are eligible for this preview; no recursive enumeration or unrelated folder access.
+4. Choose a catalog file and **Inspect read-only** to review the saved native scan observation.
+5. **Cancel scan** stops one scan; **Disconnect and cancel scans** ends the lease. **Forget access** durably revokes the remembered authorization after confirmation. Stop the local foreground worker when done.
+
+Connections last at most one hour, bounded by the at-most-seven-day remembered
+authorization. Reconnect/restart does not extend access. API restart invalidates
+active connections and old per-job signer authority; no automatic scan resume.
+On a clock discontinuity or lost contact, review status and verify stable
+Windows/Docker clocks before an explicit reconnect or freshly approved scan.
+Saved reviews are available offline. The browser does not launch the worker,
+and no content hash, full decode or playback claim follows from metadata alone.
+
+Renewal is a separate local operation, not an extension of the lease or an
+automatic token refresh:
+
+```powershell
+& $nativeManager review-access-renew-wizard
+```
+
+Stop the previous foreground worker. The current catalog must independently
+prove the prior exact generation durably revoked or expired, with no live
+lease. Select its exact prior protected credential folder and confirm the
+same canonical source folder and RootId. Approve a fresh disjoint credential
+directory, a new identity and token, and the exact linked renewal request.
+The old files remain unchanged. The new foreground worker still requires an
+explicit Connect; the old token and per-job signer authority cannot revive.
+No different-folder renewal is available. Update or offline restore does
+not adopt protected source profiles, signing keys or old DPAPI credentials.
+See [the installed review access and renewal guide](installed-review-access-wizard.md)
+and [read-only connection protocol](read-only-connection.md).
 
 ## 5. Create a candidate (explicit isolated workflow only)
 
@@ -169,7 +203,9 @@ the longest temporary journal and candidate file paths for both CPU and GPU
 profiles before source-proof or plan approval. They must fit the current
 259-character native Windows path limit; a longer selection is refused with
 instructions to select a shorter parent. The candidate's source and pinned
-FFmpeg tool paths must also fit this limit. No existing files are moved,
+FFmpeg tool paths must also fit this limit. The separate staging volume must
+have capacity for the approved source byte size plus the existing 50 GiB
+free-space reserve. No existing files are moved,
 renamed, or shortened automatically, and no Windows settings are changed.
 Retain any previous incomplete evidence unchanged. Recovery completion also
 checks the exact retained staging/state journal path budget before writing any
@@ -188,9 +224,43 @@ Neither number is a direct comparison of quality. Compare actual file size, moti
 
 ### Prepare and start
 
-Have a trusted administrator use the exact package and approved source-proof procedure in the [managed app guide](native-candidate-managed-app.md#explicit-administrator-reviewed-strict-full-title-scope). The plan is prepared outside the browser, independently reviewed and loaded into a fresh isolated localhost API session. No arbitrary paths or encoder commands can be supplied from the UI. Review the displayed profile, source, command/proof digest and expiry before starting.
+1. Keep the ordinary catalog healthy and the exact authorized read-only worker
+   generation connected. In **Media review** choose the actual observed catalog
+   file and **Inspect read-only**. Review original language, each retained
+   audio/subtitle role, source completeness and the profile. Select **Prepare
+   full-title selection**, review its exact digest, then **Download exact
+   selection JSON**. The canonical JSON is a current selection request, not
+   proof of content or permission to encode. Synthetic/import-only examples,
+   stale observations, unsupported signaling or unknown HDR cannot proceed.
+2. From the exact current retained native Manager, launch the trusted local
+   foreground wizard:
 
-When the **Candidate jobs** tab is available, select **Start approved candidate** for that exact plan. A durable claim is recorded before the Manager starts the pinned Companion through a private authenticated channel. No general worker is paired. The worker creates a new owned staging file, independently verifies frames, timing, copied tracks, metadata, decode and file identity, and accepts only an authenticated result with clean process completion.
+   ```powershell
+   & $nativeManager candidate-wizard
+   ```
+
+   Select the exact downloaded selection JSON, the same approved source
+   folder, the pinned local FFmpeg/FFprobe tools and a disjoint supported
+   staging parent (at most 78 UTF-16 characters). Confirm the independent
+   read-only whole-title native proof. It hashes and pins the source, reviews
+   precise stream and color evidence, and does not start encoding.
+3. Review the resulting source hash, proof, exact command/profile, plan and
+   selection digests and fixed expiry. Separately approve the exact local plan
+   and current signed catalog responder. Catalog currency is rechecked at
+   admission and immediately before claim. The wizard creates only the fresh
+   scoped staging/invocation/controller resources; no production root or
+   arbitrary browser path/command is acquired.
+4. Keep the foreground Manager running. In its isolated loopback **Candidate
+   jobs** workspace review the exact approved plan and select **Start approved
+   candidate**. A durable claim is recorded before the pinned Companion
+   starts through the private authenticated supervisor channel. One start is
+   allowed. The worker creates a new owned staging file, independently verifies
+   frames, timing, copied tracks, metadata, decode and file identity, and
+   accepts only an authenticated result with clean process completion.
+
+See [the technical candidate workflow](native-candidate-managed-app.md#ordinary-installed-catalog-bound-candidate-workflow).
+The older generated-only console and fixture procedures in that guide are not
+the normal operator workflow.
 
 ### Monitor and control
 
@@ -215,6 +285,61 @@ Inspect the staged output independently against the source without altering eith
 - Record output size, software/device versions and Direct Play/Direct Stream/Transcode when using a separately authorized Plex test library. Do not auto-publish to live Plex.
 
 Full decode and packet checks establish technical preservation, not perceptual equivalence or universal device compatibility.
+
+### Separately promote and register an accepted ordinary candidate
+
+Promotion is a distinct one-copy procedure. It applies only to a strict,
+accepted signed **ordinary** candidate whose isolated workspace stopped
+cleanly, not imported samples, uncertain partials or recovered DTS staging.
+Real-source playback and quality review must precede separate approval to
+perform the first live copy. Keep the original source and exact current
+review access generation active in the healthy catalog; do not update the
+installation concurrently.
+
+1. In the completed workspace, download **staging review JSON** with the
+   exact file name shown, then close the workspace completely. Retain the
+   matching `managed-candidate-plan.json`, immutable invocation, stopped
+   queue/witness, original source and staged candidate. A staging export is
+   not a publication receipt.
+2. Launch `& $nativeManager promotion-wizard` locally. Choose the exact
+   staging export and prior plan, a separately reviewed distinct existing
+   local NTFS library destination (**at most 196 UTF-16 characters**) and
+   a disjoint evidence parent (**at most 71 UTF-16 characters**). Projected
+   final, partial, journal, receipt and runtime paths must fit the native
+   259-character limit. Approve the fresh local evidence workspace and
+   read-only historical export.
+3. Review exact source, stage, destination, history, plan, digest and expiry,
+   and separately approve provisioning that public plan. In the ordinary
+   browser, view the original source's promotion plan and select **Approve
+   this exact promotion plan**. Return to the local wizard and separately
+   authorize one native copy. Browser approval alone cannot start publication.
+4. Native admission durably records the exact start, independently verifies
+   the original and staging bytes and pinned directories, and refuses any
+   existing final/partial destination. It copies to a distinct name, reads
+   back all bytes, and preserves the immutable journal and signed publication
+   receipt. The original and staging copy remain unchanged.
+5. A signed publication is not registration. Inspect the receipt digest and
+   separately approve the local readback/import. Only after fresh verification
+   and exact catalog registration do distinct asset/copy IDs appear. If
+   registration was declined after a signed receipt exists, use
+   `& $nativeManager promotion-import-wizard` to review that exact retained
+   evidence within its original approval and active generation. There is
+   no republication, renewal or automatic attempt after expiry.
+
+If an exact browser-approved reservation was never admitted to native start,
+the local `& $nativeManager promotion-cancel-wizard` may independently
+verify the original/stage and untouched destination, journal and receipt
+directories and request a separately confirmed permanent **cancelled-before-start**
+disposition. It releases only that proven untouched lease and deletes
+nothing. A recorded native start, uncertain copy or incomplete receipt
+requires independent review; it is never eligible for no-start cancellation,
+automatic retry, or a forced maintenance bypass. Unresolved promotion
+reservations block maintenance. See the complete
+[local promotion and registration guide](installed-promotion-wizard.md).
+
+Registration creates a distinct catalog library copy. It does not enable
+archive, disc writing, replacement/deletion of the original or staged file,
+or any Plex change.
 
 ## 6. Resume verification without re-encoding (isolated retained-candidate recovery)
 
@@ -279,6 +404,8 @@ Settings' preservation audits are off by default. An explicitly configured quali
 | Unknown track/HDR/metadata | Resolve it with a fresh explicit source review. Do not silently treat it as absent. |
 | Encoding progress stops or ETA vanishes | Check observation freshness and phase. Hash/decode/reproof are not encoding; no estimate is better than an invented one. |
 | Native candidate/refusal/disconnect/collision | Preserve state, source, partial/final and evidence. No overwrite, manual rename or generic retry. Escalate for exact review. |
+| Promotion approved but never started | Use the exact local no-start cancellation review only if all physical no-publication checks pass. Never clear a held uncertain or started reservation. |
+| Native path exceeds supported length | Choose a different shorter existing local folder before approving a new plan. Do not move retained evidence or change Windows long-path policy. |
 | Backup/restore fails | Retain logs and old resources. Restore separately; approve only a verified exact restore report. |
 
 ## 9. Where to learn more
@@ -286,8 +413,9 @@ Settings' preservation audits are off by default. An explicitly configured quali
 - [README and user workflow](../README.md#workflow)
 - [Screenshots and capture provenance](screenshots.md)
 - [Operator deployment](deployment.md), [software updates](online-updates.md)
-- [Read-only connection](read-only-connection.md), [media inspection/selection](media-inspection.md)
+- [Installed local read-only access and renewal](installed-review-access-wizard.md), [read-only connection](read-only-connection.md), [media inspection/selection](media-inspection.md)
 - [Exact isolated candidate and recovery operator procedures](native-candidate-managed-app.md)
+- [Local promotion, registration and no-start cancellation](installed-promotion-wizard.md)
 - [Audits and offline restore](audits-restore.md), [qualification](deployment-qualification.md)
 - [Development and qualification](development.md)
 

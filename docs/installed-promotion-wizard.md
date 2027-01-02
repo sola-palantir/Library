@@ -1,4 +1,4 @@
-# Local staging promotion (qualification only until exact installed gates pass)
+# Local staging promotion (separately approved strict ordinary workflow)
 
 This operator workflow is for a **strict, signed, successfully completed**
 ordinary catalog-bound candidate workspace that has stopped cleanly. It does
@@ -114,8 +114,4 @@ and independent native publisher verify the pinned physical identities,
 collision, hashes and no-overwrite before writing. A catalog
 registration is not archive eligibility.
 
-The exact Windows generated installed qualification (including contained
-history capture, actual publication and receipt import, and refusal paths)
-must pass before claiming this workflow is ready for personal media. Linux
-structural tests and builds alone do not qualify Windows filesystem or
-operator behavior.
+The exact [PR 39](https://github.com/sola-palantir/Library/pull/39) generated installed Windows/Docker native gates passed contained history capture, actual publication and independent registration, no-start cancellation, refusal cases and schema-7 backup/restore. [PR 40](https://github.com/sola-palantir/Library/pull/40) additionally passed the actual rendered ordinary browser workflow with generated GPU CQ24 registration and CPU RF20 no-start cancellation, with explicit local consent and unchanged source, staging and historical evidence. Both populated catalog backup/offline restores passed. Linux structural tests and builds alone do not qualify Windows filesystem or operator behavior, and invented-media qualification does not establish personal media readiness. Real source and playback evidence, separate permission for the first live copy and a reviewed deployment remain required.

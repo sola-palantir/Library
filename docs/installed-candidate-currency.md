@@ -1,11 +1,11 @@
 # Generated installed strict candidate catalog currency qualification
 
-This milestone does **not** enable ordinary installed media execution. The
-`candidate-open` entry is generated qualification-only: a named disposable
+This guide covers the historical generated responder mode; it is **not** the ordinary operator workflow. The generated-scope
+`candidate-open` procedure below is qualification-only: a named disposable
 Ready installation, freshly invented strict AVC/PCM/SRT source, independently
 recorded 48-frame/multi-PPS fixture proof and exact retained package are
 required. The normal installation has no responder authority and must refuse.
-Live ordinary provisioning is a separate reviewed capability.
+The separately implemented [ordinary installed wizard](native-candidate-managed-app.md#ordinary-installed-catalog-bound-candidate-workflow) uses its own current signed authority and exact locally approved workflow. Do not use a generated responder or generated fixture command with a real installation.
 
 The generated installed `candidate-open` path requires a strict full-title plan with an additional non-null `catalogSelectionSha256`. It pins the fixed `invocation/catalog-selection.json` alongside the approved plan, proof and invocation, and requires that file in the fresh invocation inventory. The ordinary installed Manager's retained installation record supplies one numeric loopback catalog port; the candidate workspace must have a distinct port. No plan/UI/HTTP input supplies a URL, host, proxy or redirect. Recovery and legacy standalone full-title qualification remain separate: an unbound historical plan cannot use the installed entry, and a catalog-bound plan cannot run in the unbound standalone mode.
 
