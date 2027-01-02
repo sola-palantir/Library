@@ -27,6 +27,7 @@ jobs:
     outputs:
       version: ${{ steps.policy.outputs.version }}
       baseline_version: ${{ steps.policy.outputs.baseline_version }}
+      candidate_manifest_sha256: ${{ steps.candidate.outputs.manifest_sha256 }}
     steps:
       # Both operator and disposable qualification packages must identify
       # the same exact tracked head (not a synthetic pull-request merge ref).
@@ -103,6 +104,7 @@ jobs:
           # Only remove the redundant expansion built within this disposable runner.
           if [[ -z "$BASELINE_TAG" ]]; then rm -rf -- "$RUNNER_TEMP/baseline/library-$BASELINE_VERSION"; fi
       - name: Build candidate once
+        id: candidate
         env:
           VERSION: ${{ steps.policy.outputs.version }}
         run: |
@@ -111,6 +113,9 @@ jobs:
           python3 scripts/package-release.py --version "$VERSION" --output "$RUNNER_TEMP/candidate/library-$VERSION"
           python3 scripts/qualify-release-archive.py "$RUNNER_TEMP/candidate/library-$VERSION.zip" "$RUNNER_TEMP/verified-candidate"
           python3 scripts/portable_image.py "$RUNNER_TEMP/verified-candidate"
+          manifest_sha="$(cut -d' ' -f1 "$RUNNER_TEMP/candidate/library-$VERSION.manifest.sha256")"
+          [[ "$manifest_sha" =~ ^[a-f0-9]{64}$ ]]
+          echo "manifest_sha256=$manifest_sha" >> "$GITHUB_OUTPUT"
           rm -rf -- "$RUNNER_TEMP/candidate/library-$VERSION"
       - name: Qualify installation, migration, and recovery with exact bundle images
         env:
@@ -183,6 +188,47 @@ jobs:
             pwsh -NoProfile -File scripts/qualify-release-components.ps1 -Bundle $expanded -ManifestSha256 $manifestHash
             if ($LASTEXITCODE -ne 0) { throw 'Component qualification failed' }
           }
+
+  installed-ordinary-disposable:
+    # The native qualification references the exact product Manager methods,
+    # so compile it with the SAME preview release version and exact candidate
+    # manifest digest, not the default project assembly version or another run.
+    # This artifact is test-only, never attached to a public release.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: package-and-qualify
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - name: Package paired disposable installed qualification
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERSION: ${{ needs.package-and-qualify.outputs.version }}
+          MANIFEST_SHA: ${{ needs.package-and-qualify.outputs.candidate_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 tests/Library.ManagedCandidateQualification/package.py \
+            --expected-commit "$EXPECTED_COMMIT" --release-version "$VERSION" \
+            --release-manifest-sha256 "$MANIFEST_SHA" \
+            --output "$RUNNER_TEMP/ordinary-installed-managed-qualification"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ordinary-installed-managed-qualification-win-x64
+          path: |
+            ${{ runner.temp }}/ordinary-installed-managed-qualification/*.zip
+            ${{ runner.temp }}/ordinary-installed-managed-qualification/*.sha256
+          if-no-files-found: error
+          retention-days: 7
 
   draft-prerelease:
     # Manual main-only dispatch: never a pull request, push, or automatic publish.

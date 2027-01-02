@@ -188,8 +188,14 @@ projection tests, not native positive qualification.
 
 ### Ordinary installed read-only access and candidate workflow (generated only)
 
-Run `qualify-installed-review-access.ps1` with an independently approved
-qualification package manifest/commit/tree, pinned Gyan tool archive, exact
+Run `qualify-installed-review-access.ps1` only with the
+`ordinary-installed-managed-qualification-win-x64` artifact from the
+**same successful preview bundle workflow run** as the installed candidate.
+Its exact compiled product version and release manifest SHA are bound into
+the disposable harness and manifest. The standalone managed artifact uses
+the default project version and is not eligible for this installed runner.
+Provide an independently approved qualification package manifest/commit/tree,
+pinned Gyan tool archive, exact
 disposable generated Ready installation and release manifest SHA, a fresh
 named evidence root, and explicit `-Profile CPU` or `-Profile GPU`.
 The generated installation must have an empty ordinary catalog and no

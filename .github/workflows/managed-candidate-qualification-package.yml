@@ -30,7 +30,7 @@ jobs:
         run: |
           $tokens = $null
           $parseErrors = $null
-          foreach($script in @('qualify-managed-app.ps1','qualify-catalog-proof.ps1')) {
+          foreach($script in @('qualify-managed-app.ps1','qualify-catalog-proof.ps1','qualify-installed-review-access.ps1')) {
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "tests/Library.ManagedCandidateQualification/$script"), [ref]$tokens, [ref]$parseErrors)
             if ($parseErrors.Count -ne 0) { throw "Managed qualification script syntax refused: $script" }
           }

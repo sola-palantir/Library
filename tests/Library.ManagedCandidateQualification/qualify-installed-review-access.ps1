@@ -1,6 +1,6 @@
 # Hosted Windows/Docker Desktop: actual generated-only installed read-only
 # access, fixed admin provisioning, DPAPI worker, native scan, revocation.
-# No user source, encoding, production, or automatic renewal.
+# No user source or user encoding, production, or automatic renewal.
 [CmdletBinding()] param(
  [Parameter(Mandatory)][string]$Package,
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit,
@@ -27,6 +27,8 @@ Require ((Split-Path $EvidenceRoot -Leaf) -cmatch '^library-installed-review-acc
 Require (!$Package.Equals($EvidenceRoot,[StringComparison]::OrdinalIgnoreCase) -and !$Package.StartsWith($EvidenceRoot+'\',[StringComparison]::OrdinalIgnoreCase) -and !$EvidenceRoot.StartsWith($Package+'\',[StringComparison]::OrdinalIgnoreCase)) 'Separate exact package and proof roots required'
 $manifest=Get-Content -LiteralPath (Join-Path $Package 'manifest.json') -Raw|ConvertFrom-Json
 Require ($manifest.source_commit -ceq $ExpectedCommit -and $manifest.git_tree -ceq $ExpectedTree) 'Exact qualification package source differs'
+Require ($manifest.installed_release_version -cmatch '^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$' -and
+ $manifest.installed_release_manifest_sha256 -ceq $ApprovedReleaseManifestSha256) 'Exact paired installed preview qualification artifact required'
 $files=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase);[void]$files.Add('manifest.json')
 foreach($entry in $manifest.files){
  $relative=[string]$entry.path

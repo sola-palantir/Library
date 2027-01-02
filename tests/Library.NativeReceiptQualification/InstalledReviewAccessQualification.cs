@@ -83,6 +83,9 @@ internal static partial class NativeReceiptQualification
         string home=Absolute(args[1]),approvedManifest=args[2],tools=Absolute(args[3]),scratch=Absolute(args[4]);
         string candidateProfile=args[5]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu;
         Require(home==args[1]&&tools==args[3]&&scratch==args[4]&&ReviewNamed(scratch,"library-installed-review-access-ci-"),"Exact named generated scratch required.");
+        Require(QualificationProvenance.InstalledReleaseVersion==ReleaseInfo.Version&&
+            QualificationProvenance.InstalledReleaseManifestSha256==approvedManifest&&approvedManifest.Length==64,
+            "Exact paired installed release version and manifest qualification package required.");
         string deployment=Path.GetDirectoryName(home)!,rehearsal=Path.GetDirectoryName(deployment)!;
         Require(Path.GetFileName(home)=="installation"&&Path.GetFileName(deployment)=="deployment"&&
             (ReviewNamed(rehearsal,"library-installed-recovery-rehearsal-")||ReviewNamed(rehearsal,"library-installed-candidate-rehearsal-"))&&
@@ -110,6 +113,7 @@ internal static partial class NativeReceiptQualification
             string releaseRoot=Path.Combine(home,release.Directory.Replace('/','\\'));
             var manifest=Bundle.Read(releaseRoot,approvedManifest);
             Require(manifest.SourceCommit==QualificationProvenance.Commit&&manifest.SourceTree==QualificationProvenance.Tree&&
+                manifest.Version==QualificationProvenance.InstalledReleaseVersion&&manifest.Version==ReleaseInfo.Version&&
                 manifest.RecoveryWorkspace==Bundle.RecoveryWorkspaceCapability,"Current installed exact qualification package differs.");
             manager=Path.Combine(releaseRoot,"recovery-workspace","manager","Library.Manager.exe");
             companion=Path.Combine(releaseRoot,"recovery-workspace","companion","Library.Companion.exe");
