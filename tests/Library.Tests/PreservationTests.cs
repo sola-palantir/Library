@@ -99,6 +99,20 @@ public sealed class PreservationTests : IDisposable
         var snapshot = Path.Combine(home, "export.db");
         using (var src = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + source)) using (var dst = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + snapshot)) { src.Open(); dst.Open(); src.BackupDatabase(dst); }
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        // Schema-seven public restore cannot silently use an unverified
+        // executable or bypass mandatory retained-image validation.
+        var unverified=Path.Combine(home,"schema-seven-no-verifier");
+        Assert.NotEqual(0,await Restore(snapshot,unverified));Assert.False(Directory.Exists(unverified));
+        // The general Python legacy restore/fault-injection lifecycle is
+        // qualified against an explicit invented schema-six fixture. No
+        // actual promotion evidence is removed or downgraded.
+        using(var legacy=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+snapshot))
+        {
+            legacy.Open();using var command=legacy.CreateCommand();
+            command.CommandText="DROP TABLE CatalogPromotionNativeAdmissions; DROP TABLE CatalogPromotions; DROP TRIGGER CatalogPromotionAuditNoUpdate; DROP TRIGGER CatalogPromotionAuditNoDelete; PRAGMA user_version=6;";
+            command.ExecuteNonQuery();
+        }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         var before = SHA256.HashData(await File.ReadAllBytesAsync(snapshot));
         var failedTarget = Path.Combine(home, "interrupted-restore");
         Assert.Equal(0, await RestoreInjectedFailure(snapshot, failedTarget));

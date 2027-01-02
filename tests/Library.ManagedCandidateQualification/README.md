@@ -268,3 +268,118 @@ state. A stale/expired old authority is a qualification failure, not a
 passing refusal. A failing or interrupted run is retained, never retried
 or repaired automatically. Actual generated installed Windows execution is
 separately required; building this package and Linux tests do not imply it.
+#### Optional actual ordinary installed promotion (explicit generated disposition)
+
+On a **new empty disposable generated installation of this exact release**,
+add `-Promote` to the same `qualify-installed-review-access.ps1` CPU or GPU
+command. Do not reuse an earlier revoked profile or restored catalog. The
+existing qualification performs the real native candidate, verifies the signed
+staging-only receipt and stops its isolated Manager cleanly. With the same
+current ordinary native review grant still connected, it then invokes the
+actual local installed promotion wizard implementation through its test-only
+consent seam. All destination/source/scratch folders are generated locally;
+there is no user media path. It exports the exact staging review from the
+actual terminal job/witness and actually runs the pinned read-only installed
+API through the wizard's contained stdout path. The five local consent
+boundaries are checked, including the exact destination/public plan and
+separate import. The ordinary browser approval is an actual HTTP request to
+the installed catalog (no fake response, direct DB mutation, or GUI modal
+claim). Wrong digest and duplicate approvals refuse. Native publication is
+not reported as registered before the separate signed receipt import.
+
+After actual import, the normal ordinary API must show exactly one new
+distinct library asset/copy with the independently read back identity/hash.
+The actual catalog export is inspected in memory for exact immutable derived
+lineage, completed audit and released processing lease. Source, staging,
+historical worker journal, controller DB and witness remain byte-identical;
+there is no archive eligibility. Only then does the original disconnect,
+reconnect and revoke sequence run. Exact qualification evidence is retained;
+no generated copy is deleted. Without `-Promote`, the original staging-only
+qualification and no-registration assertion remain unchanged. The independent
+stopped-catalog clone runner below remains a separate qualification.
+
+### Generated installed candidate → library-copy qualification
+
+`qualify-catalog-promotion.ps1` consumes a **completed and cleanly stopped**
+generated installed candidate from the separately qualified installed-candidate
+rehearsal. It does not create a new native candidate, start a Manager session,
+renew an old dispatch grant, create a catalog scan, or use a normal installation.
+Keep the original generated responder/scan fixture directory, exact plan,
+source, native journals, staged candidate, controller database/witness, and
+installed release artifacts intact. Stop the generated responder process
+before taking the catalog digest.
+
+Independently record these immutable evidence values from the successful
+rehearsal:
+
+- The full-title workspace parent and exact managed plan SHA-256.
+- The queue instance ID from `admin-witness/witness.json`, independently
+  checked by the read-only terminal evidence exporter against the settled
+  controller database and external witness.
+- The accepted terminal receipt SHA-256 recorded by the installed result.
+- The settled `catalog-currency-fixture/catalog.sqlite` SHA-256 from the
+  generated source parent, **after** the responder cleanly stops; no
+  `-wal`, `-shm`, rollback journal or other entries may remain.
+- The exact approved installed-candidate-result JSON and its SHA-256, plus
+  the exact sibling candidate-manager-exit JSON SHA-256 (terminal true and
+  exit code 0).
+
+Use the verified promotion qualification package's script with
+`-CompletedWorkspace`, `-ApprovedPlanSha256`, `-ExpectedQueueInstance`,
+`-ExpectedReceiptSha256`, `-ExpectedFixtureCatalogSha256`,
+`-InstalledCandidateResult`, `-ApprovedInstalledResultSha256`,
+`-ApprovedManagerExitSha256`, and the ordinary exact package commit/tree
+and fresh named `-EvidenceRoot` arguments. The runner refuses wrong evidence
+before any scratch state and never accepts arbitrary source or catalog paths.
+
+The harness independently exports the exact previously accepted native
+receipt, revalidates the original generated plan/proof/authority and clean
+stop evidence, then copies the settled prior generated catalog byte-for-byte
+into a new scratch catalog. Only this clone is upgraded and opened by SQLite.
+The same original row, title revision, scan, native file observation and exported
+selection must match; only the explicit read-only source grant is renewed.
+After exact catalog approval, the trusted native publisher independently
+copies the already validated staged bytes to a separate library root with
+no overwrite and returns its actual signed publication. The real HTTP service
+atomically imports that verified copy and immutable lineage into the clone.
+The original generated catalog, source, stage, historic worker journals and
+controller witness remain byte-identical. A repeat exact publication is
+idempotent; an altered receipt, duplicate approval, or occupied target refuses.
+No archive, source replacement, live catalog import, user media, or production
+activation is authorized by this test. A successful clone is qualification
+evidence only, not an installation deployment.
+
+
+#### Explicit generated no-start promotion cancellation
+
+On a fresh **invented-only** installed rehearsal using the exact paired release and
+qualification artifacts, use `-CancelPromotion` with
+`qualify-installed-review-access.ps1`. It is mutually exclusive with `-Promote`
+and `-Renew`. The actual installed review and candidate workflow runs first.
+The local promotion wizard provisions a reviewed plan; an exact real HTTP
+browser approval reserves the generated source. The local publication
+confirmation is then explicitly declined, and the ephemeral publisher is
+discarded before a separate actual cancellation wizard is invoked. It verifies
+the unchanged source/staging bytes and absent destination, partial, journal
+and publication receipt, then releases exactly the reserved source through
+the trusted no-start admission. It retains the immutable cancellation receipt
+and checks the real catalog audit and maintenance preflight. A second wizard
+attempt, repeat approval and new native start refuse; exact historical
+cancellation readback is identical and makes no mutation. No derived copy is
+registered. The original and staged candidate remain byte-identical. A passed
+Linux build alone is not evidence this Windows/Docker sequence executed.
+
+
+Both explicit generated promotion dispositions now require actual managed
+`Backup` after the exact terminal state and an actual `Restore` into a brand-new
+generated sibling installation. The exact retained-image immutable
+schema-seven verifier checks the frozen/restored database; the new installation
+must remain `RestoredPendingReview` and its container must never be created or
+started. This tests the real Docker snapshot/restore boundary for completed and
+cancelled histories, not a mock or activation of a restored catalog. The
+promotion-success disposition also submits the real signed publication to
+ordinary HTTP before separately authorizing the Manager import: HTTP must
+refuse without mutation, then the actual private administrative registration
+must produce one exact readback audit. The standalone Python export-restore
+CLI's exact retained-image verification also requires actual Docker
+qualification when separately used.

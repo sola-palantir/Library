@@ -222,9 +222,16 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
             "exact singly-linked regular file required");
         return Identity(info);
     }
-    FileStream Open(string name,bool inParent,bool create)
+    static void HistoryFileName(string name)
     {
-        if(inParent)ParentFileName(name);else StateFileName(name);
+        ValidateComponent(name);
+        Require(name==ManagedCandidateAppPlanContract.PlanName||CatalogStagingReviewContract.IsCanonicalFileName(name),
+            "unexpected staging history review file name");
+    }
+    FileStream Open(string name,bool inParent,bool create,bool history=false)
+    {
+        if(history){Require(inParent&&!create,"history files are read only");HistoryFileName(name);}
+        else if(inParent)ParentFileName(name);else StateFileName(name);
         var owner=inParent?parent:State();
         AssertDirectories();
         string path=Child(owner.Path,name);
@@ -237,7 +244,7 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
             Require(identity.Volume==owner.Identity.Volume,"file crossed physical volume");
             stream=new FileStream(handle,create?FileAccess.ReadWrite:FileAccess.Read);
             files.Add(stream,new(inParent,name,path,identity));
-            Assert(stream,name,inParent);
+            Assert(stream,name,inParent,history);
             return stream;
         }
         catch
@@ -273,10 +280,14 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
         catch{handle.Dispose();throw;}
     }
 
-    FileIdentity Assert(FileStream file,string name,bool inParent)
+    // Separate read-only entry point, deliberately cannot create/reopen
+    // arbitrary names or expand the existing recovery controller policy.
+    internal FileStream OpenHistoryParentRead(string name)=>Open(name,true,false,history:true);
+    FileIdentity Assert(FileStream file,string name,bool inParent,bool history=false)
     {
         AssertDirectories();
-        if(inParent)ParentFileName(name);else StateFileName(name);
+        if(history){Require(inParent,"history files are direct children");HistoryFileName(name);}
+        else if(inParent)ParentFileName(name);else StateFileName(name);
         Require(file is not null&&file.CanRead&&file.CanSeek,"exact scope-owned native file handle required");
         if(!files.TryGetValue(file,out var held)||held.Parent!=inParent||held.Name!=name)
             throw new IOException("Recovery controller namespace refused: exact scope-owned file handle required.");
@@ -286,6 +297,7 @@ internal sealed class WindowsRecoveryControllerScope : IDisposable
     }
     public FileIdentity AssertFile(string name,FileStream file)=>Assert(file,name,false);
     public FileIdentity AssertParentFile(string name,FileStream file)=>Assert(file,name,true);
+    internal FileIdentity AssertHistoryParentFile(string name,FileStream file)=>Assert(file,name,true,history:true);
     public void Dispose()
     {
         if(disposed)return;disposed=true;

@@ -95,10 +95,13 @@ public sealed class Catalog(DbContextOptions<Catalog> options) : DbContext(optio
     public DbSet<IntegrationDocument> Integrations => Set<IntegrationDocument>();
     public DbSet<DerivedAssetRecord> DerivedAssets => Set<DerivedAssetRecord>();
     public DbSet<ProcessingLease> ProcessingLeases => Set<ProcessingLease>();
+    internal DbSet<CatalogPromotionRecord> CatalogPromotions => Set<CatalogPromotionRecord>();
+    internal DbSet<CatalogPromotionNativeAdmissionRecord> CatalogPromotionNativeAdmissions => Set<CatalogPromotionNativeAdmissionRecord>();
     protected override void OnModelCreating(ModelBuilder b)
     {
         BackupDomain.Configure(b);
         DerivedCatalog.Configure(b);
+        CatalogPromotionLedger.Configure(b);
         b.Entity<PhysicalCopy>().HasIndex(x => new { x.RootId, x.RelativePath }).IsUnique();
         b.Entity<Edition>().HasOne<Title>().WithMany().HasForeignKey(x => x.TitleId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Asset>().HasOne<Edition>().WithMany().HasForeignKey(x => x.EditionId).OnDelete(DeleteBehavior.Restrict);
@@ -132,6 +135,7 @@ public sealed class LibraryOptions
     public bool CandidateRecoveryScope { get; set; }
     public string? CandidateManagedPlanPath { get; set; }
     public string? CandidateManagedPlanSha256 { get; set; }
+    public CatalogPromotionProvisioning? CatalogPromotion { get; set; }
     public bool EnableSampleRemux { get; set; }
     public bool EnableSampleEncode { get; set; }
     public bool EnableSampleHandoff { get; set; }

@@ -25,7 +25,7 @@ internal sealed class OrdinaryCatalogAuthorityService
         :this(options,review,options.DataPath,Environment.MachineName,OperatingSystem.IsLinux()&&NativeContainer(Environment.MachineName)&&
             OrdinaryInstalledEnvironment.IsExactCurrent()&&ExactOrdinaryOptions(options)){}
     internal static bool ExactOrdinaryOptions(LibraryOptions options)=>options.DataPath=="/data"&&options.ExecutionBackend==ExecutionMode.Windows&&
-        options.ReviewSession is null&&options.ReadOnlyConnection is null&&options.WorkerQualification is null&&
+        options.ReviewSession is null&&options.ReadOnlyConnection is null&&options.WorkerQualification is null&&options.CatalogPromotion is null&&
         options.Roots is {Count:0}&&!options.CandidateQueueFixture&&!options.CandidateFullTitleScope&&!options.CandidateRecoveryScope&&
         options.CandidateManagedPlanPath is null&&options.CandidateManagedPlanSha256 is null&&
         !options.EnableSampleEncode&&!options.EnableSampleRemux&&!options.EnableSampleHandoff&&options.SampleHandoffGrant is null&&

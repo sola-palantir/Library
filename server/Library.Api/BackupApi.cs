@@ -115,6 +115,7 @@ public static class BackupApi
         {
             var row = await (from c in db.Copies join a in db.Assets on c.AssetId equals a.Id join e in db.Editions on a.EditionId equals e.Id join t in db.Titles on e.TitleId equals t.Id where c.Id == id select new { c, e, t }).SingleAsync(ct);
             var copy = row.c;
+            await CatalogPromotionLedger.RefuseArchiveOrCopy(db,copy.AssetId,ct);
             if (copy.Role != "library" || copy.State != "verified" || copy.Sha256 == null || copy.FileIdentity == null) throw new ArgumentException("Choose verified library copies; audit changed or unverified files first.");
             if (storage.Observe(copy.RootId, copy.RelativePath) != new FileObservation(copy.Bytes, copy.ModifiedTicks, copy.FileIdentity)) throw new IOException("Library copy changed. Run an audit before planning.");
             if (selection.Season != null && (row.t.Kind != "tv" || row.e.Season != selection.Season.Season || row.t.Name != selection.Season.Title)) throw new ArgumentException("Season selection must belong to the declared show and season.");
@@ -141,6 +142,7 @@ public static class BackupApi
         foreach (var file in request.Bundles.SelectMany(x => x.Files))
         {
             var copy = await db.Copies.SingleAsync(x => x.Id == file.CopyId);
+            await CatalogPromotionLedger.RefuseArchiveOrCopy(db,copy.AssetId);
             if (copy.Role != "library" || file.SourceRootId != copy.RootId || file.SourcePath != file.Path) throw new IOException("Backup source binding changed.");
             var observation = storage.Observe(copy.RootId, file.SourcePath);
             if (observation.Bytes != file.Bytes || observation.Identity != file.FileIdentity || (!file.Sidecar && (copy.Sha256 != file.Sha256 || copy.State != "verified"))) throw new IOException("Backup preview is stale. Create a fresh preview.");

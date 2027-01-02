@@ -165,7 +165,7 @@ def main():
     files = [{'path': p.relative_to(output).as_posix(), 'bytes': p.stat().st_size, 'sha256': sha(p)}
              for p in sorted(output.rglob('*')) if p.is_file()]
     manifest = dict(format=1, version=args.version, sourceCommit=commit, sourceTree=tree,
-                    recoveryWorkspace="installed-staging-recovery-v1", protocol=1, deploymentProtocol=1, catalogSchema=6,
+                    recoveryWorkspace="installed-staging-recovery-v1", protocol=1, deploymentProtocol=1, catalogSchema=7,
                     mode='catalog-only', windowsRuntimeVersion='10.0.13', imageId=image_id, imageFile='api-image.tar', signed=False, files=files)
     (output / 'release.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     manifest_hash = sha(output / 'release.json')

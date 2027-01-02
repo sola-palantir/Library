@@ -1140,6 +1140,7 @@ test("installed staging review export rechecks exact accepted historical identif
   complete = true;
   await page.getByRole("button", { name: "Refresh candidate queue" }).click();
   await expect(exportBox).toContainText("demonstration only");
+  await expect(exportBox).not.toContainText("promotion-wizard");
   const download = exportBox.getByRole("button", {
     name: "Download staging review JSON",
   });
@@ -1173,6 +1174,13 @@ test("installed staging review export rechecks exact accepted historical identif
   await navigate(page);
   await expect(exportBox).toContainText("independent promotion review");
   await expect(exportBox).not.toContainText("demonstration only");
+  await expect(exportBox).toContainText("promotion-wizard");
+  await expect(
+    exportBox.getByRole("link", { name: "local promotion workflow" }),
+  ).toHaveAttribute(
+    "href",
+    "https://github.com/sola-palantir/Library/blob/main/docs/installed-promotion-wizard.md",
+  );
   expect(
     calls.every(
       (c) =>

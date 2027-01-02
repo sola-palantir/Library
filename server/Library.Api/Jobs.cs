@@ -138,6 +138,7 @@ public sealed class JobRunner(IDbContextFactory<Catalog> factory, Storage storag
         var plan = Decode<CopyPlan>(job.Payload);
         var progress = new JobProgress(factory, job);
         var source = await db.Copies.SingleAsync(x => x.Id == plan.SourceCopyId, stop);
+        await CatalogPromotionLedger.RefuseArchiveOrCopy(db,source.AssetId,stop);
         if (await db.DerivedAssets.AnyAsync(x => x.OutputAssetId == source.AssetId && (x.Kind == "stream-copy-sample" || x.Kind == "video-encode-sample"), stop)) throw new ArgumentException("Samples cannot be promoted to library or archive copies.");
         if (storage.Root(plan.TargetRootId).Role != "library") throw new ArgumentException("Copies must target a library root.");
         var registered = await db.Copies.SingleOrDefaultAsync(x => x.RootId == plan.TargetRootId && x.RelativePath.ToUpper() == plan.TargetPath.ToUpper(), stop);

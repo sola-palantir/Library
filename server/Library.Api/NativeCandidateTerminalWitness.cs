@@ -157,7 +157,7 @@ public sealed partial class NativeCandidateQueueStore
     // connections/processes, including the interval AFTER database COMMIT.
     // FileMode.Open cannot recreate a removed lock. The exact instance bytes
     // ensure that a different lock file cannot be adopted inadvertently.
-    private IDisposable? LockTerminalWitness(bool allowUninitialized=false)
+    private IDisposable? LockTerminalWitness(bool allowUninitialized=false,bool readOnly=false)
     {
         if(witnessPath is null)return null;
         if(!terminalOperation.Wait(TimeSpan.FromSeconds(10)))
@@ -168,7 +168,7 @@ public sealed partial class NativeCandidateQueueStore
             _=CheckWitnessPath(path,witnessPath);
             RegularWitnessEntry(witnessPath+".lock",true);
             if(!allowUninitialized)RegularWitnessEntry(witnessPath,true);
-            guard=new FileStream(witnessPath+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            guard=new FileStream(witnessPath+".lock",FileMode.Open,readOnly?FileAccess.Read:FileAccess.ReadWrite,FileShare.None);
             Require(guard.Length==32,"invalid terminal witness lock identity");
             var bytes=new byte[32];guard.ReadExactly(bytes);
             Require(Encoding.ASCII.GetString(bytes)==InstanceId,"terminal witness lock instance changed");

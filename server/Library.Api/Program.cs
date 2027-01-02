@@ -4,6 +4,14 @@ using Library.Api;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if(args.FirstOrDefault()==CatalogStagingHistoryExport.Option)
+{
+    Console.OutputEncoding=new System.Text.UTF8Encoding(false);
+    Environment.ExitCode=CatalogStagingHistoryExport.Command(args,Console.Out,Console.Error);return;
+}
+if(args.FirstOrDefault()=="--admin-candidate-promotion-complete") { Environment.ExitCode=await CatalogPromotionCompletionAdmin.Command(args); return; }
+if(args.FirstOrDefault()=="--admin-candidate-promotion-admission") { Environment.ExitCode=await CatalogPromotionNativeAdmission.Command(args); return; }
+if(args.FirstOrDefault()=="--admin-candidate-promotion") { Environment.ExitCode=await OrdinaryCatalogPromotionAdmin.Command(args); return; }
 if (args.SequenceEqual(new[]{"--version"}))
 {
     Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return;
@@ -67,6 +75,7 @@ builder.Services.AddSingleton<MediaInspectionService>();
 builder.Services.AddSingleton<ReadOnlyReview>();
 builder.Services.AddSingleton<OrdinaryCatalogAuthorityService>();
 builder.Services.AddSingleton<ReadOnlyConnection>();
+builder.Services.AddSingleton<CatalogPromotionService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ReadOnlyReview>());
 builder.Services.AddSingleton<SampleRemuxService>();
 builder.Services.AddDbContextFactory<Catalog>(b => b.UseSqlite($"Data Source={databasePath};Default Timeout=30"));
@@ -78,6 +87,9 @@ builder.Services.AddSingleton<MetadataProviders>();
 if (ExecutionMode.IsLocal(options)) builder.Services.AddHostedService<JobRunner>();
 builder.Services.AddSingleton<PreservationService>();
 if (ExecutionMode.IsLocal(options)) builder.Services.AddHostedService<PreservationScheduler>();
+var mutations = new SemaphoreSlim(1);
+if(OrdinaryCatalogPromotion.ExactOrdinaryScope(options,Environment.MachineName,OperatingSystem.IsLinux(),Library.Execution.OrdinaryInstalledEnvironment.IsExactCurrent()))
+    builder.Services.AddHostedService(sp=>new CatalogPromotionCompletionAdmin(sp.GetRequiredService<OrdinaryCatalogAuthorityService>(),sp.GetRequiredService<CatalogPromotionService>(),mutations));
 var app = builder.Build();
 if(candidateQueue is not null)app.Lifetime.ApplicationStopping.Register(candidateQueue.Stop);
 var storage = app.Services.GetRequiredService<Storage>(); storage.ValidateConfiguration();
@@ -87,7 +99,6 @@ using (var scope = app.Services.CreateScope())
     CatalogSchema.Initialize(db); db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;"); db.Database.ExecuteSqlRaw("PRAGMA synchronous=FULL;");
     if (!db.Settings.Any()) { db.Settings.Add(new Setting()); db.SaveChanges(); }
 }
-var mutations = new SemaphoreSlim(1);
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -122,6 +133,7 @@ app.MapDeployment();
 app.MapGet("/api/updates", (string? channel, UpdateDiscovery discovery) => discovery.Check(channel ?? "preview"));
 app.MapReadOnlyReview();
 app.MapOrdinaryCatalogAuthority();
+app.MapCatalogCandidatePromotion();
 app.MapCandidateQueueFixture(candidateQueue);
 app.MapGet("/api/execution", (ReadOnlyReview review) => new { backend = options.ExecutionBackend, workspaceMode = "catalog", candidateQueueEnabled = candidateQueue is not null, workerConnected = review.Connected, localExecution = ExecutionMode.IsLocal(options), mediaTransfer = ExecutionMode.IsLocal(options) && options.EnableSampleHandoff, message = ExecutionMode.IsLocal(options) ? "Local Linux executor; requires qualified Linux storage." : review.Connected ? "Temporary read-only sample worker connected. Encoding and file-changing jobs remain disabled." : "Windows worker connection is not configured. Catalog and imported reviews remain available; media jobs are paused." });
 app.MapGet("/api/settings", async (Catalog db) => new { preferences = await db.Settings.SingleAsync(), roots = storage.Roots.Select(r => new { r.Id, r.Label, r.ContainerPath, r.WindowsPath, r.Role, online = ExecutionMode.IsLocal(options) && Directory.Exists(r.ContainerPath) }) });
@@ -184,6 +196,7 @@ app.MapPost("/api/copy/preview", async (CopyRequest request, Catalog db, IQBitCo
 {
     if (storage.Root(request.TargetRootId).Role != "library") throw new ArgumentException("Choose a library destination.");
     var copy = await db.Copies.SingleAsync(x => x.Id == request.SourceCopyId);
+    await CatalogPromotionLedger.RefuseArchiveOrCopy(db,copy.AssetId,ct);
     if (await db.DerivedAssets.AnyAsync(x => x.OutputAssetId == copy.AssetId && (x.Kind == "stream-copy-sample" || x.Kind == "video-encode-sample"), ct)) throw new ArgumentException("Samples cannot be promoted to library or archive copies.");
     if (copy.Role is not ("source" or "library")) throw new ArgumentException("An online source or library copy is required.");
     var asset = await db.Assets.SingleAsync(x => x.Id == copy.AssetId);
@@ -262,6 +275,7 @@ app.MapPost("/api/discs/preview", async (DiscRequest request, Catalog db) =>
     foreach (var id in request.CopyIds.Distinct())
     {
         var copy = await db.Copies.SingleAsync(x => x.Id == id);
+        await CatalogPromotionLedger.RefuseArchiveOrCopy(db,copy.AssetId);
         if (copy.Role != "library" || copy.Sha256 == null || copy.State == "offline") throw new ArgumentException("Disc plans require verified library copies.");
         if (storage.Observe(copy.RootId, copy.RelativePath) != new FileObservation(copy.Bytes, copy.ModifiedTicks, copy.FileIdentity ?? "")) throw new IOException("Library file changed; verify a fresh copy first.");
         entries.Add(new(copy.AssetId, copy.Id, copy.RelativePath, copy.Bytes, copy.Sha256));
@@ -281,6 +295,7 @@ app.MapPost("/api/discs/{id}/commit", async (string id, Catalog db) =>
     foreach (var entry in plan.Bins.SelectMany(x => x))
     {
         var copy = await db.Copies.SingleAsync(x => x.Id == entry.CopyId);
+        await CatalogPromotionLedger.RefuseArchiveOrCopy(db,copy.AssetId);
         if (copy.Sha256 != entry.Sha256 || storage.Observe(copy.RootId, copy.RelativePath) != new FileObservation(copy.Bytes, copy.ModifiedTicks, copy.FileIdentity ?? "")) throw new IOException("Disc preview is stale; create a new preview.");
     }
     var number = await db.Discs.CountAsync();

@@ -19,13 +19,15 @@ internal sealed class RecoveryContainedProcess : IDisposable
     readonly SafeFileHandle job,process;
     public int ProcessId {get;}
     readonly FileStream input;
+    readonly FileStream? historyOutput;
+    bool historyReadStarted;
     bool disposed;
     static IOException Failed(string operation)=>new("Recovery workspace process refused: "+operation+".");
     static void Require(bool ok,string message){if(!ok)throw Failed(message);}
     static void RequireNative(bool ok,string operation)
     {if(!ok)throw new RecoveryLaunchNativeException(operation,Marshal.GetLastPInvokeError());}
-    RecoveryContainedProcess(SafeFileHandle job,SafeFileHandle process,FileStream input,int processId)
-        =>(this.job,this.process,this.input,ProcessId)=(job,process,input,processId);
+    RecoveryContainedProcess(SafeFileHandle job,SafeFileHandle process,FileStream input,int processId,FileStream? historyOutput)
+        =>(this.job,this.process,this.input,ProcessId,this.historyOutput)=(job,process,input,processId,historyOutput);
 
     internal static string Quote(string value)
     {
@@ -44,14 +46,16 @@ internal sealed class RecoveryContainedProcess : IDisposable
     internal static RecoveryContainedProcess Start(string executable,string workingDirectory,
         string[] arguments,IReadOnlyDictionary<string,string> environment,
         string? expectedNativeImage=null,Action? assertLaunchAlias=null,
-        CandidateSupervisorStartup? candidateStartup=null,SafeFileHandle? maintenanceLease=null)
+        CandidateSupervisorStartup? candidateStartup=null,SafeFileHandle? maintenanceLease=null,bool captureStagingHistory=false)
     {
         Require((expectedNativeImage is null)==(assertLaunchAlias is null),"paired image and alias validation required");
         Require((candidateStartup is null)==(maintenanceLease is null),"paired startup frame and inherited lease required");
+        Require(!captureStagingHistory||candidateStartup is null&&expectedNativeImage is not null&&Path.GetFileName(executable)=="Library.Api.exe"&&
+            arguments.Length==4&&arguments[0]=="--export-catalog-promotion-history","capture only exact pinned read-only staging history command");
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Windows x64 recovery containment required.");
         var job=CreateJobObjectW(IntPtr.Zero,null);
         if(job.IsInvalid){int native=Marshal.GetLastPInvokeError();job.Dispose();throw new RecoveryLaunchNativeException("create-private-job",native);}
-        SafeFileHandle? process=null,thread=null,reader=null,writer=null,nul=null,childLease=null;
+        SafeFileHandle? process=null,thread=null,reader=null,writer=null,nul=null,childLease=null,outputReader=null,outputWriter=null;
         IntPtr attributes=IntPtr.Zero,handles=IntPtr.Zero,jobs=IntPtr.Zero,env=IntPtr.Zero;
         bool attributesInitialized=false,assigned=false;
         try
@@ -65,12 +69,17 @@ internal sealed class RecoveryContainedProcess : IDisposable
             // tools. API readiness is separately checked by the foreground Manager.
             nul=CreateFileW("NUL",0x40000000,3,ref security,3,0,IntPtr.Zero);
             RequireNative(!nul.IsInvalid,"open-output-sink");
+            if(captureStagingHistory)
+            {
+                RequireNative(CreatePipe(out outputReader,out outputWriter,ref security,65536),"create-private-history-output");
+                RequireNative(SetHandleInformation(outputReader,1,0),"protect-private-history-reader");
+            }
             nuint bytes=0;_=InitializeProcThreadAttributeList(IntPtr.Zero,2,0,ref bytes);
             Require(bytes>0&&bytes<=65536,"explicit inherited handle list size");
             attributes=Marshal.AllocHGlobal(checked((int)bytes));
             RequireNative(InitializeProcThreadAttributeList(attributes,2,0,ref bytes),"initialize-child-attributes");
             attributesInitialized=true;
-            int handleCount=candidateStartup is null?2:3;
+            int handleCount=2+(candidateStartup is null?0:1)+(captureStagingHistory?1:0);
             byte[]? frame=null;
             if(candidateStartup is not null)
             {
@@ -85,6 +94,7 @@ internal sealed class RecoveryContainedProcess : IDisposable
             Marshal.WriteIntPtr(handles,0,reader.DangerousGetHandle());
             Marshal.WriteIntPtr(handles,IntPtr.Size,nul.DangerousGetHandle());
             if(childLease is not null)Marshal.WriteIntPtr(handles,IntPtr.Size*2,childLease.DangerousGetHandle());
+            if(outputWriter is not null)Marshal.WriteIntPtr(handles,IntPtr.Size*2,outputWriter.DangerousGetHandle());
             RequireNative(UpdateProcThreadAttribute(attributes,0,(UIntPtr)0x00020002,handles,(nuint)(IntPtr.Size*handleCount),IntPtr.Zero,IntPtr.Zero),
                 "set-child-handle-list");
             // Assign at creation, not merely after CreateProcess returns:
@@ -97,7 +107,7 @@ internal sealed class RecoveryContainedProcess : IDisposable
                 "set-child-job-list");
             var startup=new StartupInfoEx{Startup=new StartupInfo{
                 Size=Marshal.SizeOf<StartupInfoEx>(),Flags=0x100,StdInput=reader.DangerousGetHandle(),
-                StdOutput=nul.DangerousGetHandle(),StdError=nul.DangerousGetHandle()},Attributes=attributes};
+                StdOutput=(outputWriter??nul).DangerousGetHandle(),StdError=nul.DangerousGetHandle()},Attributes=attributes};
             var entries=environment.OrderBy(x=>x.Key,StringComparer.OrdinalIgnoreCase).ToArray();
             Require(entries.Length>0&&entries.Select(x=>x.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count()==entries.Length&&
                 entries.All(x=>x.Key.Length>0&&!x.Key.Contains('=')&&!x.Key.Contains('\0')&&!x.Value.Contains('\0')),
@@ -124,10 +134,12 @@ internal sealed class RecoveryContainedProcess : IDisposable
                 Require(length>0&&length<image.Capacity&&image.ToString().Equals(expectedNativeImage,StringComparison.Ordinal),"suspended image differs from held native artifact");
                 assertLaunchAlias!();
             }
-            reader.Dispose();reader=null;nul.Dispose();nul=null;childLease?.Dispose();childLease=null;
+            reader.Dispose();reader=null;nul.Dispose();nul=null;childLease?.Dispose();childLease=null;outputWriter?.Dispose();outputWriter=null;
             var stream=new FileStream(writer,FileAccess.Write,4096,false);writer=null;
+            FileStream? captured=null;
             try
             {
+                if(outputReader is not null){captured=new FileStream(outputReader,FileAccess.Read,4096,false);outputReader=null;}
                 uint suspension=ResumeThread(thread);
                 RequireNative(suspension!=uint.MaxValue,"resume-suspended-child");
                 Require(suspension==1,"suspended child resume");
@@ -138,10 +150,10 @@ internal sealed class RecoveryContainedProcess : IDisposable
                     if(!send.Wait(TimeSpan.FromSeconds(15)))throw Failed("private startup frame deadline");
                     send.GetAwaiter().GetResult();
                 }
-                var result=new RecoveryContainedProcess(job,process,stream,checked((int)child.ProcessId));
+                var result=new RecoveryContainedProcess(job,process,stream,checked((int)child.ProcessId),captured);
                 process=null;return result;
             }
-            catch{job.Dispose();stream.Dispose();throw;}
+            catch{job.Dispose();stream.Dispose();captured?.Dispose();throw;}
         }
         catch
         {
@@ -153,13 +165,24 @@ internal sealed class RecoveryContainedProcess : IDisposable
         }
         finally
         {
-            thread?.Dispose();reader?.Dispose();writer?.Dispose();nul?.Dispose();childLease?.Dispose();
+            thread?.Dispose();reader?.Dispose();writer?.Dispose();nul?.Dispose();childLease?.Dispose();outputReader?.Dispose();outputWriter?.Dispose();
             if(attributesInitialized)DeleteProcThreadAttributeList(attributes);
             if(attributes!=IntPtr.Zero)Marshal.FreeHGlobal(attributes);
             if(handles!=IntPtr.Zero)Marshal.FreeHGlobal(handles);
             if(jobs!=IntPtr.Zero)Marshal.FreeHGlobal(jobs);
             if(env!=IntPtr.Zero)Marshal.FreeHGlobal(env);
         }
+    }
+    internal static byte[] ReadHistoryBounded(Stream stream)
+    {
+        byte[] bytes=new byte[CatalogCandidatePromotionContract.MaximumHistoryBytes+1];int used=0;
+        while(used<bytes.Length){int n=stream.Read(bytes,used,bytes.Length-used);if(n==0)break;used+=n;}
+        Require(used>0&&used<bytes.Length,"bounded private history output");return bytes.AsSpan(0,used).ToArray();
+    }
+    internal Task<byte[]> ReadHistoryOutputAsync()
+    {
+        Require(historyOutput is not null&&!historyReadStarted,"single exact history output read");historyReadStarted=true;
+        return Task.Run(()=>ReadHistoryBounded(historyOutput!));
     }
     public bool Exited
     {
@@ -198,7 +221,7 @@ internal sealed class RecoveryContainedProcess : IDisposable
         if(disposed)return;disposed=true;
         input.Dispose();
         // Close kills any remaining processes in this exact private job.
-        job.Dispose();process.Dispose();
+        job.Dispose();process.Dispose();historyOutput?.Dispose();
     }
 
     [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes

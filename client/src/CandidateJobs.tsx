@@ -818,6 +818,19 @@ function StagingReviewExport({
         settled local terminal ledger must be independently reviewed after this
         workspace closes.
       </p>
+      {!qualificationOnly && (
+        <p>
+          Keep the exact downloaded filename and prior managed candidate plan,
+          then close this workspace. Open the installed Manager locally with
+          <code> promotion-wizard</code> to independently review the history,
+          choose a separate destination, and approve the next step. The browser
+          cannot start publication. See the{" "}
+          <a href="https://github.com/sola-palantir/Library/blob/main/docs/installed-promotion-wizard.md">
+            local promotion workflow
+          </a>
+          .
+        </p>
+      )}
       <Facts items={[["Staging review SHA-256", sha || "Unavailable", true]]} />
       <button disabled={!enabled || !sha} onClick={() => onDownload(json, sha)}>
         Download staging review JSON

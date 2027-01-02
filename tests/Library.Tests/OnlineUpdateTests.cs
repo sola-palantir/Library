@@ -135,7 +135,7 @@ public sealed class OnlineUpdateTests
             files.Add(new(path, content.Length, Digest(content)));
         }
         File.WriteAllText(Path.Combine(root, "release.json"), JsonSerializer.Serialize(new Manifest(1, version, 1, 1,
-            fault == "schema" ? 7 : 6, "catalog-only", "sha256:" + new string('b', 64), "api-image.tar", false, files.ToArray()), Bundle.Json));
+            fault == "schema" ? 8 : 6, "catalog-only", "sha256:" + new string('b', 64), "api-image.tar", false, files.ToArray()), Bundle.Json));
         using var result = new MemoryStream();
         using (var zip = new ZipArchive(result, ZipArchiveMode.Create, leaveOpen: true))
         {

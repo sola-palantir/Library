@@ -20,9 +20,10 @@ public sealed class StateStore : IDisposable
     public string Home { get; }
     public Installation Installation { get; }
     internal FileStream HeldLease=>lease;
+    internal bool ExistingLeaseRequired {get;}
     public StateStore(string home, bool create = false, int port = 5080, bool requireExistingLease = false)
     {
-        Home = Path.GetFullPath(home);
+        Home = Path.GetFullPath(home);ExistingLeaseRequired=requireExistingLease;
         if(create&&requireExistingLease)throw new ArgumentException("Existing installation lease cannot be requested during creation.");
         if (create)
         {

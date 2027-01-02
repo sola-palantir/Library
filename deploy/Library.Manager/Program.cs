@@ -13,6 +13,16 @@ public static class Program
             if(!OperatingSystem.IsWindows())return 2;
             return InstalledReviewAccessRenewalWizard.Run();
         }
+        if(args.SequenceEqual(new[]{"promotion-cancel-wizard"}))
+        {
+            if(!OperatingSystem.IsWindows())return 2;
+            return InstalledPromotionWizard.RunCancel();
+        }
+        if(args.SequenceEqual(new[]{"promotion-wizard"})||args.SequenceEqual(new[]{"promotion-import-wizard"}))
+        {
+            if(!OperatingSystem.IsWindows())return 2;
+            return InstalledPromotionWizard.Run(args[0]=="promotion-import-wizard");
+        }
         if(args.SequenceEqual(new[]{"review-access-wizard"}))
         {
             if(!OperatingSystem.IsWindows())return 2;

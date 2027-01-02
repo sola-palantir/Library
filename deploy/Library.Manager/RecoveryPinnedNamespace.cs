@@ -362,6 +362,28 @@ internal sealed class RecoveryPinnedNamespace : IDisposable
         return root;
     }
 
+    internal const string PromotionWorkspacePrefix="library-promotion-";
+    // A separately approved fresh local metadata workspace only. Exact
+    // four sibling roles, no arbitrary directory creation or adoption.
+    internal DirectoryPin CreatePromotionSkeleton(DirectoryPin scratch,string id)
+    {
+        Require(Guid.TryParseExact(id,"N",out var parsed)&&parsed!=Guid.Empty&&parsed.ToString("N")==id,
+            "canonical fresh promotion identifier");
+        Require(dirs.TryGetValue(scratch.Lexical,out var existing)&&ReferenceEquals(existing,scratch)&&!scratch.MutableControllerLeaf,
+            "exact held scratch parent required");
+        DirectoryPin ChildNew(DirectoryPin parent,string name)
+        {
+            Component(name);AssertDirectory(parent);
+            Require(CreateDirectoryW(Child(parent.Physical,name),IntPtr.Zero),"fresh promotion directory creation failed");
+            AssertDirectory(parent);var created=PinDirectory(Child(parent.Lexical,name));
+            Require(created.Physical==Child(parent.Physical,name)&&Names(created).Length==0,"new exact empty promotion directory");
+            return created;
+        }
+        var root=ChildNew(scratch,PromotionWorkspacePrefix+id);
+        foreach(string name in new[]{"review","journal","receipt","runtime"})_=ChildNew(root,name);
+        return root;
+    }
+
     // Compare actual inventory (including directory entries) with every
     // exactly listed fixed-subtree artifact; unlisted DLL/config/static
     // assets, links, case aliases or empty directories fail closed.

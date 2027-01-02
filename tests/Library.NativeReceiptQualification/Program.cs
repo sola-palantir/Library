@@ -143,6 +143,7 @@ internal static partial class NativeReceiptQualification
         if(args.Length>0&&args[0] is "--prepare-managed-full-title" or "--prepare-managed-catalog" or "--prepare-managed-installed-catalog")return PrepareManagedFullTitle(args);
         if(args.Length>0&&args[0]=="--verify-managed-slot")return VerifyManagedSlot(args);
         if(args.Length>0&&args[0]=="--qualify-installed-review-access")return await QualifyInstalledReviewAccess(args);
+        if(args.Length>0&&args[0]=="--qualify-catalog-promotion-from-installed")return await QualifyCatalogPromotionFromInstalled(args);
         if (args.Length is < 2 or > 4 || args.Length >= 3 && args[2] is not ("CPU" or "GPU") ||
             args.Length == 4 && args[3] is not ("TERMINAL" or "DISPATCH" or "DISPATCH-CANCEL" or "DISPATCH-DISCONNECT" or "DISPATCH-CANCEL-REPROOF"))
         {

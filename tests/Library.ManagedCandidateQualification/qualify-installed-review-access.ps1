@@ -1,7 +1,7 @@
 # Hosted Windows/Docker Desktop: actual generated-only installed read-only
 # access, fixed admin provisioning, DPAPI worker, native scan, revocation.
-# No user source or user encoding, production, or automatic renewal.
-# -Renew explicitly exercises one additional generated linked access.
+# No user source or user encoding, production, archive, or automatic renewal.
+# -Renew exercises linked access; -Promote publishes; -CancelPromotion cancels before native start.
 [CmdletBinding()] param(
  [Parameter(Mandatory)][string]$Package,
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit,
@@ -12,11 +12,14 @@
  [Parameter(Mandatory)][string]$PinnedToolArchive,
  [Parameter(Mandatory)][ValidateSet("CPU","GPU")][string]$Profile,
  [Parameter(Mandatory)][string]$EvidenceRoot,
- [switch]$Renew
+ [switch]$Renew,
+ [switch]$Promote,
+ [switch]$CancelPromotion
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 function Require([bool]$ok,[string]$detail){if(!$ok){throw $detail}}
 function Sha([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
+Require (([int][bool]$Renew + [int][bool]$Promote + [int][bool]$CancelPromotion) -le 1) 'Choose one explicit qualification disposition'
 Require ($IsWindows -and [Environment]::Is64BitProcess) 'Windows x64 invented proof only'
 $Package=[IO.Path]::GetFullPath($Package);$PinnedToolArchive=[IO.Path]::GetFullPath($PinnedToolArchive);$EvidenceRoot=[IO.Path]::GetFullPath($EvidenceRoot)
 $SyntheticHome=[IO.Path]::GetFullPath($SyntheticHome)
@@ -65,6 +68,8 @@ New-Item -ItemType Directory -Path $scratch|Out-Null
 $prep=Join-Path $Package 'prep/NativeReceiptQualification.exe'
 $qualifyArgs=@("--qualify-installed-review-access",$SyntheticHome,$ApprovedReleaseManifestSha256,$tools,$scratch,$Profile)
 if($Renew){$qualifyArgs+='renew'}
+if($Promote){$qualifyArgs+='PROMOTE'}
+if($CancelPromotion){$qualifyArgs+='CANCEL-PROMOTION'}
 $log=& $prep @qualifyArgs 2>&1
 $code=$LASTEXITCODE;$log|Set-Content -LiteralPath (Join-Path $EvidenceRoot 'qualification.log') -Encoding utf8
 Require ($code -eq 0) 'Actual generated installed review access qualification refused'
@@ -75,8 +80,35 @@ Require ($proof.passed -and $proof.syntheticOnly -and $proof.sourceCommit -ceq $
  $proof.actualDpapiWorker -and $proof.actualReadOnlyScan -and $proof.actualOrdinaryCandidate -and $proof.nativeCandidateEvidence.cleanContainedStop -and $proof.nativeCandidateEvidence.sourceUnchanged -and !$proof.nativeCandidateEvidence.archiveEligible -and !$proof.nativeCandidateEvidence.executable -and $proof.wrongApprovalRefused -and $proof.wrongBindingRefused -and
  $proof.expiredProvisionRefused -and $proof.replayRefused -and $proof.disconnectReconnect -and $proof.revocationRefusedReconnect -and
  $proof.originalSourceUnchanged -and !$proof.production -and !$proof.archiveEligible -and !$proof.executable) 'Exact generated review access evidence differs'
+Require ((($proof.PSObject.Properties.Name -contains 'actualOrdinaryPromotion') -and $proof.actualOrdinaryPromotion) -eq [bool]$Promote) 'Generated promotion disposition differs'
+if($Promote){
+ $p=$proof.nativePromotionEvidence
+ Require ($p.passed -and $p.syntheticOnly -and $p.actualOrdinaryCatalog -and $p.actualPromotionWizard -and $p.actualProtectedProvision -and
+  $p.actualBrowserApprovalHttp -and $p.actualNativeAdmission -and $p.sameReviewGeneration -and $p.actualNativePublication -and $p.actualSignedImport -and $p.actualDerivedAudit -and $p.actualPrivateAdminCompletion -and $p.directOrdinaryCompletionRefused -and $p.adminReadbackSha256 -cmatch '^[a-f0-9]{64}$' -and $p.notRegisteredBeforeImport -and
+  $p.separateApprovals -eq 5 -and $p.wrongDigestRefused -and $p.duplicateApprovalRefused -and $p.sourceUnchanged -and $p.stageUnchanged -and
+  $p.historicalWorkerUnchanged -and $p.controllerUnchanged -and $p.witnessUnchanged -and $p.outputAssetId -gt 0 -and $p.outputCopyId -gt 0 -and
+  !$p.archiveEligible -and !$p.executable -and !$p.production) 'Actual installed generated promotion evidence differs'
+}
+Require ((($proof.PSObject.Properties.Name -contains 'actualOrdinaryPromotionCancellation') -and $proof.actualOrdinaryPromotionCancellation) -eq [bool]$CancelPromotion) 'Generated cancellation disposition differs'
+if($CancelPromotion){
+ $p=$proof.nativePromotionCancellationEvidence
+ Require ($p.passed -and $p.syntheticOnly -and $p.actualOrdinaryCatalog -and $p.actualPromotionWizard -and $p.actualProtectedProvision -and
+  $p.actualBrowserApprovalHttp -and $p.actualCancelWizard -and $p.actualNoStartCancellation -and $p.localPublicationDeclined -and
+  $p.exactSourceReservationReleased -and $p.immutableTombstone -and $p.maintenanceReady -and !$p.actualNativePublication -and !$p.actualSignedImport -and
+  $p.historicalReplayIdentical -and $p.repeatedWizardRefused -and $p.startRefused -and $p.wrongDigestRefused -and $p.duplicateApprovalRefused -and
+  $p.sourceUnchanged -and $p.stageUnchanged -and $p.historicalWorkerUnchanged -and $p.controllerUnchanged -and $p.witnessUnchanged -and
+  $p.catalogUnchanged -and $p.emptyDestinationJournalReceipt -and $p.nativeAdmissionReceiptSha256 -cmatch '^[a-f0-9]{64}$' -and
+  $p.reviewAccessRequestSha256 -ceq $proof.requestSha256 -and !$p.archiveEligible -and !$p.executable -and !$p.production) 'Actual installed generated no-start cancellation evidence differs'
+}
+if($Promote -or $CancelPromotion){
+ $restored=$proof.promotionRestoreEvidence
+ Require ($restored.passed -and $restored.syntheticOnly -and $restored.actualManagedBackup -and $restored.actualOfflineRestore -and
+  $restored.actualOfflinePromotionVerifier -and $restored.restoredPendingReview -and $restored.restoredNotStarted -and
+  $restored.snapshotSha256 -cmatch '^[a-f0-9]{64}$' -and $restored.snapshotBytes -gt 0 -and
+  $restored.restoreReviewSha256 -cmatch '^[a-f0-9]{64}$' -and !$restored.archiveEligible -and !$restored.production) 'Actual generated post-promotion maintenance/restore verification differs'
+}
 $result=[ordered]@{commit=$ExpectedCommit;tree=$ExpectedTree;qualificationSha256=(Sha $receipt);qualificationScratch=$scratch;actualGeneratedInstalledReview=$true;
- actualNativeScan=$true;actualOrdinaryCandidate=$true;profile=$Profile;retainedRevokedProfile=$true;realMediaTouched=$false;production=$false;archiveEligible=$false}
+ actualNativeScan=$true;actualOrdinaryCandidate=$true;actualOrdinaryPromotion=[bool]$Promote;actualOrdinaryPromotionCancellation=[bool]$CancelPromotion;actualPromotionRestore=[bool]($Promote -or $CancelPromotion);profile=$Profile;retainedRevokedProfile=$true;realMediaTouched=$false;production=$false;archiveEligible=$false}
 if($Renew){
  Require ($proof.PSObject.Properties.Name -contains 'renewalEvidence') 'Explicit renewal evidence missing'
  $renewed=$proof.renewalEvidence

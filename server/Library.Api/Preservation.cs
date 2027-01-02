@@ -120,6 +120,11 @@ public sealed class PreservationService(IDbContextFactory<Catalog> factory, Stor
     {
         if (storage.Root(request.TargetRootId).Role != "library") throw new ArgumentException("Repair requires a new library destination.");
         Storage.Components(request.TargetPath);
+        await using(var check=await factory.CreateDbContextAsync(ct))
+        {
+            var source=await check.Copies.SingleAsync(x=>x.Id==request.HealthyCopyId,ct);
+            await CatalogPromotionLedger.RefuseArchiveOrCopy(check,source.AssetId,ct);
+        }
         var result = await AuditAsync(request.HealthyCopyId, ct);
         if (result.Outcome != "content-matched") throw new IOException("Repair source did not pass a fresh independent content audit.");
         await using var db = await factory.CreateDbContextAsync(ct);
