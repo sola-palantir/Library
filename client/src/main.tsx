@@ -1915,9 +1915,45 @@ function RecoveryWorkspace() {
   );
 }
 
+function CandidateWorkspace() {
+  return (
+    <div
+      className="recovery-workspace-shell"
+      data-testid="candidate-workspace-shell"
+    >
+      <header className="recovery-workspace-header">
+        <span className="brand">
+          <span className="brand-icon">
+            <Layers3 size={22} />
+          </span>
+          Library<span className="brand-dot">.</span>
+        </span>
+        <span className="candidate-mode native">
+          <ShieldCheck size={14} /> Isolated candidate workspace
+        </span>
+      </header>
+      <main className="page recovery-workspace-page">
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">EXACT APPROVED FULL-TITLE CANDIDATE</div>
+            <h1>Candidate workspace</h1>
+            <p>
+              One independently approved strict staging plan. Review the exact
+              command and approval window, then explicitly request Start. No
+              ordinary catalog, source replacement, archive, promotion or
+              integrations.
+            </p>
+          </div>
+        </div>
+        <CandidateJobs candidateOnly />
+      </main>
+    </div>
+  );
+}
+
 function WorkspaceEntry() {
   const [mode, setMode] = useState<
-    "loading" | "catalog" | "recovery" | "refused"
+    "loading" | "catalog" | "candidate" | "recovery" | "refused"
   >("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -1939,13 +1975,16 @@ function WorkspaceEntry() {
         const scope = await response.json();
         if (!alive) return;
         if (
-          scope.workspaceMode === "recovery" &&
+          (scope.workspaceMode === "recovery" ||
+            scope.workspaceMode === "candidate") &&
           scope.candidateQueueEnabled === true &&
           scope.backend === "windows-worker" &&
           scope.localExecution === false &&
-          scope.mediaTransfer === false
+          scope.mediaTransfer === false &&
+          (scope.workspaceMode !== "candidate" ||
+            scope.workerConnected === false)
         )
-          setMode("recovery");
+          setMode(scope.workspaceMode);
         else if (scope.workspaceMode === "catalog") setMode("catalog");
         else setMode("refused");
       } catch {
@@ -1959,6 +1998,7 @@ function WorkspaceEntry() {
   }, [attempt]);
   if (mode === "catalog") return <App />;
   if (mode === "recovery") return <RecoveryWorkspace />;
+  if (mode === "candidate") return <CandidateWorkspace />;
   return (
     <div className="recovery-workspace-shell">
       <main className="page recovery-workspace-page">
@@ -1970,7 +2010,7 @@ function WorkspaceEntry() {
         <p>
           {mode === "loading"
             ? "Checking the server-confirmed workspace scope."
-            : "Unable to establish the current workspace scope. No catalog or recovery controls have been opened."}
+            : "Unable to establish the current workspace scope. No catalog, candidate or recovery controls have been opened."}
         </p>
         {mode === "refused" && (
           <button

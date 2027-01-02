@@ -9,17 +9,21 @@ if (args.SequenceEqual(new[]{"--version"}))
     Console.WriteLine(JsonSerializer.Serialize(Library.Execution.ReleaseInfo.Describe())); return;
 }
 bool supervisedRecovery=args.Contains("--supervised-recovery",StringComparer.Ordinal);
-if(supervisedRecovery)
+bool supervisedCandidate=args.Contains("--supervised-candidate",StringComparer.Ordinal);
+bool supervisedWorkspace=supervisedRecovery||supervisedCandidate;
+if(supervisedWorkspace)
 {
-    if(args.Length!=3||args[0]!="--supervised-recovery"||args[1]!="--urls"||!Console.IsInputRedirected)
-        throw new InvalidOperationException("Supervised recovery requires exact loopback arguments and a private redirected input pipe.");
+    if(supervisedRecovery&&supervisedCandidate||args.Length!=3||
+        args[0]!=(supervisedCandidate?"--supervised-candidate":"--supervised-recovery")||
+        args[1]!="--urls"||!Console.IsInputRedirected)
+        throw new InvalidOperationException("Supervised workspace requires exact loopback arguments and a private redirected input pipe.");
     args=args[1..];
 }
 if (args.FirstOrDefault() == "--deployment") { Environment.ExitCode = await Deployment.Command(args); return; }
-var builder = supervisedRecovery
-    ? RecoveryWorkspaceHost.CreateSupervisedBuilder(args[1],Environment.GetEnvironmentVariable)
+var builder = supervisedWorkspace
+    ? RecoveryWorkspaceHost.CreateSupervisedBuilder(args[1],Environment.GetEnvironmentVariable,supervisedCandidate)
     : WebApplication.CreateBuilder(args);
-if (!supervisedRecovery && Environment.GetEnvironmentVariable("LIBRARY_CONFIG") is { } configPath)
+if (!supervisedWorkspace && Environment.GetEnvironmentVariable("LIBRARY_CONFIG") is { } configPath)
     builder.Configuration.AddJsonFile(configPath, optional: false);
 var options = builder.Configuration.GetSection("Library").Get<LibraryOptions>() ?? new();
 ExecutionMode.Validate(options);
@@ -27,13 +31,23 @@ var candidateFixturePort=CandidateQueueFixture.ExplicitLoopbackPort(options,buil
 if(candidateFixturePort is { } port)builder.WebHost.ConfigureKestrel(k=>k.Listen(System.Net.IPAddress.Loopback,port));
 if(supervisedRecovery&&(!options.CandidateRecoveryScope||!options.CandidateQueueFixture||builder.Environment.EnvironmentName!="CandidateRecovery"))
     throw new InvalidOperationException("Supervised mode requires explicit isolated recovery scope.");
-var candidateQueue=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName);
+if(supervisedCandidate&&(!options.CandidateFullTitleScope||options.CandidateRecoveryScope||!options.CandidateQueueFixture||
+    builder.Environment.EnvironmentName!="CandidateFullTitle"))
+    throw new InvalidOperationException("Supervised candidate mode requires exact isolated strict full-title scope.");
+int? supervisedCatalogPort=supervisedCandidate?Library.Execution.CatalogCandidateCurrency.ParsePort(
+    builder.Configuration[Library.Execution.CatalogCandidateCurrency.PortConfiguration],candidateFixturePort!.Value):null;
+var candidateQueue=CandidateQueueFixture.CreateIfRequested(options,builder.Environment.EnvironmentName,supervisedCatalogPort);
 if(candidateQueue?.IsRecovery==true)
 {
     await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervisedRecovery);
     return;
 }
-if(supervisedRecovery)throw new InvalidOperationException("Supervised recovery admission refused.");
+if(supervisedCandidate&&candidateQueue?.IsManagedFullTitle==true)
+{
+    await RecoveryWorkspaceHost.RunAsync(builder,candidateQueue,supervised:true,fullTitle:true);
+    return;
+}
+if(supervisedWorkspace)throw new InvalidOperationException("Supervised workspace admission refused.");
 RestoreReview.Validate(options.DataPath, Environment.GetEnvironmentVariable("LIBRARY_RESTORE_REVIEWED_SHA256"));
 Directory.CreateDirectory(options.DataPath);
 if (Environment.GetEnvironmentVariable("LIBRARY_MANAGED_START_PAUSED") == "1")

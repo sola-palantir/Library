@@ -798,3 +798,185 @@ test("invented recovery projection separates verification, cancellation and reco
     ),
   ).toBe(true);
 });
+
+// Pure invented browser projection of a separately approved strict catalog
+// selection plan. No installed launcher, native claim, media or encode.
+test("installed candidate workspace accepts only catalog-bound strict authority and exact explicit start", async ({
+  page,
+}) => {
+  test.skip(
+    enabled,
+    "Separate catalog-only invented installed candidate projection",
+  );
+  const hash = "a".repeat(64),
+    id = "b".repeat(32),
+    planSha = "c".repeat(64),
+    selectionSha = "d".repeat(64);
+  const profile = "protected-reviewed-pps-v2-1080-nvenc-p7-hq-cq24-v1";
+  const command = {
+    sourceReview: {
+      review: {
+        source: {
+          rootId: "source",
+          relativePath: "invented-candidate.mkv",
+          observation: { bytes: 1000, ticks: 1, identity: "1:2:3" },
+          sha256: hash,
+        },
+        sourceAssetId: 1,
+        sourceCopyId: 1,
+        originalLanguages: ["eng"],
+        tracks: [{ index: 1, language: "eng", role: "main" }],
+        confirmSourceComplete: true,
+      },
+      algorithm: "avc-unspecified-colour-reviewed-pps-whole-title-v2",
+    },
+    sourceProofSha256: hash,
+    jobId: id,
+    targetRootId: "stage",
+    profile,
+    confirmFullTitle: true,
+  };
+  const now = Date.now();
+  let unsafeScope = true,
+    missingSelection = true,
+    launched = false;
+  const queue = () => ({
+    mode: "managed-native",
+    label: "Invented strict catalog candidate projection only",
+    controlToken: hash,
+    scope: "admin-reviewed-strict-full-title-v1",
+    approvedFromUtc: new Date(now - 60000).toISOString(),
+    approvedUntilUtc: new Date(now + 3600000).toISOString(),
+    approvedPlanSha256: planSha,
+    catalogSelectionSha256: missingSelection ? null : selectionSha,
+    jobs: [
+      {
+        jobId: id,
+        sourceLabel: "Invented catalog candidate",
+        sourceSha256: hash,
+        commandSha256: hash,
+        sourceProofSha256: hash,
+        profile,
+        command,
+        snapshot: {
+          state: {
+            jobId: id,
+            status: launched ? "running" : "queued",
+            revision: launched ? 2 : 1,
+            commandSha256: hash,
+            approvalId: id,
+            grantId: id,
+            workerId: id,
+            approvalSha256: hash,
+            grantSha256: hash,
+          },
+        },
+        launchAllowed: !launched,
+        launchPending: false,
+      },
+    ],
+  });
+  const requests: {
+    path: string;
+    method: string;
+    body?: unknown;
+    token?: string;
+  }[] = [];
+  await page.route("**/api/**", async (route) => {
+    const req = route.request(),
+      path = new URL(req.url()).pathname;
+    requests.push({
+      path,
+      method: req.method(),
+      ...(req.method() === "POST"
+        ? {
+            body: req.postDataJSON(),
+            token: req.headers()["x-qualification-control"],
+          }
+        : {}),
+    });
+    if (path === "/api/execution")
+      return route.fulfill({
+        json: {
+          workspaceMode: "candidate",
+          backend: "windows-worker",
+          candidateQueueEnabled: true,
+          workerConnected: unsafeScope,
+          localExecution: false,
+          mediaTransfer: false,
+        },
+      });
+    if (path === "/api/native-candidates" && req.method() === "GET")
+      return route.fulfill({ json: queue() });
+    if (
+      path === "/api/native-candidates/" + id + "/start" &&
+      req.method() === "POST"
+    ) {
+      launched = true;
+      // Lost response: controller state is the only source of disposition.
+      return route.abort();
+    }
+    return route.fulfill({
+      status: 404,
+      json: { error: "Invented projection refuses unrelated route" },
+    });
+  });
+  await navigate(page);
+  await expect(
+    page.getByRole("heading", { name: "Workspace unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("candidate-workspace-shell")).toHaveCount(0);
+  expect(requests.every((r) => r.path === "/api/execution")).toBe(true);
+  unsafeScope = false;
+  await page.getByRole("button", { name: "Check again" }).click();
+  const shell = page.getByTestId("candidate-workspace-shell");
+  const start = page.getByRole("button", {
+    name: "Start approved candidate",
+    exact: true,
+  });
+  await expect(shell).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText(
+    "Candidate queue unavailable",
+  );
+  await expect(start).toHaveCount(0);
+  missingSelection = false;
+  await page.getByRole("button", { name: "Refresh candidate queue" }).click();
+  await expect(start).toBeVisible();
+  await expect(page.getByTestId("full-title-approval")).toContainText(planSha);
+  await expect(page.getByTestId("full-title-approval")).toContainText(
+    selectionSha,
+  );
+  await expect(
+    page.getByRole("navigation", { name: "Main navigation" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Settings", exact: true }),
+  ).toHaveCount(0);
+  expect(requests.filter((r) => r.method === "POST")).toHaveLength(0);
+  await start.click();
+  await expect(page.getByTestId("job-status")).toHaveText("Running");
+  await expect(start).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Pause", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Request cancel", exact: true }),
+  ).toBeVisible();
+  expect(requests.filter((r) => r.method === "POST")).toEqual([
+    {
+      path: "/api/native-candidates/" + id + "/start",
+      method: "POST",
+      body: { expectedRevision: 1, commandSha256: hash },
+      token: hash,
+    },
+  ]);
+  expect(
+    requests.every((r) =>
+      [
+        "/api/execution",
+        "/api/native-candidates",
+        "/api/native-candidates/" + id + "/start",
+      ].includes(r.path),
+    ),
+  ).toBe(true);
+});

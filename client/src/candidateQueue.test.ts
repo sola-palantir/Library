@@ -13,6 +13,7 @@ import {
   completedCandidate,
   encodeDuration,
   parseCandidateQueue,
+  isInstalledCandidateView,
   receiptVerificationView,
   canRecoverCandidate,
   recoveryRequest,
@@ -855,6 +856,39 @@ test("full-title scope is separately validated and never renews the exact UTC ap
     },
   ])
     assert.throws(() => parseCandidateQueue(bad));
+});
+
+test("installed candidate workspace requires the exact catalog selection digest; standalone scope remains valid only outside it", () => {
+  const old = fixture(),
+    job = { ...old.jobs[0], launchAllowed: true, launchPending: false };
+  const standalone = {
+    ...old,
+    mode: "managed-native",
+    jobs: [job],
+    scope: fullTitleScope,
+    approvedFromUtc: "2027-01-01T00:00:00Z",
+    approvedUntilUtc: "2027-01-01T01:00:00Z",
+    approvedPlanSha256: hash,
+  };
+  assert.equal(
+    isInstalledCandidateView(parseCandidateQueue(standalone)),
+    false,
+  );
+  const installed = { ...standalone, catalogSelectionSha256: "c".repeat(64) };
+  assert.equal(isInstalledCandidateView(parseCandidateQueue(installed)), true);
+  for (const selection of ["", "invalid", "0".repeat(64), 12])
+    assert.throws(() =>
+      parseCandidateQueue({ ...installed, catalogSelectionSha256: selection }),
+    );
+  assert.equal(
+    isInstalledCandidateView(
+      parseCandidateQueue({ ...installed, catalogSelectionSha256: null }),
+    ),
+    false,
+  );
+  assert.throws(() =>
+    parseCandidateQueue({ ...old, catalogSelectionSha256: hash }),
+  );
 });
 
 // Deliberately invented structural projections. No native execution or receipt.

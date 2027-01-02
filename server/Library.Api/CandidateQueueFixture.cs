@@ -24,6 +24,7 @@ internal sealed class CandidateQueueFixture
     sealed record RecoveryRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256,[property:JsonRequired] string RecoveryPlanSha256);
     sealed record StartRequest([property:JsonRequired] long ExpectedRevision,[property:JsonRequired] string CommandSha256);
     internal bool IsRecovery=>recovery is not null;
+    internal bool IsManagedFullTitle=>managed?.IsFullTitle==true;
     internal void Stop(){managed?.Stop();recovery?.Stop();}
     static string Id()=>Guid.NewGuid().ToString("N");
     static string Digest<T>(T value)=>NativeReceiptRoundtrip.Digest(value);
@@ -44,8 +45,10 @@ internal sealed class CandidateQueueFixture
     // fresh parent contains only a catalog and a separate invented queue.
     // No media/storage root, worker/live credentials, deployment or imported
     // review connection is allowed. Never reuse/overwrite an existing queue.
-    internal static CandidateQueueFixture? CreateIfRequested(LibraryOptions options,string environment)
+    internal static CandidateQueueFixture? CreateIfRequested(LibraryOptions options,string environment,int? supervisedCatalogPort=null)
     {
+        Require(supervisedCatalogPort is null||options.CandidateQueueFixture&&options.CandidateFullTitleScope&&!options.CandidateRecoveryScope,
+            "Installed catalog binding requires isolated strict full-title scope.");
         Require(!options.CandidateRecoveryScope||options.CandidateQueueFixture&&!options.CandidateFullTitleScope,
             "Recovery scope requires its own explicit isolated candidate gate.");
         Require(!options.CandidateFullTitleScope || options.CandidateQueueFixture,
@@ -76,7 +79,7 @@ internal sealed class CandidateQueueFixture
             "Full-title scope requires an exact administrator-approved plan and digest.");
         if(options.CandidateManagedPlanPath is not null||options.CandidateManagedPlanSha256 is not null)
         {
-            var actual=ManagedCandidateAppSession.Create(options,parent.FullName);
+            var actual=ManagedCandidateAppSession.Create(options,parent.FullName,supervisedCatalogPort);
             return new(actual.Store,actual);
         }
         const string prefix="library-candidate-product-qualification-";

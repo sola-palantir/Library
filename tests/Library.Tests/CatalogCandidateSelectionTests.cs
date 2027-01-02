@@ -1,4 +1,9 @@
 using System.Text;
+using System.Net;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
 using Library.Api;
 using Library.Execution;
@@ -153,4 +158,36 @@ public sealed class CatalogCandidateSelectionTests
         Assert.Throws<InvalidDataException>(()=>new CatalogCandidateObservation(100,"0"+ExactTicks,"id").ToFileObservation());
         Assert.Throws<InvalidDataException>(()=>new CatalogCandidateObservation(100,"6.38923456789012345e17","id").ToFileObservation());
     }
+    [Fact]
+    public async Task FixedLoopbackCurrencyUsesActualMappedCatalogServiceAndRejectsRealChangedTitle()
+    {
+        using var database=new Database();var grant=Grant();
+        var options=new LibraryOptions{ReviewSession=grant,ExecutionBackend=ExecutionMode.Windows};
+        var connection=new ReadOnlyConnection(options,database);
+        using var service=new ReadOnlyReview(options,database,connection);
+        var copy=await Scan(service,database,grant);var approved=await service.SelectCandidate(Request(copy),default);
+        var builder=WebApplication.CreateEmptyBuilder(new WebApplicationOptions{Args=[]});
+        builder.WebHost.UseKestrelCore();builder.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,0));builder.Services.AddRouting();
+        builder.Services.AddSingleton(options);builder.Services.AddSingleton(connection);builder.Services.AddSingleton(service);
+        await using var app=builder.Build();
+        app.Use(async(ctx,next)=>{
+            if(ctx.Request.Method!="POST"||ctx.Request.Path!=CatalogCandidateCurrency.VerificationPath){ctx.Response.StatusCode=404;return;}
+            try{await next();}catch(IOException){ctx.Response.StatusCode=409;}
+        });
+        app.MapReadOnlyReview();await app.StartAsync();
+        try
+        {
+            int port=new Uri(app.Urls.Single()).Port;var bytes=Encoding.UTF8.GetBytes(approved.SelectionJson);
+            await CatalogCandidateCurrency.VerifyAsync(port,bytes,approved.SelectionSha256);
+            using(var db=database.CreateDbContext()){db.Titles.Single().Revision++;db.SaveChanges();}
+            await Assert.ThrowsAsync<InvalidDataException>(()=>CatalogCandidateCurrency.VerifyAsync(port,bytes,approved.SelectionSha256));
+            using(var db=database.CreateDbContext()){db.Titles.Single().Revision--;db.SaveChanges();}
+            await CatalogCandidateCurrency.VerifyAsync(port,bytes,approved.SelectionSha256);
+            options.ReviewSession=null;
+            await Assert.ThrowsAsync<InvalidDataException>(()=>CatalogCandidateCurrency.VerifyAsync(port,bytes,approved.SelectionSha256));
+            using(var db=database.CreateDbContext()){Assert.Empty(db.ProcessingLeases);Assert.Empty(db.DerivedAssets);Assert.Single(db.Jobs);}
+        }
+        finally{await app.StopAsync();}
+    }
+
 }

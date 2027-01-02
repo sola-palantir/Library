@@ -19,6 +19,7 @@ internal sealed class ManagedCandidateAppSession
     readonly NativeCandidateCapability capability;
     readonly NativeCandidateGrant grant;
     readonly NativeCandidateApproval approval;
+    readonly int? supervisedCatalogPort;
     readonly CancellationTokenSource stopping=new();
     readonly object gate=new();
     Task? operation;
@@ -26,13 +27,14 @@ internal sealed class ManagedCandidateAppSession
     string? failureCategory;
     DispatchChildDiagnostics? childDiagnostics;
     public NativeCandidateQueueStore Store {get;}
+    internal bool IsFullTitle=>ManagedCandidateAppPlanContract.IsFullTitle(plan);
     static string Id()=>Guid.NewGuid().ToString("N");
     static string D<T>(T v)=>NativeReceiptRoundtrip.Digest(v);
     static void Require(bool value,string detail){if(!value)throw new InvalidOperationException(detail);}
     ManagedCandidateAppSession(NativeCandidateQueueStore store,ManagedCandidateAppPlan plan,string path,string sha,
-        NativeCandidateCapability capability,NativeCandidateGrant grant,NativeCandidateApproval approval) =>
-        (Store,this.plan,planPath,planSha,this.capability,this.grant,this.approval)=(store,plan,path,sha,capability,grant,approval);
-    internal static ManagedCandidateAppSession Create(LibraryOptions options,string parent)
+        NativeCandidateCapability capability,NativeCandidateGrant grant,NativeCandidateApproval approval,int? catalogPort) =>
+        (Store,this.plan,planPath,planSha,this.capability,this.grant,this.approval,supervisedCatalogPort)=(store,plan,path,sha,capability,grant,approval,catalogPort);
+    internal static ManagedCandidateAppSession Create(LibraryOptions options,string parent,int? supervisorCatalogPort=null)
     {
         Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"Native managed candidate qualification requires Windows x64.");
         string path=options.CandidateManagedPlanPath??throw new InvalidOperationException("Approved managed plan missing.");
@@ -43,6 +45,11 @@ internal sealed class ManagedCandidateAppSession
             "Managed plan scope does not match explicitly isolated app scope.");
         var now=DateTimeOffset.UtcNow;
         var fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
+        if(fullTitle)_=ManagedCandidateAppPlanContract.Remaining(plan,now);
+        Require((plan.CatalogSelectionSha256 is not null)==(supervisorCatalogPort is not null),
+            "Catalog-bound plans require the installed supervised catalog verification port; legacy unbound plans cannot use it.");
+        if(supervisorCatalogPort is {} catalogPort)CatalogCandidateCurrency.VerifyApproved(plan,catalogPort);
+        now=DateTimeOffset.UtcNow;
         if(fullTitle)_=ManagedCandidateAppPlanContract.Remaining(plan,now);
         var expiry=fullTitle ? plan.ApprovedUntilUtc!.Value : now.AddHours(1);
         Require(expiry>now,"Managed approved plan lifetime expired.");
@@ -59,7 +66,7 @@ internal sealed class ManagedCandidateAppSession
         var approval=new NativeCandidateApproval(1,Id(),grant.GrantId,plan.CommandSha256,plan.Command.SourceProofSha256,
             NativeCandidateSupervision.HdrAbsent,NativeCandidateSupervision.NativeEvidence,now,grant.ExpiresUtc,D(grant));
         store.Admit(plan.Command,cap,grant,approval,now);
-        return new(store,plan,path,sha,cap,grant,approval);
+        return new(store,plan,path,sha,cap,grant,approval,supervisorCatalogPort);
     }
     internal object View(string token)
     {
@@ -69,7 +76,7 @@ internal sealed class ManagedCandidateAppSession
             bool fullTitle=ManagedCandidateAppPlanContract.IsFullTitle(plan);
             return new {mode="managed-native",label=fullTitle?"Administrator-reviewed strict full-title candidate (isolated staging only)":"Actual generated managed native qualification (staging only)",controlToken=token,
                 scope=plan.Scope,approvedFromUtc=plan.ApprovedFromUtc,approvedUntilUtc=plan.ApprovedUntilUtc,
-                approvedPlanSha256=fullTitle?planSha:null,
+                approvedPlanSha256=fullTitle?planSha:null,catalogSelectionSha256=plan.CatalogSelectionSha256,
                 launchPending=pending,failureCategory,childDiagnostics,
                 jobs=rows.Select(j=>new {
                     jobId=j.Command.JobId,sourceLabel=(fullTitle?"Administrator-reviewed full title ":"Generated native approved ")+(plan.Command.Profile==ReviewedPpsCandidateContract.Cpu?"CPU":"GPU"),
@@ -89,15 +96,34 @@ internal sealed class ManagedCandidateAppSession
             Require(DateTimeOffset.UtcNow<grant.ExpiresUtc,"Exact approved plan lifetime expired.");
             if(ManagedCandidateAppPlanContract.IsFullTitle(plan))
                 _=ManagedCandidateAppPlanContract.Remaining(plan,DateTimeOffset.UtcNow);
-            var snapshot=Store.Get(jobId);
-            Require(snapshot.State.Status=="queued"&&snapshot.State.Revision==revision&&
-                snapshot.State.CommandSha256==plan.CommandSha256,"Stale or mismatched managed plan revision.");
+            var claim=ClaimCurrent(Store,jobId,revision,commandSha,capability.WorkerId,()=>
+            {
+                if(supervisedCatalogPort is {} port)
+                {
+                    var reviewed=ManagedCandidateAppPlanContract.ReadApproved(planPath,planSha);
+                    Require(D(reviewed)==D(plan),"Exact catalog-bound plan changed before claim.");
+                    CatalogCandidateCurrency.VerifyApproved(reviewed,port,stopping.Token);
+                }
+                Require(!stopping.IsCancellationRequested,"Managed candidate stopped before claim.");
+            },()=>DateTimeOffset.UtcNow);
             // Reserve durably before any process creation. Failed launch is
             // uncertain and never returns to queued or auto retries.
-            var claim=Store.Claim(jobId,revision,capability.WorkerId,DateTimeOffset.UtcNow);
             started=true;pending=true;
             operation=Task.Run(()=>RunAsync(claim));
         }
+    }
+    // Currency is checked after the exact queued revision is read, before
+    // durable CAS/claim authority is consumed. A refused or unavailable
+    // catalog leaves queued state untouched. The CAS rechecks revision and
+    // expiry at the actual claim timestamp after bounded verification.
+    internal static NativeCandidateClaimReceipt ClaimCurrent(NativeCandidateQueueStore store,string jobId,long revision,
+        string commandSha,string workerId,Action verifyCurrent,Func<DateTimeOffset> now)
+    {
+        var snapshot=store.Get(jobId);
+        Require(snapshot.State.Status=="queued"&&snapshot.State.Revision==revision&&
+            snapshot.State.CommandSha256==commandSha,"Stale or mismatched managed plan revision.");
+        verifyCurrent();
+        return store.Claim(jobId,revision,workerId,now());
     }
     async Task RunAsync(NativeCandidateClaimReceipt claim)
     {

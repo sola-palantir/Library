@@ -15,6 +15,7 @@ import {
   completedCandidate,
   encodeDuration,
   parseCandidateQueue,
+  isInstalledCandidateView,
   receiptVerificationView,
   canRecoverCandidate,
   recoveryApprovalActive,
@@ -777,8 +778,10 @@ function RecoveryCard({
 
 export function CandidateJobs({
   recoveryOnly = false,
+  candidateOnly = false,
 }: {
   recoveryOnly?: boolean;
+  candidateOnly?: boolean;
 }) {
   const [view, setView] = useState<CandidateQueueView | null>(null);
   const [online, setOnline] = useState(false);
@@ -825,6 +828,8 @@ export function CandidateJobs({
           const next = parseCandidateQueue(await response.json());
           if (recoveryOnly && next.mode !== "managed-recovery")
             throw new Error("Recovery workspace response refused");
+          if (candidateOnly && !isInstalledCandidateView(next))
+            throw new Error("Candidate workspace response refused");
           if (!alive.current || generation.current !== epoch) return false;
           current.current = next;
           connected.current = true;
@@ -857,7 +862,7 @@ export function CandidateJobs({
       inFlight.current = { controller, promise };
       return promise;
     },
-    [recoveryOnly],
+    [recoveryOnly, candidateOnly],
   );
 
   useEffect(() => {
@@ -906,6 +911,10 @@ export function CandidateJobs({
         !matching ||
         matching.snapshot.state.revision !== job.snapshot.state.revision ||
         matching.commandSha256 !== job.commandSha256 ||
+        (candidateOnly &&
+          (!isInstalledCandidateView(latest) ||
+            latest.approvedPlanSha256 !== view?.approvedPlanSha256 ||
+            latest.catalogSelectionSha256 !== view?.catalogSelectionSha256)) ||
         (action === "start"
           ? !fullTitleApprovalActive(latest) ||
             !canStartCandidate(
@@ -1176,6 +1185,15 @@ export function CandidateJobs({
                 view.approvedPlanSha256 ?? "Unavailable",
                 true,
               ],
+              ...(view.catalogSelectionSha256
+                ? [
+                    [
+                      "Catalog selection SHA-256",
+                      view.catalogSelectionSha256,
+                      true,
+                    ] as Fact,
+                  ]
+                : []),
               [
                 "Launch authority",
                 approvalActive

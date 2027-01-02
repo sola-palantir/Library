@@ -152,6 +152,7 @@ export type CandidateQueueView = {
   approvedFromUtc?: string | null;
   approvedUntilUtc?: string | null;
   approvedPlanSha256?: string | null;
+  catalogSelectionSha256?: string | null;
   recovery?: CandidateRecovery;
 };
 
@@ -500,6 +501,7 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       value.jobs.length !== 0 ||
       value.scope != null ||
       value.approvedPlanSha256 != null ||
+      value.catalogSelectionSha256 != null ||
       value.approvedFromUtc != null ||
       value.approvedUntilUtc != null ||
       !recoveryShape(value.recovery)
@@ -521,14 +523,17 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
       until === null ||
       until <= from ||
       until - from > 24 * 60 * 60 * 1000 ||
-      !digestShape(value.approvedPlanSha256)
+      !digestShape(value.approvedPlanSha256) ||
+      (value.catalogSelectionSha256 != null &&
+        !digestShape(value.catalogSelectionSha256))
     )
       throw new Error("Full-title approved scope unavailable or inconsistent.");
   } else if (
     value.scope != null ||
     value.approvedFromUtc != null ||
     value.approvedUntilUtc != null ||
-    value.approvedPlanSha256 != null
+    value.approvedPlanSha256 != null ||
+    value.catalogSelectionSha256 != null
   ) {
     throw new Error("Unexpected candidate approval scope.");
   }
@@ -613,6 +618,19 @@ export function parseCandidateQueue(value: unknown): CandidateQueueView {
     ids.add(row.jobId);
   }
   return value as unknown as CandidateQueueView;
+}
+
+// Installed candidate workspace must be bound to the exact approved catalog
+// selection. Standalone/generated historic qualification views remain valid
+// only in their existing fixture workspace; no automatic mode substitution.
+export function isInstalledCandidateView(view: CandidateQueueView): boolean {
+  return (
+    view.mode === "managed-native" &&
+    view.scope === fullTitleScope &&
+    view.jobs.length === 1 &&
+    digestShape(view.approvedPlanSha256) &&
+    digestShape(view.catalogSelectionSha256)
+  );
 }
 
 export function candidateActions(
