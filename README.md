@@ -1,46 +1,108 @@
 # Library
 
-Library is a local media catalog and preservation workspace. The web UI, API and
-SQLite catalog run in Docker Desktop; a native Windows companion owns the file
-and optical-device boundary.
+**Your media collection, reviewed before anything changes.**
 
-**Preview: catalog and review mode only.** Production media processing, persistent
-worker pairing and Silo HDR processing remain off. No physical disc, Plex device
-or full-film quality qualification is claimed.
+Library is a local-first media catalog and preservation workspace for movies and TV. A React web interface and .NET API keep catalog metadata, jobs, backup plans and history in SQLite. A separately controlled native Windows companion handles qualified local media operations.
+
+> **Current status: controlled preview.** The normal catalog remains catalog-only. Read-only Windows inspection and source-bound candidate encoding/recovery require explicitly approved isolated sessions, not an automatic production media pipeline. The Recovery workspace entry is informational; opening an installed foreground session requires a current Ready installation with the exact retained recovery capability and separately approved plan. Disc burning, release signing, persistent production pairing and automatic Plex promotion remain gated.
+
+[User guide](docs/user-guide.md) · [Workflow](#workflow) · [Deployment guide](docs/deployment.md) · [Development](docs/development.md) · [Release process](docs/release-process.md)
+
+## What you can do
+
+| Workspace | Purpose |
+| --- | --- |
+| **Library / Inbox** | Browse catalog copies, distinguish source from library, inspect metadata and review retention. |
+| **Organize** | Preview metadata edits, naming and copy plans; review destinations before changes. Actual file operations require a qualified execution mode. |
+| **Media review** | Import FFprobe observations and HandBrake preset references; review audio/subtitle selection; connect an explicitly approved read-only Windows worker when configured. |
+| **Recovery workspace** | Learn how to launch the exact separately approved retained-candidate recovery session from the retained package; no recovery runs inside the normal catalog. |
+| **Candidate jobs** | In a separate administrator-approved session, start a reviewed CPU RF20 or GPU CQ24 candidate and see measured progress. Recovery uses the separate dedicated workspace. |
+| **Discs** | Plan capacity and season coverage, review manifests and backup history; physical writing/read-back require separate approval and qualification. |
+| **Jobs / Settings** | Inspect operation state; manage catalog preferences, export backups, and review eligible software updates. |
+
+## Screenshots
+
+Captured from the actual Windows API and production-built React UI of the qualified PR33 preview (`0.3.0-preview.100`, source `b856baa`) using isolated, newly created documentation fixtures only. The workspace sidebar is excluded at capture; no personal catalog, media, receipt, device or path is shown.
+
+### Review and planning
+
+![Fresh catalog, file-changing operations explicitly disabled](docs/screenshots/library-empty-catalog.png)
+
+*Fresh normal catalog: no source was mounted, and no file-changing operation is enabled.*
+
+![Synthetic media review showing unknown HDR metadata and the track preview policy](docs/screenshots/media-tracks.png)
+
+*Built-in synthetic media example. Unknown HDR/DV metadata blocks the GPU route and recommends CPU preservation review; the track selection remains a preview, not processing approval.*
+
+### Candidate and recovery controls
+
+![Actual candidate job UI with explicitly invented progress and CPU and GPU queue entries](docs/screenshots/candidate-jobs.png)
+
+*The real UI's explicitly invented queue fixture, not measured native performance. CPU RF20 and GPU CQ24 choices, phase-local progress and encode-only ETA, and active cancellation are shown; this fixture performs no real encoding.*
+
+![Normal catalog Recovery workspace informational panel](docs/screenshots/recovery-workspace-info.png)
+
+*Normal Recovery workspace entry. It explains the exact local foreground launch; it cannot start a worker or grant recovery authority.*
+
+[More screenshot provenance and capture instructions](docs/screenshots.md).
+
+## Workflow
+
+```mermaid
+flowchart TD
+  A["Catalog or inspect source<br/>read-only when configured"] --> B["Review metadata, tracks and preset"]
+  B --> C{"Exact source and plan<br/>approved for isolated candidate?"}
+  C -->|No| D["Keep review; resolve unknowns"]
+  C -->|Yes| E{"Eligible strict SDR input?"}
+  E -->|No / HDR / unknown| D
+  E -->|Yes| F["CPU RF20 or GPU CQ24<br/>approved job"]
+  F --> G["Encode to owned staging partial<br/>validate frames, tracks, timing and decode"]
+  G --> H{"Verified exactly?"}
+  H -->|Yes| I["Candidate staged<br/>not library or archive"]
+  H -->|No / interrupted| J["Retain evidence; review required"]
+  J --> D
+  O["Distinct historical, explicitly opted-in<br/>retained DTS candidate lineage"] --> K{"Exact recovery plan separately approved?"}
+  K -->|Yes| L["Open dedicated Recovery workspace<br/>re-verify or reconcile; no re-encode"]
+  K -->|No| D
+  L -->|Verified| I
+  L -->|Refused| P["Retain evidence; review required<br/>no automatic retry"]
+  I --> M["Human playback / quality review"]
+  M -.-> N["Future separately qualified<br/>promotion / archive / read-back"]
+```
+
+**Source files remain intact.** The dashed step is not enabled by candidate completion. Metadata preview, candidate proof and physical-disc verification are different kinds of evidence.
+
+## Encoding profiles
+
+| Profile | Video setting | When to consider |
+| --- | --- | --- |
+| CPU Archive | HEVC / x265, RF 20 | Compression and quality priority; slower. |
+| GPU Fast | HEVC / NVIDIA NVENC, CQ 24, P7/HQ VBR | Throughput priority on compatible hardware; savings and quality vary. |
+
+A profile is not permission to encode. HDR10+ or Dolby Vision needs a separately qualified CPU preservation route; unknown metadata blocks the ordinary strict candidate workflow. RF and CQ values are not equivalent. The strict workflow does not automatically approve HDR, Dolby Vision, optional clock or DTS-normalization policies. Recovery of an eligible historical DTS candidate uses its own exact review and does not rerun encoding.
 
 ## Install and open
 
-The delivery path uses a prebuilt container and a self-contained Windows package.
-Normal use needs Windows x64 and an already running Docker Desktop with Linux
-containers. It does not need Git, Node, Python, an SDK or a separate .NET runtime.
+Windows x64, private local NTFS storage and Docker Desktop already running Linux containers are required for the standard package. The currently qualified image store is classic `overlay2`. No Git, Node, Python, SDK or separate .NET runtime is needed for the prebuilt package. **No public release has been published.** Use an approved unsigned preview bundle and its independently trusted archive and manifest SHA-256.
 
-**No public release has been published yet.** The repository includes a manual
-packaging workflow and local release qualification. Preview bundles are unsigned;
-authenticated public distribution, licensing and signing need separate approval.
-Use only a trusted bundle and verify its published ZIP and manifest hashes.
-
-1. Extract the approved bundle into a new folder.
-2. Choose a new installation directory beneath an existing private NTFS folder.
-3. Run the bundle's manager in PowerShell, supplying the trusted manifest hash:
+1. Verify the archive SHA-256, then extract to a fresh directory.
+2. Choose a new installation directory beneath an existing private NTFS directory.
+3. In PowerShell:
 
    ```powershell
-   $bundle = 'C:\LibraryDownloads\library-0.2.0-preview.1'
+   $bundle = 'C:\LibraryDownloads\library-preview'
    $install = 'C:\LibraryData\Library'
    $manager = Join-Path $bundle 'manager\Library.Manager.exe'
    $manifestHash = '<trusted lowercase SHA-256 of release.json>'
    & $manager install $install $bundle $manifestHash
+   if ($LASTEXITCODE -ne 0) { throw 'Installation failed; retain evidence.' }
    ```
 
-4. Open **http://127.0.0.1:5080** after the manager reports success.
+4. Open **http://127.0.0.1:5080** after successful installation.
 
-The manager verifies artifact hashes, loads the image, creates isolated catalog
-storage and checks compatibility/readiness before enabling catalog changes.
-It does not adopt an existing catalog, mount media, create credentials or install
-a background service. The Windows companion is included but remains unpaired.
+The manager verifies artifact identities, creates an isolated catalog volume and checks compatibility/readiness before allowing catalog changes. It does not adopt old catalogs, mount media, install a background service, or grant native access.
 
-## Start, stop, back up and update
-
-Keep the extracted bundle and use its manager:
+## Maintain your installation
 
 ```powershell
 & $manager status $install
@@ -49,48 +111,18 @@ Keep the extracted bundle and use its manager:
 & $manager stop $install
 ```
 
-For an update, verify the next bundle, then run its manager with
-`update <installation-directory> <next-bundle-directory> <trusted-manifest-hash>`.
-The manager pauses changes, drains active work, backs up catalog/configuration and
-journal, migrates a new catalog copy, checks readiness and resumes. Previous
-artifacts and matching snapshots remain. Original media and saved presets are
-outside this workflow.
+Use the [deployment guide](docs/deployment.md) for offline updates, interruption recovery and separately reviewed restore. The manager backs up and clones the catalog, migrates only the candidate copy and resumes after health checks. Rollback is allowed only before the durable resume boundary. Same-host snapshots are not off-machine backups. [Online updates](docs/online-updates.md) support local Windows Manager handoff for eligible immutable preview releases; there is no browser-triggered installation.
 
-If interrupted, use `status` then `recover`. Recovery can return to the previous
-release before resume. After resume begins, it refuses an automatic history
-rewind. Restore creates a separate paused installation and requires explicit
-review before opening it. Same-machine snapshots are not off-machine backups.
+## Engineering and verification
 
-See the [step-by-step operator guide](docs/deployment.md) for exact update,
-restore and recovery commands, data locations and troubleshooting.
+- [Development](docs/development.md) and [contributing](CONTRIBUTING.md)
+- [Deployment qualification](docs/deployment-qualification.md)
+- [Read-only worker connection](docs/read-only-connection.md) and [media policy](docs/media-inspection.md)
+- [Manager-mediated isolated candidate and recovery qualification](docs/native-candidate-managed-app.md)
+- [Preservation audit and offline restore](docs/audits-restore.md)
+- [Changelog](CHANGELOG.md)
 
-## Development and qualification
-
-The local [Windows sample-folder scan preview](docs/read-only-scan.md) now connects
-**Add sample folder → scan → review** through a temporary read-only worker session.
-It runs in a separate catalog and does not upgrade an installed bundle. Encoding
-and persistent pairing remain disabled. [Test results](docs/read-only-scan-results.md)
-distinguish actual supplied-file/browser checks from unrun playback qualification.
-
-The new [Windows worker Connect/Disconnect flow](docs/read-only-connection.md)
-supports explicit folder scope, bounded connections, cancellation, reconnect and
-revocation. It requires a separately approved local authorization; default bundles
-do not activate remembered access. Connect cannot create credentials or renew
-expired access. Saved reviews remain accessible. The
-[scan and timestamp regression report](docs/scan-regression-20261102.md) describes
-the private pilot repair, its preserved access limits and local-time checks.
-
-The detailed developer setup, automated tests, Wintermute-specific tooling and
-retained RF20 playback checklist are in the [developer guide](docs/development.md).
-They are not daily installation steps. The retained Godzilla sample requires
-human motion/audio and real Plex/device checks; packet/decode checks do not prove
-playback quality. Do not regenerate it merely to run deployment tests.
-
-- [Deployment implementation and qualification](docs/deployment-qualification.md)
-- [End-to-end catalog/archive/recovery evidence](docs/end-to-end-qualification.md)
-- [Native execution boundary and remaining gates](docs/native-adapter.md)
-- [Media and track-selection policy](docs/media-inspection.md)
-- [Archive audit and offline catalog restore](docs/audits-restore.md)
+The GitHub release pipeline builds catalog-only previews, runs synthetic qualification and stages eligible draft artifacts without public publication. Native media, playback, optical hardware and production deployment require separate validation. Automated technical checks do not guarantee perceptual quality or all-client compatibility.
 
 ## License
 
@@ -106,7 +138,3 @@ their own licenses. This notice does not claim rights in those works or grant
 rights in personal media. GitHub's applicable platform terms remain in effect.
 Public binary publication and third-party license compliance are separate
 release gates; no public release is authorized.
-
-## Release engineering
-
-See [contributing](CONTRIBUTING.md), [release operations](docs/release-process.md), and [changelog](CHANGELOG.md). The GitHub release pipeline builds catalog-only previews, verifies synthetic installation/upgrade, and stages drafts without public publication.
