@@ -22,8 +22,9 @@ public static class ReviewedPpsCandidateContract
     public const string JournalPrefix = "reviewed-pps-";
     public const long MaximumSourceBytes = 100L << 30;
     public static string Digest<T>(T value) => DerivedMedia.Digest(ExecutionContract.Serialize(value));
-    public static string Destination(ReviewedPpsCandidateCommand command) =>
-        $"{(command.Profile == Gpu ? "reviewed-pps-nvenc-cq24" : "reviewed-pps-rf20")}-{command.JobId}.mkv";
+    public static string Destination(ReviewedPpsCandidateCommand command) => Destination(command.Profile,command.JobId);
+    internal static string Destination(string profile,string jobId) =>
+        $"{(profile == Gpu ? "reviewed-pps-nvenc-cq24" : "reviewed-pps-rf20")}-{jobId}.mkv";
 
     // Shape validation alone is never an execution approval. The native
     // worker additionally checks exact locally approved command digests and

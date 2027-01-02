@@ -412,7 +412,27 @@ internal static partial class NativeReceiptQualification
         Dictionary<string,string> sourceFiles,string ownedContainerId,CancellationToken ct)
     {
         if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException();
-        string stageParent=Directory.CreateDirectory(Path.Combine(scratch,"candidate-staging")).FullName;
+        // Exercise the same unsupported ordinary wizard staging choice first.
+        // The previous real regression used this nested scratch parent; if a
+        // hosted checkout is shorter, extend just its invented negative folder.
+        string longParent=Path.Combine(scratch,"candidate-staging");
+        int maximum=NativeCandidatePathBudget.MaximumStagingParentCharacters;
+        if(longParent.Length<=maximum)longParent=Path.Combine(longParent,new string('x',Math.Max(1,maximum-longParent.Length)));
+        Require(longParent.Length>maximum&&!Directory.Exists(longParent),"Fresh over-budget generated wizard parent required.");
+        Directory.CreateDirectory(longParent);
+        var longInteraction=new InventedCandidateInteraction(selectionPath,source,tools,longParent);
+        bool longRefused=false;
+        try{_=InstalledCandidateWizard.Prepare(manager,longInteraction);}
+        catch(NativeCandidatePathBudgetException){longRefused=true;}
+        Require(longRefused&&longInteraction.Approvals==1&&!Directory.EnumerateFileSystemEntries(longParent).Any()&&Same(sourceFiles,Files(source)),
+            "Over-budget ordinary wizard staging parent must refuse before source proof, plan, claim or media output.");
+        // Choose a new, separate supported local staging folder through exactly
+        // the normal trusted wizard interaction. No shortening of retained
+        // paths, source or credentials, and no long-path policy change.
+        string stageParent=Path.Combine(Path.GetDirectoryName(scratch)!,"library-stage-"+Id());
+        Require(!Directory.Exists(stageParent)&&!File.Exists(stageParent),"Fresh short generated wizard staging parent required.");
+        NativeCandidatePathBudget.ValidateFullTitleStagingParent(stageParent);
+        Directory.CreateDirectory(stageParent);
         var interaction=new InventedCandidateInteraction(selectionPath,source,tools,stageParent);
         var approved=InstalledCandidateWizard.Prepare(manager,interaction)
             ??throw new IOException("Exact generated ordinary candidate wizard preparation refused.");
@@ -522,7 +542,9 @@ internal static partial class NativeReceiptQualification
             return JsonSerializer.SerializeToElement(new{
                 passed=true,ordinary=true,planPath=approved.PlanPath,planSha256=approved.PlanSha,catalogAuthoritySha256=approved.AuthoritySha,
                 queueInstanceId=instance,witnessSha256=Hash(witnessFile),terminalReceiptSha256=receiptSha,candidate=staged,
-                profile,actualProgress=observed,cleanContainedStop=true,sourceUnchanged=true,archiveEligible=false,executable=false},ExecutionContract.Json);
+                profile,actualProgress=observed,cleanContainedStop=true,sourceUnchanged=true,longPathRefusedBeforeProof=true,
+                maximumStagingParentCharacters=maximum,projectedLongPathCharacters=NativeCandidatePathBudget.LongestFullTitlePathCharacters(longParent),
+                projectedSupportedPathCharacters=NativeCandidatePathBudget.LongestFullTitlePathCharacters(stageParent),archiveEligible=false,executable=false},ExecutionContract.Json);
         }
         catch
         {
