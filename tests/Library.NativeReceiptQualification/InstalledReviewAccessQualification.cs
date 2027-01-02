@@ -217,8 +217,10 @@ internal static partial class NativeReceiptQualification
     static async Task<int> QualifyInstalledReviewAccess(string[] args)
     {
         if(!OperatingSystem.IsWindows()||!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Windows x64 invented installed qualification only.");
-        Require((args.Length is 6 or 7)&&(args[5] is "CPU" or "GPU")&&(args.Length==6||args[6] is "renew" or "PROMOTE" or "CANCEL-PROMOTION"),"Usage: --qualify-installed-review-access <invented installation> <manifest SHA> <tools root> <fresh named scratch> CPU|GPU [renew|PROMOTE|CANCEL-PROMOTION]");
-        bool renew=args.Length==7&&args[6]=="renew",promote=args.Length==7&&args[6]=="PROMOTE",cancelPromotion=args.Length==7&&args[6]=="CANCEL-PROMOTION";
+        Require((args.Length is 6 or 7)&&(args[5] is "CPU" or "GPU")&&(args.Length==6||args[6] is "renew" or "PROMOTE" or "CANCEL-PROMOTION" or "PROMOTE-RENDERED" or "CANCEL-PROMOTION-RENDERED"),"Usage: --qualify-installed-review-access <invented installation> <manifest SHA> <tools root> <fresh named scratch> CPU|GPU [renew|PROMOTE|CANCEL-PROMOTION|PROMOTE-RENDERED|CANCEL-PROMOTION-RENDERED]");
+        bool renew=args.Length==7&&args[6]=="renew",promote=args.Length==7&&(args[6] is "PROMOTE" or "PROMOTE-RENDERED"),cancelPromotion=args.Length==7&&(args[6] is "CANCEL-PROMOTION" or "CANCEL-PROMOTION-RENDERED");
+        bool rendered=args.Length==7&&(args[6] is "PROMOTE-RENDERED" or "CANCEL-PROMOTION-RENDERED");
+        JsonElement renderedSelection=default;
         VerifyReviewFailureSanitization();
         string home=Absolute(args[1]),approvedManifest=args[2],tools=Absolute(args[3]),scratch=Absolute(args[4]);
         string candidateProfile=args[5]=="CPU"?ReviewedPpsCandidateContract.Cpu:ReviewedPpsCandidateContract.Gpu;
@@ -378,7 +380,20 @@ internal static partial class NativeReceiptQualification
             var inspected=await Get($"/api/review-scan/copies/{copyId}");
             var observed=inspected.GetProperty("evidence").GetProperty("observation").Deserialize<CatalogCandidateObservation>(ExecutionContract.Json)!;
             Require(observed.ToFileObservation()==proof.Core.Source.Observation,"Actual native scan observation differs from generated source proof.");
-            var selected=await Post("/api/media/candidate-selection",new CatalogCandidateSelectionRequest(copyId,item.GetProperty("asset").GetProperty("id").GetInt64(),
+            JsonElement selected;
+            if(rendered)
+            {
+                renderedSelection=await RenderedBrowser(scratch,"selection",installation.Port,new{copyId,
+                    assetId=item.GetProperty("asset").GetProperty("id").GetInt64(),profile=candidateProfile,scanId},ct);
+                string downloaded=File.ReadAllText(Path.Combine(scratch,"rendered-source-selection.json"),Utf8);
+                string digest=Text(renderedSelection,"selectionSha256");
+                Require(DerivedMedia.Digest(downloaded)==digest&&renderedSelection.GetProperty("mutationCount").GetInt32()==2,
+                    "Rendered source selection download differs.");
+                selected=await Post("/api/media/candidate-selection/verify",new CatalogCandidateSelectionVerifyRequest(downloaded,digest));
+                Require(Text(selected,"selectionJson")==downloaded&&Text(selected,"selectionSha256")==digest,
+                    "Independent canonical selection recheck differs from browser download.");
+            }
+            else selected=await Post("/api/media/candidate-selection",new CatalogCandidateSelectionRequest(copyId,item.GetProperty("asset").GetProperty("id").GetInt64(),
                 candidateProfile,["eng"],[new(1,"eng","main"),new(2,"eng","subtitle")],true,scanId));
             Require(selected.GetProperty("selection").GetProperty("eligibility").GetString()==CatalogCandidateSelectionContract.ProofRequired&&
                 !selected.GetProperty("selection").GetProperty("executable").GetBoolean(),"Actual generated source selection is not advisory proof-required only.");
@@ -386,12 +401,17 @@ internal static partial class NativeReceiptQualification
             selectedJson=selected.GetProperty("selectionJson").GetString()!;
             Require(DerivedMedia.Digest(selectedJson)==scanSha,"Canonical exported source selection bytes differ.");
             string selectionPath=Path.Combine(scratch,"ordinary-catalog-selection.json");
-            WriteNew(selectionPath,selectedJson);
+            if(rendered)
+            {
+                File.Copy(Path.Combine(scratch,"rendered-source-selection.json"),selectionPath,overwrite:false);
+                Require(Hash(selectionPath)==scanSha,"Exact rendered source-selection bytes differ at native handoff.");
+            }
+            else WriteNew(selectionPath,selectedJson);
             var beforeCandidate=await Get("/api/catalog");
             await RequireStableGeneratedCatalogClock(owned.Id,scratch,"before-candidate",ct);
             Require(DockerReviewAccessProvisioner.Inspect(installation,release)==owned,"Generated catalog changed during candidate preflight.");
             nativeCandidateEvidence=await QualifyOrdinaryCandidateFromSelection(manager,home,tools,source,scratch,
-                selectionPath,scanSha,candidateProfile,proof,sourceFiles,owned.Id,ct);
+                selectionPath,scanSha,candidateProfile,proof,sourceFiles,owned.Id,ct,rendered);
             Require((await Get("/api/catalog")).GetRawText()==beforeCandidate.GetRawText(),
                 "Candidate staging must not register/import or change the ordinary source catalog.");
             _=await Post("/api/media/candidate-selection/verify",new CatalogCandidateSelectionVerifyRequest(selectedJson,scanSha));
@@ -409,7 +429,7 @@ internal static partial class NativeReceiptQualification
                 await RequireStableGeneratedCatalogClock(owned.Id,scratch,"before-promotion",ct);
                 Require(!worker.HasExited,"Actual current generated review worker must remain live before promotion.");
                 nativePromotionEvidence=await QualifyOrdinaryPromotionFromCandidate(manager,scratch,source,sourceFiles,copyId,
-                    nativeCandidateEvidence,beforeCandidate,receipt.RequestSha256,http,ct,cancelPromotion);
+                    nativeCandidateEvidence,beforeCandidate,receipt.RequestSha256,http,ct,cancelPromotion,rendered);
                 Require(!worker.HasExited,"Actual source grant must remain current through promotion.");
             }
             _=await Post("/api/review-connection/disconnect",new{});
@@ -505,6 +525,12 @@ internal static partial class NativeReceiptQualification
             node[promote?"actualOrdinaryPromotion":"actualOrdinaryPromotionCancellation"]=true;
             node[promote?"nativePromotionEvidence":"nativePromotionCancellationEvidence"]=System.Text.Json.Nodes.JsonNode.Parse(nativePromotionEvidence!.Value.GetRawText());
             node["promotionRestoreEvidence"]=System.Text.Json.Nodes.JsonNode.Parse(promotionRestoreEvidence!.Value.GetRawText());
+            report=node.ToJsonString(ExecutionContract.Json);
+        }
+        if(rendered)
+        {
+            var node=System.Text.Json.Nodes.JsonNode.Parse(report)!.AsObject();
+            node["renderedSelectionEvidence"]=System.Text.Json.Nodes.JsonNode.Parse(renderedSelection.GetRawText());
             report=node.ToJsonString(ExecutionContract.Json);
         }
         WriteNew(Path.Combine(scratch,"installed-review-access-evidence.json"),report);
@@ -713,7 +739,7 @@ internal static partial class NativeReceiptQualification
 
     static async Task<JsonElement> QualifyOrdinaryCandidateFromSelection(string manager,string installedHome,string tools,string source,
         string scratch,string selectionPath,string selectionSha,string profile,AvcReviewedPpsSourceProof independentProof,
-        Dictionary<string,string> sourceFiles,string ownedContainerId,CancellationToken ct)
+        Dictionary<string,string> sourceFiles,string ownedContainerId,CancellationToken ct,bool rendered=false)
     {
         if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException();
         // Exercise the same unsupported ordinary wizard staging choice first.
@@ -774,7 +800,7 @@ internal static partial class NativeReceiptQualification
             {try{using var doc=JsonDocument.Parse(raw);j=doc.RootElement.Clone();}catch(JsonException)when(!response.IsSuccessStatusCode){}}
             return(response.StatusCode,j);
         }
-        var observed=new List<object>();
+        var observed=new List<object>(); JsonElement renderedStart=default,renderedTerminal=default;
         object? failureObservation=null;bool failed=false;
         try
         {
@@ -803,7 +829,13 @@ internal static partial class NativeReceiptQualification
             Require((await Http(HttpMethod.Post,route,new{expectedRevision=revision,commandSha256=new string('e',64)},token)).Code==HttpStatusCode.Conflict,
                 "Wrong exact candidate command accepted.");
             await RequireStableGeneratedCatalogClock(ownedContainerId,scratch,"before-claim",ct);
-            Require((await Http(HttpMethod.Post,route,body,token)).Code==HttpStatusCode.Accepted,"Actual ordinary signed preclaim Start refused.");
+            if(rendered)
+            {
+                renderedStart=await RenderedBrowser(scratch,"start",approved.Port,new{jobId,planSha=approved.PlanSha,commandSha=plan.CommandSha256,selectionSha,revision},ct);
+                Require(renderedStart.GetProperty("accepted").GetBoolean()&&renderedStart.GetProperty("mutationCount").GetInt32()==1,
+                    "Exact rendered ordinary Start refused.");
+            }
+            else Require((await Http(HttpMethod.Post,route,body,token)).Code==HttpStatusCode.Accepted,"Actual ordinary signed preclaim Start refused.");
             Require((await Http(HttpMethod.Post,route,body,token)).Code==HttpStatusCode.Conflict,"Duplicate Start accepted.");
             string status="running";var completionDeadline=Stopwatch.StartNew();
             while(completionDeadline.Elapsed<TimeSpan.FromMinutes(8))
@@ -830,6 +862,11 @@ internal static partial class NativeReceiptQualification
                 Hash(Path.Combine(stage,staged.RelativePath))==staged.Sha256&&Same(sourceFiles,Files(source)),
                 "Actual ordinary signed terminal/staging evidence differs or source changed.");
             string receiptSha=terminal.GetProperty("signedReceiptSha256").GetString()!;ExecutionContract.Hash(receiptSha);
+            if(rendered)
+            {
+                renderedTerminal=await RenderedBrowser(scratch,"candidate-terminal",approved.Port,new{receiptSha,candidateSha=staged.Sha256},ct);
+                Require(renderedTerminal.GetProperty("mutationCount").GetInt32()==0,"Rendered terminal was not read-only.");
+            }
             child.StandardInput.WriteLine("stop");child.StandardInput.Flush();child.StandardInput.Close();
             using(var stop=new CancellationTokenSource(TimeSpan.FromSeconds(65)))await child.WaitForExitAsync(stop.Token);
             Require(child.ExitCode==0,"Actual retained Manager could not stop cleanly.");
@@ -845,13 +882,16 @@ internal static partial class NativeReceiptQualification
             Require(apiQueueInstance==instance,"Actual workspace staging review queue instance differs from stopped witness.");
             var stagingReview=new CatalogStagingReview(1,instance,plan.Command.JobId,plan.CommandSha256,receiptSha,approved.PlanSha,selectionSha);
             CatalogStagingReviewContract.Validate(stagingReview);
+            if(rendered)Require(Text(renderedTerminal,"stagingReviewSha256")==Digest(stagingReview)&&
+                Hash(Path.Combine(scratch,"rendered-staging-review.json"))==Digest(stagingReview),
+                "Actual browser staging review differs from independently stopped signed witness.");
             Require(Directory.EnumerateFiles(stage).Count()==1&&!File.Exists(Path.Combine(stage,staged.RelativePath+".partial"))&&
                 Hash(Path.Combine(stage,staged.RelativePath))==staged.Sha256&&Same(sourceFiles,Files(source)),"Retained exact ordinary candidate changed after shutdown.");
             return JsonSerializer.SerializeToElement(new{
                 passed=true,ordinary=true,planPath=approved.PlanPath,planSha256=approved.PlanSha,catalogAuthoritySha256=approved.AuthoritySha,
                 queueInstanceId=instance,witnessSha256=Hash(witnessFile),terminalReceiptSha256=receiptSha,candidate=staged,
                 stagingReview,stagingReviewSha256=Digest(stagingReview),
-                profile,actualProgress=observed,cleanContainedStop=true,sourceUnchanged=true,longPathRefusedBeforeProof=true,
+                profile,actualProgress=observed,renderedStart=rendered?renderedStart:(JsonElement?)null,renderedTerminal=rendered?renderedTerminal:(JsonElement?)null,cleanContainedStop=true,sourceUnchanged=true,longPathRefusedBeforeProof=true,
                 maximumStagingParentCharacters=maximum,projectedLongPathCharacters=NativeCandidatePathBudget.LongestFullTitlePathCharacters(longParent),
                 projectedSupportedPathCharacters=NativeCandidatePathBudget.LongestFullTitlePathCharacters(stageParent),archiveEligible=false,executable=false},ExecutionContract.Json);
         }
